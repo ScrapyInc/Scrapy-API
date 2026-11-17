@@ -21,7 +21,6 @@ import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
-import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 
 export interface BuildAppOptions {
@@ -57,6 +56,14 @@ declare module 'fastify' {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { logger } = options;
   const now = options.now ?? (() => new Date());
+  // The app config is the single source of truth for the sandbox boundary;
+  // callers can't advertise mock payments by supplying metering deps directly.
+  const meteringDeps: MeteringDeps | undefined = options.metering
+    ? {
+        ...options.metering,
+        sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
+      }
+    : undefined;
   const rateLimit = options.rateLimit ?? createRateLimiter({
     searchPerMinute: options.config.searchRateLimitPerMinute,
     refreshPerMinute: options.config.refreshRateLimitPerMinute,
@@ -134,7 +141,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     registerSearch(app, options.catalog, logger, {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
-      metering: options.metering,
+      metering: meteringDeps,
     });
   }
   if (options.refresh) {
@@ -146,7 +153,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       now,
       ...(options.refresh.dispatch ? { dispatch: options.refresh.dispatch } : {}),
       ...(requireApiKey ? { auth: requireApiKey } : {}),
-      metering: options.refresh.metering ?? options.metering,
+      metering: options.refresh.metering
+        ? {
+            ...options.refresh.metering,
+            sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
+          }
+        : meteringDeps,
     });
   }
 
