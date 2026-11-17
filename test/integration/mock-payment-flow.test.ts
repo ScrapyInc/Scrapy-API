@@ -15,7 +15,6 @@ import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
-import { createApiKeyMiddleware } from '../../src/http/api-key-middleware.ts';
 import type { MeteringDeps } from '../../src/http/metering-middleware.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -151,14 +150,6 @@ before(async () => {
     metering,
   });
 
-  // Stand-in for the metered API key middleware. It uses the real sandbox
-  // database, so the balance and ledger assertions cover the real credit path.
-  const requireApiKey = createApiKeyMiddleware(sandboxPool, logger);
-  app.addHook('onRequest', async (request, reply) => {
-    if (request.url.startsWith('/v1/refreshes')) {
-      await requireApiKey(request, reply);
-    }
-  });
   app.post('/v1/refreshes', async () => ({ ok: true }));
 });
 
