@@ -5,25 +5,58 @@ export function openApiDocument(): Record<string, unknown> {
       title: 'Supermarket API',
       version: '0.1.0',
       description:
-        'Sampled retail price estimates for ten Israeli chains. This service has no HTTP credential. Search, refresh, and status are process-wide routes.',
+        'Sampled retail price estimates for ten Israeli chains. Public health, auth, and billing catalog endpoints need no HTTP credential. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
     },
     paths: {
       '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
       '/health/ready': { get: { operationId: 'ready', responses: { '200': { description: 'Database accepts a check' }, '503': { description: 'Database unavailable' } } } },
-      '/v1/search': { get: { operationId: 'search', parameters: searchParameters, responses: okArray } },
-      '/v1/search/batch': { post: { operationId: 'searchBatch', responses: { '200': { description: 'Results in request order' } } } },
+      '/v1/search': {
+        get: {
+          operationId: 'search',
+          security: [{ apiKeyAuth: [] }],
+          parameters: searchParameters,
+          responses: meteredResponses(
+            'Scored rows. Each item is a camelCase public.products row minus runId, updatedAt, nameTokens, and normalizedName, plus score. Zero matches is an empty array.'
+          ),
+        },
+      },
+      '/v1/search/batch': {
+        post: {
+          operationId: 'searchBatch',
+          security: [{ apiKeyAuth: [] }],
+          parameters: [{ name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 } }],
+          requestBody: batchRequestBody,
+          responses: meteredResponses('Results in request order'),
+        },
+      },
       '/v1/refreshes': {
         post: {
           operationId: 'createRefresh',
-          responses: {
-            '202': { description: 'Run admitted. dispatchState is ACKNOWLEDGED or UNCERTAIN' },
-            '409': { description: 'A requested chain already has an active run' },
-            '503': { description: 'Dispatch is not configured or GitHub rejected it' },
-          },
+          security: [{ apiKeyAuth: [] }],
+          responses: meteredResponses(
+            'Run admitted. dispatchState is ACKNOWLEDGED or UNCERTAIN',
+            '202',
+            { '409': { $ref: '#/components/responses/Error' } }
+          ),
         },
       },
-      '/v1/refreshes/{runId}': { get: { operationId: 'getRefresh', responses: { '200': { description: 'Run status' }, '404': { description: 'Unknown run' } } } },
-      '/v1/chains': { get: { operationId: 'listChains', responses: { '200': { description: 'Chain publication status' } } } },
+      '/v1/refreshes/{runId}': {
+        get: {
+          operationId: 'getRefresh',
+          security: [{ apiKeyAuth: [] }],
+          parameters: [{ name: 'runId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: meteredResponses('Run status', '200', {
+            '404': { $ref: '#/components/responses/Error' },
+          }),
+        },
+      },
+      '/v1/chains': {
+        get: {
+          operationId: 'listChains',
+          security: [{ apiKeyAuth: [] }],
+          responses: meteredResponses('Chain publication status'),
+        },
+      },
       '/v1/auth/signup': {
         post: {
           operationId: 'signup',
@@ -391,10 +424,25 @@ export function openApiDocument(): Record<string, unknown> {
           scheme: 'bearer',
           bearerFormat: 'JWT',
         },
+        apiKeyAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'API key',
+          description: 'Developer API key in the form sk_live_<keyId>_<secret> or sk_test_<keyId>_<secret>.',
+        },
       },
       responses: {
         Error: {
           description: 'Error response',
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/Error' },
+            },
+          },
+        },
+        MeteringLimitExceeded: {
+          description: 'Tier cap exceeded (TIER_CAP_EXCEEDED) or insufficient credits (INSUFFICIENT_CREDITS)',
+          headers: meteringHeaders,
           content: {
             'application/json': {
               schema: { $ref: '#/components/schemas/Error' },
@@ -412,9 +460,74 @@ const searchParameters = [
   { name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 } },
 ];
 
-const okArray = {
-  '200': {
-    description:
-      'Scored rows. Each item is a camelCase public.products row minus runId, updatedAt, nameTokens, and normalizedName, plus score. Zero matches is an empty array.',
+type OpenApiFragment = Record<string, unknown>;
+
+const meteringHeaders: Record<string, OpenApiFragment> = {
+  'x-credits-remaining': {
+    description: 'Credits remaining after the request is settled. Zero when denied for insufficient credits.',
+    schema: { type: 'integer', minimum: 0 },
+  },
+  'x-tier-cap-remaining': {
+    description: 'Requests remaining in the active daily or monthly tier cap. Zero when the cap is exhausted, -1 when unlimited.',
+    schema: { type: 'integer' },
+  },
+  'x-tier-reset-at': {
+    description: 'UTC timestamp at which the active tier window resets.',
+    schema: { type: 'string', format: 'date-time' },
+  },
+  'retry-after': {
+    description: 'Seconds until the active tier window resets. Sent when the tier cap is exceeded.',
+    schema: { type: 'integer', minimum: 0 },
+  },
+};
+
+const meteredSuccessHeaders: Record<string, OpenApiFragment> = {
+  'x-credits-remaining': meteringHeaders['x-credits-remaining']!,
+  'x-tier-cap-remaining': meteringHeaders['x-tier-cap-remaining']!,
+  'x-tier-reset-at': meteringHeaders['x-tier-reset-at']!,
+};
+
+function meteredResponses(
+  description: string,
+  successStatus: '200' | '202' = '200',
+  extraResponses: Record<string, OpenApiFragment> = {}
+): Record<string, OpenApiFragment> {
+  return {
+    [successStatus]: { description, headers: meteredSuccessHeaders },
+    ...extraResponses,
+    '400': { $ref: '#/components/responses/Error' },
+    '401': { $ref: '#/components/responses/Error' },
+    '429': { $ref: '#/components/responses/MeteringLimitExceeded' },
+    '503': { $ref: '#/components/responses/Error' },
+  };
+}
+
+const batchRequestBody: OpenApiFragment = {
+  required: true,
+  content: {
+    'application/json': {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['queries'],
+        properties: {
+          queries: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'queryType', 'q'],
+              properties: {
+                id: { type: 'string', minLength: 1, maxLength: 64 },
+                queryType: { type: 'string', enum: ['name', 'sku'] },
+                q: { type: 'string', minLength: 1, maxLength: 200 },
+              },
+            },
+          },
+        },
+      },
+    },
   },
 };

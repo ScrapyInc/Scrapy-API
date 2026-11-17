@@ -38,10 +38,17 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
   });
   const response = await app.inject({ method: 'GET', url: '/openapi.json' });
   assert.equal(response.statusCode, 200);
+  type Operation = {
+    security?: Array<Record<string, string[]>>;
+    responses?: Record<string, { headers?: Record<string, unknown>; $ref?: string }>;
+  };
   const document = response.json<{
     info: { description: string };
-    paths: Record<string, unknown>;
-    components: { securitySchemes?: { bearerAuth?: { type: string; scheme: string } } };
+    paths: Record<string, Record<string, Operation>>;
+    components: {
+      securitySchemes?: Record<string, { type: string; scheme: string }>;
+      responses?: Record<string, { headers?: Record<string, unknown> }>;
+    };
   }>();
   assert.equal(typeof document.paths['/v1/search'], 'object');
   assert.equal(typeof document.paths['/v1/refreshes'], 'object');
@@ -54,5 +61,25 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
   assert.equal(document.components.securitySchemes?.bearerAuth?.type, 'http');
   assert.equal(document.components.securitySchemes?.bearerAuth?.scheme, 'bearer');
   assert.match(document.info.description, /no HTTP credential/);
+  assert.match(document.info.description, /metered/);
+
+  const meteredOperations: Array<[path: string, method: string, successStatus: string]> = [
+    ['/v1/search', 'get', '200'],
+    ['/v1/search/batch', 'post', '200'],
+    ['/v1/refreshes', 'post', '202'],
+    ['/v1/refreshes/{runId}', 'get', '200'],
+    ['/v1/chains', 'get', '200'],
+  ];
+  for (const [path, method, successStatus] of meteredOperations) {
+    const operation = document.paths[path]?.[method];
+    assert.ok(operation, `${method.toUpperCase()} ${path} is documented`);
+    assert.deepEqual(operation.security, [{ apiKeyAuth: [] }]);
+    assert.ok(operation.responses?.[successStatus]?.headers, `${path} success headers`);
+    for (const header of ['x-credits-remaining', 'x-tier-cap-remaining', 'x-tier-reset-at']) {
+      assert.ok(operation.responses?.[successStatus]?.headers?.[header], `${path} documents ${header}`);
+    }
+    assert.equal(operation.responses?.['429']?.$ref, '#/components/responses/MeteringLimitExceeded');
+  }
+  assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['retry-after']);
   await app.close();
 });
