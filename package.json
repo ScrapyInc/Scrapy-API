@@ -17,7 +17,8 @@
     "test:migrate": "node --env-file-if-exists=.env --experimental-strip-types test/scripts/migrate-test-db.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/server.js",
-    "migrate": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate.ts"
+    "migrate": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate.ts",
+    "migrate:sandbox": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-sandbox.ts"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
