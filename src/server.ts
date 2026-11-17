@@ -30,8 +30,12 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
 
   await validateStartupDependencies(logger, catalogPool, servicePool, redisClient, sandboxPool);
 
+  // In sandbox mode all credit state — including auth, metering, and top-ups —
+  // lives in the dedicated sandbox database. The production pool is validated
+  // at startup but is never used for sandbox credits.
+  const activeServicePool = sandboxPool ?? servicePool;
   const meteringDeps: MeteringDeps = {
-    servicePool,
+    servicePool: activeServicePool,
     redis: redisClient,
     logger,
   };
@@ -43,7 +47,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
       const catalogOk = await checkDatabase(catalogPool);
       if (!catalogOk) return false;
 
-      const serviceOk = await checkDatabase(servicePool);
+      const serviceOk = await checkDatabase(activeServicePool);
       if (!serviceOk) return false;
 
       const redisOk = await validateRedisConnection(redisClient);
@@ -52,8 +56,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
       return true;
     },
     catalog: new PgCatalog(catalogPool, logger),
-    serviceStore: new PgServiceStore(servicePool, logger),
-    servicePool,
+    serviceStore: new PgServiceStore(activeServicePool, logger),
+    servicePool: activeServicePool,
     ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),
     redis: redisClient,
     refresh: { store: new PgRefreshStore(catalogPool) },
