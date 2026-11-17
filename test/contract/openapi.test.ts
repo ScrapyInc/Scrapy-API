@@ -46,6 +46,8 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
     info: { description: string };
     paths: Record<string, Record<string, Operation>>;
     components: {
+      headers?: Record<string, unknown>;
+      schemas?: Record<string, unknown>;
       securitySchemes?: Record<string, { type: string; scheme: string }>;
       responses?: Record<string, { headers?: Record<string, unknown> }>;
     };
@@ -57,9 +59,16 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
   assert.equal(typeof document.paths['/v1/auth/keys'], 'object');
   assert.equal(typeof document.paths['/v1/billing/tiers'], 'object');
   assert.equal(typeof document.paths['/v1/billing/credits/topup'], 'object');
+  assert.equal(typeof document.paths['/v1/billing/credits/mock-payment'], 'object');
   assert.ok(document.components.securitySchemes);
   assert.equal(document.components.securitySchemes?.bearerAuth?.type, 'http');
   assert.equal(document.components.securitySchemes?.bearerAuth?.scheme, 'bearer');
+  assert.ok(document.components.headers?.['x-payment-mode']);
+  assert.ok(document.components.schemas?.MockPaymentResponse);
+  assert.equal(
+    document.paths['/v1/search']?.get?.responses?.['429']?.$ref,
+    '#/components/responses/MeteringLimitExceeded',
+  );
   assert.match(document.info.description, /no HTTP credential/);
   assert.match(document.info.description, /metered/);
 
@@ -81,5 +90,6 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
     assert.equal(operation.responses?.['429']?.$ref, '#/components/responses/MeteringLimitExceeded');
   }
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['retry-after']);
+  assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['x-payment-mode']);
   await app.close();
 });
