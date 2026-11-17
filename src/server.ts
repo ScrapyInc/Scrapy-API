@@ -23,9 +23,12 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
 
   const catalogPool = createPool(config.databaseUrl, config.dbQueryTimeoutMs, config.databaseSslRootCert);
   const servicePool = createServicePool(config.serviceDatabaseUrl, config.dbQueryTimeoutMs);
+  const sandboxPool = config.sandboxPayments
+    ? createServicePool(config.sandboxPayments.serviceDatabaseUrl, config.dbQueryTimeoutMs)
+    : undefined;
   const redisClient = createRedisClient(config.redisUrl);
 
-  await validateStartupDependencies(logger, catalogPool, servicePool, redisClient);
+  await validateStartupDependencies(logger, catalogPool, servicePool, redisClient, sandboxPool);
 
   const meteringDeps: MeteringDeps = {
     servicePool,
@@ -51,6 +54,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     catalog: new PgCatalog(catalogPool, logger),
     serviceStore: new PgServiceStore(servicePool, logger),
     servicePool,
+    ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),
     redis: redisClient,
     refresh: { store: new PgRefreshStore(catalogPool) },
     metering: meteringDeps,
@@ -63,6 +67,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     await app.close();
     await catalogPool.end();
     await servicePool.end();
+    if (sandboxPool) await sandboxPool.end();
     await redisClient.quit();
     await factory.shutdown();
   };
@@ -84,7 +89,8 @@ async function validateStartupDependencies(
   logger: Logger,
   catalogPool: Pool,
   servicePool: Pool,
-  redisClient: RedisInstance
+  redisClient: RedisInstance,
+  sandboxPool?: Pool
 ): Promise<void> {
   const catalogOk = await checkDatabase(catalogPool);
   if (!catalogOk) {
@@ -103,6 +109,14 @@ async function validateStartupDependencies(
     throw new Error('Redis unavailable at startup');
   }
   logger.info('Redis connection verified');
+
+  if (sandboxPool) {
+    const sandboxOk = await checkDatabase(sandboxPool);
+    if (!sandboxOk) {
+      throw new Error('Sandbox service database unavailable at startup');
+    }
+    logger.info('Sandbox service database connection verified');
+  }
 }
 
 async function checkDatabase(pool: Pool): Promise<boolean> {
