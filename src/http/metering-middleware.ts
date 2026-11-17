@@ -1,160 +1,113 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { HttpError } from '../http/errors.ts';
-import { createServiceStore } from '../db/service/index.ts';
 import type pg from 'pg';
-import type { Logger } from '../logger/types.ts';
+
+import { createServiceStore } from '../db/service/index.ts';
 import type { RedisInstance } from '../db/redis.ts';
 import type { Tier } from '../db/service/types.ts';
-import {
-  checkMetering,
-  incrementCounters,
-  type MeteringResult,
-} from '../metering/index.ts';
-
-declare module 'fastify' {
-  interface FastifyRequest {
-    meteringResult?: MeteringResult;
-    meteringCost?: number;
-    meteringTier?: Tier;
-  }
-}
+import { HttpError } from '../http/errors.ts';
+import { parseBatch } from '../http/search-input.ts';
+import type { Logger } from '../logger/types.ts';
+import { calculateCost, checkAndIncrementCounters, checkCredits } from '../metering/index.ts';
 
 export interface MeteringDeps {
   servicePool: pg.Pool;
   redis: RedisInstance;
   logger: Logger;
+  now?: () => Date;
+}
+
+export interface MeteringRequestContext {
+  cost: number;
+  queryCount: number;
+  tier: Tier;
+  userId: string;
+  apiKeyId: string;
+  referenceId: string;
+  creditsRemaining: number;
+  tierCapRemaining: number;
+  tierResetAt: string;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    metering?: MeteringRequestContext;
+  }
 }
 
 /**
- * Calculates the credit cost for a request based on the endpoint and tier.
- */
-export function calculateCost(
-  endpoint: string,
-  queryCount: number,
-  tier: Tier
-): number {
-  if (endpoint === '/v1/search' || endpoint === '/v1/chains' || endpoint.startsWith('/v1/refreshes')) {
-    return tier.creditPerSearch;
-  }
-  if (endpoint === '/v1/search/batch') {
-    return tier.creditPerBatchQuery * queryCount;
-  }
-  return 0;
-}
-
-/**
- * Creates the metering middleware that enforces tier caps and credit balances.
+ * Per-route preHandler for authenticated, metered endpoints. Counts the
+ * attempt atomically, enforces tier caps and credits, and records what the
+ * post-handler must settle when the request succeeds.
  */
 export function createMeteringMiddleware(deps: MeteringDeps) {
-  return async function (request: FastifyRequest, reply: FastifyReply) {
-    // Skip metering for unauthenticated endpoints
-    // These are handled by the API key middleware which runs first
+  return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     const apiKeyUser = request.apiKeyUser;
     if (!apiKeyUser) {
-      // No API key user - should have been caught by auth middleware
-      // But we allow through for endpoints that don't require auth
-      return;
+      throw new HttpError(401, 'UNAUTHORIZED', 'Missing or invalid authorization header');
     }
 
-    const { servicePool, redis, logger } = deps;
-    const store = createServiceStore(servicePool, logger);
-
-    // Get user's tier
-    const tier = await store.withSnapshot(async (reader) => reader.findTierById(apiKeyUser.tier));
+    const store = createServiceStore(deps.servicePool, deps.logger);
+    const tier = await store.withSnapshot((reader) => reader.findTierById(apiKeyUser.tier));
     if (!tier) {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Tier not found');
     }
 
-    // Get user's credit balance
-    const balance = await store.withSnapshot(async (reader) => reader.getCreditBalance(apiKeyUser.id));
+    const balance = await store.withSnapshot((reader) => reader.getCreditBalance(apiKeyUser.id));
     const currentBalance = balance?.balance ?? 0;
-
-    // Calculate cost based on endpoint
-    const queryCount = request.routeOptions?.url === '/v1/search/batch'
-      ? (request.body as { queries?: unknown[] } | undefined)?.queries?.length ?? 1
+    const endpoint = request.routeOptions?.url ?? request.url;
+    const queryCount = endpoint === '/v1/search/batch'
+      ? parseBatch(request.body).length
       : 1;
-    const cost = calculateCost(request.routeOptions?.url ?? request.url, queryCount, tier);
+    const cost = calculateCost(endpoint, queryCount, tier);
 
-    // Check metering limits
-    const result = await checkMetering(
-      {
-        redis,
-        tier,
+    let counters;
+    try {
+      counters = await checkAndIncrementCounters({
+        redis: deps.redis,
         apiKeyId: apiKeyUser.apiKeyId,
-        userId: apiKeyUser.id,
-        cost,
-      },
-      currentBalance
-    );
-
-    // Set response headers
-    reply.header('x-credits-remaining', String(result.creditsRemaining));
-    if (result.tierCapRemaining >= 0) {
-      reply.header('x-tier-cap-remaining', String(result.tierCapRemaining));
+        tier,
+        ...(deps.now ? { now: deps.now } : {}),
+      });
+    } catch (error) {
+      deps.logger.error('Metering counter check failed', {
+        requestId: request.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw new HttpError(503, 'UNAVAILABLE', 'Metering unavailable', undefined, 5);
     }
-    reply.header('x-tier-reset-at', result.tierResetAt);
 
-    if (!result.allowed) {
-      const retryAfter = result.retryAfterSeconds ?? 60;
-      reply.header('retry-after', String(retryAfter));
+    reply.header('x-tier-cap-remaining', String(counters.tierCapRemaining));
+    reply.header('x-tier-reset-at', counters.tierResetAt);
+
+    if (!counters.allowed) {
+      reply.header('x-credits-remaining', String(currentBalance));
+      reply.header('retry-after', String(counters.retryAfterSeconds ?? 60));
       throw new HttpError(
         429,
-        result.errorCode ?? 'TIER_CAP_EXCEEDED',
-        result.errorCode === 'INSUFFICIENT_CREDITS'
-          ? 'Insufficient credits to complete this request'
-          : 'Tier cap exceeded',
+        'TIER_CAP_EXCEEDED',
+        'Tier cap exceeded',
         undefined,
-        retryAfter
+        counters.retryAfterSeconds ?? 60,
       );
     }
 
-    // Store the metering result for use after the request succeeds
-    request.meteringResult = result;
-    request.meteringCost = cost;
-    request.meteringTier = tier;
+    const credits = checkCredits(currentBalance, cost);
+    if (!credits.allowed) {
+      reply.header('x-credits-remaining', '0');
+      throw new HttpError(429, 'INSUFFICIENT_CREDITS', 'Insufficient credits to complete this request');
+    }
+
+    reply.header('x-credits-remaining', String(credits.creditsRemaining));
+    request.metering = {
+      cost,
+      queryCount,
+      tier,
+      userId: apiKeyUser.id,
+      apiKeyId: apiKeyUser.apiKeyId,
+      referenceId: request.id,
+      creditsRemaining: credits.creditsRemaining,
+      tierCapRemaining: counters.tierCapRemaining,
+      tierResetAt: counters.tierResetAt,
+    };
   };
-}
-
-/**
- * Call this after a successful request to deduct credits and increment counters.
- */
-export async function finalizeMetering(
-  deps: MeteringDeps,
-  request: FastifyRequest,
-  reply: FastifyReply
-): Promise<void> {
-  const meteringResult = request.meteringResult;
-  const cost = request.meteringCost;
-  const tier = request.meteringTier;
-  const apiKeyUser = request.apiKeyUser;
-
-  if (!meteringResult || !cost || !tier || !apiKeyUser) {
-    return;
-  }
-
-  const { servicePool, redis, logger } = deps;
-  const store = createServiceStore(servicePool, logger);
-
-  try {
-    // Deduct credits and create ledger entry
-    await store.applyCreditTransaction(
-      apiKeyUser.id,
-      -cost,
-      'api_call',
-      `${request.routeOptions?.url ?? request.url}:${request.id}`
-    );
-
-    // Increment Redis counters
-    await incrementCounters(redis, apiKeyUser.apiKeyId, tier);
-
-    // Update credits remaining header with actual balance after deduction
-    const newBalance = await store.withSnapshot(async (reader) => reader.getCreditBalance(apiKeyUser.id));
-    reply.header('x-credits-remaining', String(newBalance?.balance ?? meteringResult.creditsRemaining));
-  } catch (error) {
-    logger.error('Failed to finalize metering', {
-      requestId: request.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    // Don't throw - the request already succeeded
-  }
 }

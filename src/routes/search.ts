@@ -8,7 +8,8 @@ import type { RateLimiter } from '../http/rate-limit.ts';
 import { parseBatch, parseLimitPerChain, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import { rankProducts } from '../search/rank.ts';
-import { createMeteringMiddleware, finalizeMetering, type MeteringDeps } from '../http/metering-middleware.ts';
+import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
+import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
 
 export function registerSearch(
   app: FastifyInstance,
@@ -16,17 +17,22 @@ export function registerSearch(
   logger: Logger,
   options: { rateLimit: RateLimiter; auth?: ApiKeyMiddleware; metering?: MeteringDeps },
 ): void {
-  if (options.metering) {
-    const meteringMiddleware = createMeteringMiddleware(options.metering);
-    app.addHook('preHandler', meteringMiddleware);
-    app.addHook('onResponse', async (request, reply) => {
-      await finalizeMetering(options.metering!, request, reply);
-    });
-  }
+  const meteringMiddleware = options.metering
+    ? createMeteringMiddleware(options.metering)
+    : undefined;
+  const meteringPostHandler = options.metering
+    ? createMeteringPostHandler(options.metering)
+    : undefined;
+  const preHandler = [
+    ...(options.auth ? [options.auth] : []),
+    ...(meteringMiddleware ? [meteringMiddleware] : []),
+  ];
+  const gatedHooks = {
+    ...(preHandler.length > 0 ? { preHandler } : {}),
+    ...(meteringPostHandler ? { onSend: meteringPostHandler } : {}),
+  };
 
-  const authPreHandler = options.auth ? [options.auth] : undefined;
-
-  app.get('/v1/search', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
+  app.get('/v1/search', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
     rejectUnknownQueryKeys(query, ['queryType', 'q', 'limitPerChain']);
@@ -46,7 +52,7 @@ export function registerSearch(
     return result.items;
   });
 
-  app.post('/v1/search/batch', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
+  app.post('/v1/search/batch', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
     rejectUnknownQueryKeys(query, ['limitPerChain']);

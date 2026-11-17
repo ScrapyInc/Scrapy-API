@@ -9,6 +9,7 @@ import type {
   ApiKey,
   CreditBalance,
   CreditMutationResult,
+  CreditDeductionResult,
   CreditTransaction,
   CreditTransactionReason,
 } from './types.ts';
@@ -196,6 +197,78 @@ export class PgServiceStore implements ServiceStore {
         transaction: asCreditTransaction(transaction.rows[0]),
         previousBalance,
         newBalance: Number(updated.rows[0]?.balance ?? previousBalance + amount),
+      };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Settles a metered API call. The balance row is locked before the balance
+   * check, and the request id makes replays a no-op instead of a second charge.
+   */
+  async deductCreditsWithLedger(
+    userId: string,
+    amount: number,
+    referenceId: string
+  ): Promise<CreditDeductionResult> {
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid metering cost');
+    }
+
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      await client.query(
+        `INSERT INTO credit_balances (user_id, balance, updated_at)
+         VALUES ($1, 0, now())
+         ON CONFLICT (user_id) DO NOTHING`,
+        [userId]
+      );
+
+      const balance = await client.query(
+        `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
+        [userId]
+      );
+      const previousBalance = Number(balance.rows[0]?.balance ?? 0);
+
+      const duplicate = await client.query(
+        `SELECT id FROM credit_transactions
+         WHERE user_id = $1 AND reason = 'api_call' AND reference_id = $2 LIMIT 1`,
+        [userId, referenceId]
+      );
+      if (duplicate.rows.length > 0) {
+        await client.query('COMMIT');
+        return { newBalance: previousBalance, duplicate: true };
+      }
+
+      if (previousBalance < amount) {
+        throw new HttpError(409, 'INSUFFICIENT_CREDITS', 'Insufficient credits at settlement');
+      }
+
+      await client.query(
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
+         VALUES ($1, $2, 'api_call', $3)`,
+        [userId, -amount, referenceId]
+      );
+
+      const updated = await client.query(
+        `UPDATE credit_balances SET balance = balance - $2, updated_at = now()
+         WHERE user_id = $1
+         RETURNING user_id, balance, updated_at`,
+        [userId, amount]
+      );
+      await client.query('COMMIT');
+
+      return {
+        newBalance: Number(updated.rows[0]?.balance ?? previousBalance - amount),
+        duplicate: false,
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);

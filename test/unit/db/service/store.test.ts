@@ -162,7 +162,7 @@ query(sql: string, params?: any[]) {
       const normalizedSql = sql.replace(/\s+/g, ' ').trim().toLowerCase();
 
       // Handle transaction queries
-      if (normalizedSql === 'begin isolation level repeatable read') {
+      if (normalizedSql === 'begin isolation level repeatable read' || normalizedSql === 'begin') {
         this.inTransaction = true;
         return Promise.resolve({ rows: [] });
       }
@@ -249,6 +249,29 @@ query(sql: string, params?: any[]) {
         return { rows: [] };
       }
 
+      // Metered ledger entries use a literal reason and three parameters.
+      if (
+        normalizedSql.includes('insert into credit_transactions') &&
+        normalizedSql.includes("'api_call'")
+      ) {
+        const userId = params?.[0];
+        const amount = Number(params?.[1] ?? 0);
+        const referenceId = params?.[2] ?? null;
+        transactionIdCounter++;
+        const transaction: MockCreditTransaction = {
+          id: `txn-${transactionIdCounter}`,
+          userId,
+          amount,
+          reason: 'api_call',
+          referenceId,
+          createdAt: new Date(),
+        };
+        const existing = creditTransactions.get(userId) ?? [];
+        existing.unshift(transaction);
+        creditTransactions.set(userId, existing);
+        return { rows: [toDbCreditTransaction(transaction)] };
+      }
+
       // INSERT credit_transactions
       if (normalizedSql.includes('insert into credit_transactions')) {
         const userId = params?.[0];
@@ -272,10 +295,21 @@ query(sql: string, params?: any[]) {
         return { rows: [toDbCreditTransaction(transaction)] };
       }
 
+      // Metered deductions subtract rather than add.
+      if (normalizedSql.includes('update credit_balances set balance = balance - $2')) {
+        const userId = params?.[0];
+        const amount = Number(params?.[1] ?? 0);
+        const existing = creditBalances.get(userId);
+        const balance = (existing?.balance ?? 0) - amount;
+        const now = new Date();
+        creditBalances.set(userId, { userId, balance, updatedAt: now });
+        return { rows: [toDbCreditBalance({ userId, balance, updatedAt: now })] };
+      }
+
       // INSERT/UPDATE credit_balances
       if (normalizedSql.includes('insert into credit_balances') || normalizedSql.includes('on conflict (user_id) do update')) {
         const userId = params?.[0];
-        const amount = params?.[1];
+        const amount = Number(params?.[1] ?? 0);
         const existing = creditBalances.get(userId);
         const balance = (existing?.balance ?? 0) + amount;
         const now = new Date();
@@ -342,6 +376,20 @@ query(sql: string, params?: any[]) {
         const userId = params?.[0];
         const balance = creditBalances.get(userId);
         return { rows: balance ? [toDbCreditBalance(balance)] : [] };
+      }
+
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from credit_transactions') &&
+        normalizedSql.includes("reason = 'api_call'") &&
+        normalizedSql.includes('reference_id = $2')
+      ) {
+        const userId = params?.[0];
+        const referenceId = params?.[1];
+        const match = (creditTransactions.get(userId) ?? []).find(
+          (transaction) => transaction.reason === 'api_call' && transaction.referenceId === referenceId
+        );
+        return { rows: match ? [toDbCreditTransaction(match)] : [] };
       }
 
       if (normalizedSql.includes('select') && normalizedSql.includes('from credit_transactions') && normalizedSql.includes('where user_id =')) {
@@ -511,6 +559,52 @@ test('PgServiceStore.updateCreditBalance updates balance correctly', async () =>
   balance = await store.withSnapshot(async (reader) => reader.findCreditBalanceByUserId(user.id));
   assert.ok(balance);
   assert.equal(balance.balance, 999);
+});
+
+test('PgServiceStore.deductCreditsWithLedger charges once per request id', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const user = await store.createUser('meter@example.com', 'hashed-password');
+  await store.updateCreditBalance(user.id, 10);
+
+  const result = await store.deductCreditsWithLedger(user.id, 3, 'request-1');
+
+  assert.deepEqual(result, { newBalance: 7, duplicate: false });
+  const balance = await store.withSnapshot((reader) => reader.getCreditBalance(user.id));
+  assert.equal(balance?.balance, 7);
+  const transactions = await store.withSnapshot(
+    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  );
+  assert.equal(transactions.length, 1);
+  assert.equal(transactions[0]?.amount, -3);
+  assert.equal(transactions[0]?.reason, 'api_call');
+  assert.equal(transactions[0]?.referenceId, 'request-1');
+
+  const replay = await store.deductCreditsWithLedger(user.id, 3, 'request-1');
+  assert.deepEqual(replay, { newBalance: 7, duplicate: true });
+  const replayedTransactions = await store.withSnapshot(
+    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  );
+  assert.equal(replayedTransactions.length, 1);
+});
+
+test('PgServiceStore.deductCreditsWithLedger refuses to overdraw the balance', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const user = await store.createUser('meter-overdraw@example.com', 'hashed-password');
+  await store.updateCreditBalance(user.id, 2);
+
+  await assert.rejects(
+    () => store.deductCreditsWithLedger(user.id, 3, 'request-2'),
+    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS'
+  );
+
+  const balance = await store.withSnapshot((reader) => reader.getCreditBalance(user.id));
+  assert.equal(balance?.balance, 2);
+  const transactions = await store.withSnapshot(
+    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  );
+  assert.deepEqual(transactions, []);
 });
 
 test('PgServiceStore.findApiKeysByUserId returns keys ordered by created_at desc', async () => {

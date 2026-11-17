@@ -58,6 +58,11 @@ export interface CreditMutationResult {
   newBalance: number;
 }
 
+export interface CreditDeductionResult {
+  newBalance: number;
+  duplicate: boolean;
+}
+
 export interface ServiceReader {
   findUserById(id: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
@@ -109,4 +114,9 @@ export interface ServiceStore {
     reason: CreditTransactionReason,
     referenceId: string | null
   ): Promise<CreditMutationResult>;
+  deductCreditsWithLedger(
+    userId: string,
+    amount: number,
+    referenceId: string
+  ): Promise<CreditDeductionResult>;
 }

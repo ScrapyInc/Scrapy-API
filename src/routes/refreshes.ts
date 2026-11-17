@@ -9,7 +9,8 @@ import { rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import { dispatchConfigured, dispatchWorkflow, type DispatchOutcome } from '../refresh/dispatch.ts';
 import type { RefreshStore } from '../refresh/store.ts';
-import { createMeteringMiddleware, finalizeMetering, type MeteringDeps } from '../http/metering-middleware.ts';
+import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
+import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
 
 export interface RefreshDeps {
   config: AppConfig;
@@ -23,17 +24,22 @@ export interface RefreshDeps {
 }
 
 export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
-  if (deps.metering) {
-    const meteringMiddleware = createMeteringMiddleware(deps.metering);
-    app.addHook('preHandler', meteringMiddleware);
-    app.addHook('onResponse', async (request, reply) => {
-      await finalizeMetering(deps.metering!, request, reply);
-    });
-  }
+  const meteringMiddleware = deps.metering
+    ? createMeteringMiddleware(deps.metering)
+    : undefined;
+  const meteringPostHandler = deps.metering
+    ? createMeteringPostHandler(deps.metering)
+    : undefined;
+  const preHandler = [
+    ...(deps.auth ? [deps.auth] : []),
+    ...(meteringMiddleware ? [meteringMiddleware] : []),
+  ];
+  const gatedHooks = {
+    ...(preHandler.length > 0 ? { preHandler } : {}),
+    ...(meteringPostHandler ? { onSend: meteringPostHandler } : {}),
+  };
 
-  const authPreHandler = deps.auth ? [deps.auth] : undefined;
-
-  app.post('/v1/refreshes', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request, reply) => {
+  app.post('/v1/refreshes', gatedHooks, async (request, reply) => {
     const decision = deps.rateLimit.take('refresh');
     if (!decision.allowed) {
       throw new HttpError(429, 'RATE_LIMITED', 'Rate limit exceeded', undefined, decision.retryAfterSeconds);
@@ -66,7 +72,7 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
     });
   });
 
-  app.get('/v1/refreshes/:runId', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
+  app.get('/v1/refreshes/:runId', gatedHooks, async (request) => {
     const params = request.params as { runId?: string };
     if (!params.runId || !/^[0-9a-f-]{36}$/i.test(params.runId)) {
       throw new HttpError(404, 'NOT_FOUND', 'Run not found');
@@ -76,7 +82,7 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
     return run;
   });
 
-  app.get('/v1/chains', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
+  app.get('/v1/chains', gatedHooks, async (request) => {
     rejectUnknownQueryKeys(request.query as Record<string, unknown>, []);
     return { chains: await deps.store.listChains(deps.now(), deps.config.staleAfterHours) };
   });
