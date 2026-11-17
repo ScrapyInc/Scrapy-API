@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.ts';
 import { CHAIN_IDS, isChainId, type ChainId } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
+import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
 import { rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
@@ -17,6 +18,7 @@ export interface RefreshDeps {
   rateLimit: RateLimiter;
   now: () => Date;
   dispatch?: (runId: string) => Promise<DispatchOutcome>;
+  auth?: ApiKeyMiddleware;
   metering?: MeteringDeps;
 }
 
@@ -29,7 +31,9 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
     });
   }
 
-  app.post('/v1/refreshes', async (request, reply) => {
+  const authPreHandler = deps.auth ? [deps.auth] : undefined;
+
+  app.post('/v1/refreshes', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request, reply) => {
     const decision = deps.rateLimit.take('refresh');
     if (!decision.allowed) {
       throw new HttpError(429, 'RATE_LIMITED', 'Rate limit exceeded', undefined, decision.retryAfterSeconds);
@@ -62,7 +66,7 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
     });
   });
 
-  app.get('/v1/refreshes/:runId', async (request) => {
+  app.get('/v1/refreshes/:runId', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
     const params = request.params as { runId?: string };
     if (!params.runId || !/^[0-9a-f-]{36}$/i.test(params.runId)) {
       throw new HttpError(404, 'NOT_FOUND', 'Run not found');
@@ -72,7 +76,7 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
     return run;
   });
 
-  app.get('/v1/chains', async (request) => {
+  app.get('/v1/chains', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
     rejectUnknownQueryKeys(request.query as Record<string, unknown>, []);
     return { chains: await deps.store.listChains(deps.now(), deps.config.staleAfterHours) };
   });

@@ -17,6 +17,7 @@ import { registerSearch } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { openApiDocument } from './openapi.ts';
+import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 
 export interface BuildAppOptions {
@@ -59,6 +60,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     object,
     { queryType: string | null; resultCount: number | null }
   >();
+  const requireApiKey = options.servicePool
+    ? createApiKeyMiddleware(options.servicePool, logger)
+    : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
     requestTimeout: options.config.requestTimeoutMs,
@@ -121,7 +125,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   registerReady(app, options.readyCheck ?? (async () => false));
   if (options.catalog) {
-    registerSearch(app, options.catalog, logger, { rateLimit, metering: options.metering });
+    registerSearch(app, options.catalog, logger, {
+      rateLimit,
+      ...(requireApiKey ? { auth: requireApiKey } : {}),
+      metering: options.metering,
+    });
   }
   if (options.refresh) {
     registerRefresh(app, {
@@ -131,6 +139,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       rateLimit: options.refresh.rateLimit ?? rateLimit,
       now,
       ...(options.refresh.dispatch ? { dispatch: options.refresh.dispatch } : {}),
+      ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: options.refresh.metering ?? options.metering,
     });
   }

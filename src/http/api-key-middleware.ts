@@ -19,6 +19,8 @@ declare module 'fastify' {
   }
 }
 
+export type ApiKeyMiddleware = ReturnType<typeof createApiKeyMiddleware>;
+
 export function createApiKeyMiddleware(servicePool: pg.Pool, logger: Logger) {
   return async function (request: FastifyRequest, _reply: FastifyReply) {
     void _reply;
@@ -59,18 +61,15 @@ export function createApiKeyMiddleware(servicePool: pg.Pool, logger: Logger) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    // Get user and tier
     const user = await store.withSnapshot(async (reader) => reader.findUserById(apiKey.userId));
     if (!user) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    const tier = await store.withSnapshot(async (reader) => reader.findTierById('free'));
-
     request.apiKeyUser = {
       id: user.id,
       email: user.email,
-      tier: tier?.id ?? 'free',
+      tier: user.tierId,
       apiKeyId: apiKey.id,
       keyType: apiKey.keyType,
     };

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { CatalogStore } from '../db/catalog.ts';
 import { runSearch } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
+import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
 import { parseBatch, parseLimitPerChain, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
@@ -13,7 +14,7 @@ export function registerSearch(
   app: FastifyInstance,
   store: CatalogStore,
   logger: Logger,
-  options: { rateLimit: RateLimiter; metering?: MeteringDeps },
+  options: { rateLimit: RateLimiter; auth?: ApiKeyMiddleware; metering?: MeteringDeps },
 ): void {
   if (options.metering) {
     const meteringMiddleware = createMeteringMiddleware(options.metering);
@@ -23,7 +24,9 @@ export function registerSearch(
     });
   }
 
-  app.get('/v1/search', async (request) => {
+  const authPreHandler = options.auth ? [options.auth] : undefined;
+
+  app.get('/v1/search', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
     rejectUnknownQueryKeys(query, ['queryType', 'q', 'limitPerChain']);
@@ -43,7 +46,7 @@ export function registerSearch(
     return result.items;
   });
 
-  app.post('/v1/search/batch', async (request) => {
+  app.post('/v1/search/batch', { ...(authPreHandler ? { preHandler: authPreHandler } : {}) }, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
     rejectUnknownQueryKeys(query, ['limitPerChain']);
