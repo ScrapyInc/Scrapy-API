@@ -1,5 +1,11 @@
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
+/** Present only when the mock payment flow is explicitly enabled outside production. */
+export interface SandboxPaymentConfig {
+  enabled: true;
+  serviceDatabaseUrl: string;
+}
+
 export interface AppConfig {
   port: number;
   host: '0.0.0.0';
@@ -21,6 +27,7 @@ export interface AppConfig {
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
   dbConcurrency: number;
+  sandboxPayments?: SandboxPaymentConfig;
 }
 
 export class ConfigError extends Error {
@@ -90,6 +97,7 @@ export function loadConfig(env: Env): AppConfig {
   const redisUrl = readRedisUrl(env.REDIS_URL, 'REDIS_URL', invalid);
   const apiKeyPepper = readSecret(env.API_KEY_PEPPER, 'API_KEY_PEPPER', 32, invalid);
   const github = readGithubSettings(env, missing, invalid);
+  const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
 
   const config: AppConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -112,6 +120,7 @@ export function loadConfig(env: Env): AppConfig {
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
+    ...(sandboxPayments ? { sandboxPayments } : {}),
   };
 
   if (missing.length > 0 || invalid.length > 0) {
@@ -122,6 +131,52 @@ export function loadConfig(env: Env): AppConfig {
 
 function present(value: string | undefined): value is string {
   return value !== undefined && value.trim() !== '';
+}
+
+function readSandboxPayments(
+  env: Env,
+  production: boolean,
+  serviceDatabaseUrl: string | undefined,
+  missing: string[],
+  invalid: string[],
+): SandboxPaymentConfig | undefined {
+  const enabled = env.PAYMENT_SANDBOX_ENABLED;
+  if (enabled === undefined || enabled.trim() === '') return undefined;
+  if (enabled !== 'true' && enabled !== 'false') {
+    invalid.push('PAYMENT_SANDBOX_ENABLED');
+    return undefined;
+  }
+  if (enabled === 'false') return undefined;
+
+  // A production deployment must never expose the mock route or discovery header,
+  // even if a test key and sandbox URL are present.
+  if (production) {
+    invalid.push('PAYMENT_SANDBOX_ENABLED');
+    return undefined;
+  }
+
+  if (!present(env.SANDBOX_SERVICE_DATABASE_URL)) missing.push('SANDBOX_SERVICE_DATABASE_URL');
+  const sandboxUrl = readDatabaseUrl(
+    env.SANDBOX_SERVICE_DATABASE_URL,
+    'SANDBOX_SERVICE_DATABASE_URL',
+    invalid,
+  );
+  if (sandboxUrl && serviceDatabaseUrl && sameDatabase(sandboxUrl, serviceDatabaseUrl)) {
+    invalid.push('SANDBOX_SERVICE_DATABASE_URL');
+    return undefined;
+  }
+  if (!sandboxUrl) return undefined;
+  return { enabled: true, serviceDatabaseUrl: sandboxUrl };
+}
+
+function sameDatabase(left: string, right: string): boolean {
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    return a.hostname === b.hostname && a.port === b.port && a.pathname === b.pathname;
+  } catch {
+    return false;
+  }
 }
 
 function readGithubSettings(env: Env, missing: string[], invalid: string[]) {
