@@ -1,5 +1,5 @@
 -- Users who sign up for the platform
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
@@ -10,7 +10,7 @@ CREATE TABLE users (
 );
 
 -- API keys issued to users
-CREATE TABLE api_keys (
+CREATE TABLE IF NOT EXISTS api_keys (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   key_id TEXT UNIQUE NOT NULL,            -- short public id, e.g. 7f3a9c2e. Embedded in the plaintext key.
@@ -27,7 +27,7 @@ CREATE TABLE api_keys (
   restriction_mode TEXT DEFAULT 'none'    -- 'none' | 'ip' | 'origin' | 'both'
 );
 
-CREATE INDEX idx_api_keys_user_id ON api_keys(user_id);
+CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
 -- key_id is UNIQUE, so lookups by key_id use the unique index directly.
 
 -- API key format and storage (enforced by Stage 1)
@@ -41,7 +41,7 @@ CREATE INDEX idx_api_keys_user_id ON api_keys(user_id);
 -- which is wrong for high-entropy random keys and would force a per-row scan on every request.
 
 -- Subscription tiers
-CREATE TABLE tiers (
+CREATE TABLE IF NOT EXISTS tiers (
   id TEXT PRIMARY KEY,                -- 'free', 'paid_starter', 'paid_pro'
   name TEXT NOT NULL,
   daily_search_cap INTEGER,           -- null = unlimited
@@ -51,15 +51,18 @@ CREATE TABLE tiers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- A user's subscription tier. Added after tiers so existing databases can migrate.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_id TEXT NOT NULL DEFAULT 'free' REFERENCES tiers(id);
+
 -- Credit balance per user
-CREATE TABLE credit_balances (
+CREATE TABLE IF NOT EXISTS credit_balances (
   user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   balance BIGINT NOT NULL DEFAULT 0,  -- credits
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Credit ledger: every top-up and deduction
-CREATE TABLE credit_transactions (
+CREATE TABLE IF NOT EXISTS credit_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   amount BIGINT NOT NULL,             -- positive = top-up, negative = deduction

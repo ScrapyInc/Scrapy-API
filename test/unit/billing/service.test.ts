@@ -45,6 +45,7 @@ const TIERS: Tier[] = [
 const USER: User = {
   id: 'user-1',
   email: 'dev@example.com',
+  tierId: 'free',
   passwordHash: 'hash',
   refreshTokenHash: null,
   refreshTokenExpiresAt: null,

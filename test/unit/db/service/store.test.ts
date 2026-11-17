@@ -378,6 +378,17 @@ test('PgServiceStore.createUser creates user with password hash', async () => {
   assert.equal(user.refreshTokenHash, null);
 });
 
+test('PgServiceStore.createUser gives new users the free tier', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+
+  const user = await store.createUser('tier-test@example.com', 'hashed-password');
+
+  assert.equal(user.tierId, 'free');
+  const found = await store.withSnapshot(async (reader) => reader.findUserById(user.id));
+  assert.equal(found?.tierId, 'free');
+});
+
 test('PgServiceStore.createUser creates unique users', async () => {
   const mockPool = createMockPool();
   const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());

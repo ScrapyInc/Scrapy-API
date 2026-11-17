@@ -19,6 +19,7 @@ function asUser(row: Record<string, unknown>): User {
   return {
     id: row.id as string,
     email: row.email as string,
+    tierId: (row.tier_id as string | undefined) ?? 'free',
     passwordHash: row.password_hash as string,
     refreshTokenHash: row.refresh_token_hash as string | null,
     refreshTokenExpiresAt: row.refresh_token_expires_at ? new Date(row.refresh_token_expires_at as string) : null,
@@ -68,7 +69,7 @@ export class PgServiceStore implements ServiceStore {
   async createUser(email: string, passwordHash: string): Promise<User> {
     const result = await this.pool.query(
       `INSERT INTO users (email, password_hash) VALUES ($1, $2)
-       RETURNING id, email, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at`,
+       RETURNING id, email, tier_id, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at`,
       [email, passwordHash]
     );
     return asUser(result.rows[0]);

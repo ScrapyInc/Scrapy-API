@@ -1,6 +1,7 @@
 export interface User {
   id: string;
   email: string;
+  tierId: string;
   passwordHash: string;
   refreshTokenHash: string | null;
   refreshTokenExpiresAt: Date | null;
