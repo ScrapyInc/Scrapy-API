@@ -63,6 +63,26 @@ export interface CreditDeductionResult {
   duplicate: boolean;
 }
 
+/** Local simulator outcome; no wallet or chain is involved in Stage 4. */
+export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
+
+export interface MockPaymentRequest {
+  userId: string;
+  referenceId: string;
+  packId: string;
+  credits: number;
+  outcome: MockPaymentOutcome;
+}
+
+export interface MockPaymentResult {
+  outcome: MockPaymentOutcome;
+  referenceId: string;
+  packId: string;
+  creditsAdded: number;
+  previousBalance: number;
+  newBalance: number;
+}
+
 export interface ServiceReader {
   findUserById(id: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
@@ -119,4 +139,5 @@ export interface ServiceStore {
     amount: number,
     referenceId: string
   ): Promise<CreditDeductionResult>;
+  applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
 }

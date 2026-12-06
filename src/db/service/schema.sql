@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Stage 4 sandbox payments: local simulation outcomes with owner-scoped idempotency
+CREATE TABLE sandbox_payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reference_id TEXT NOT NULL,
+  pack_id TEXT NOT NULL,
+  credits INTEGER NOT NULL,
+  status TEXT NOT NULL,               -- 'approved', 'declined', 'failed'
+  previous_balance BIGINT,
+  new_balance BIGINT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, reference_id)
+);
+
 -- Seed tiers
 INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
 VALUES

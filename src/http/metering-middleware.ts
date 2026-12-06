@@ -14,6 +14,8 @@ export interface MeteringDeps {
   redis: RedisInstance;
   logger: Logger;
   now?: () => Date;
+  /** Set only when sandbox payments are enabled outside production. */
+  sandboxPaymentsEnabled?: boolean;
 }
 
 export interface MeteringRequestContext {
@@ -41,6 +43,13 @@ declare module 'fastify' {
  */
 export function createMeteringMiddleware(deps: MeteringDeps) {
   return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    // Billing routes move credits directly and must never be blocked by the
+    // search/refresh caps or deduct credits for the top-up request itself.
+    const routeUrl = request.routeOptions?.url ?? request.url;
+    if (routeUrl.startsWith('/v1/billing/')) {
+      return;
+    }
+
     const apiKeyUser = request.apiKeyUser;
     if (!apiKeyUser) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Missing or invalid authorization header');
@@ -94,6 +103,11 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     const credits = checkCredits(currentBalance, cost);
     if (!credits.allowed) {
       reply.header('x-credits-remaining', '0');
+      // Insufficient credits are retryable immediately after a top-up.
+      reply.header('retry-after', '0');
+      if (deps.sandboxPaymentsEnabled) {
+        reply.header('x-payment-mode', 'mock');
+      }
       throw new HttpError(429, 'INSUFFICIENT_CREDITS', 'Insufficient credits to complete this request');
     }
 

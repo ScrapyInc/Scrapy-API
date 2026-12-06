@@ -327,6 +327,55 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/v1/billing/credits/mock-payment': {
+        post: {
+          operationId: 'mockPaymentTopUp',
+          summary: 'Sandbox-only mock payment top-up',
+          description:
+            'Simulates a payment locally and grants Stage 2 credits in the dedicated sandbox service database. Registered only when PAYMENT_SANDBOX_ENABLED=true outside production and SANDBOX_SERVICE_DATABASE_URL points to a separate database. Production never registers this route and never emits x-payment-mode. Requires a valid Bearer test API key; no wallet, chain, RPC, or real payment credential is used. Reference prefixes decline_ and fail_ produce deterministic declined and unavailable fixtures.',
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['pack_id', 'reference_id'],
+                  properties: {
+                    pack_id: {
+                      type: 'string',
+                      enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'],
+                    },
+                    reference_id: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 200,
+                      description: 'Synthetic idempotency key scoped to the API key owner.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Mock payment approved; credits added atomically',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/MockPaymentResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/Error' },
+            '401': { $ref: '#/components/responses/Error' },
+            '402': { $ref: '#/components/responses/Error' },
+            '403': { $ref: '#/components/responses/Error' },
+            '409': { $ref: '#/components/responses/Error' },
+            '503': { $ref: '#/components/responses/Error' },
+          },
+        },
+      },
     },
     components: {
       schemas: {
@@ -417,6 +466,36 @@ export function openApiDocument(): Record<string, unknown> {
             transaction_id: { type: 'string', format: 'uuid' },
           },
         },
+        MockPaymentResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'payment_mode',
+            'reference_id',
+            'pack_id',
+            'credits_added',
+            'previous_balance',
+            'new_balance',
+          ],
+          properties: {
+            payment_mode: { const: 'mock' },
+            reference_id: { type: 'string' },
+            pack_id: {
+              type: 'string',
+              enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'],
+            },
+            credits_added: { type: 'integer' },
+            previous_balance: { type: 'integer' },
+            new_balance: { type: 'integer' },
+          },
+        },
+      },
+      headers: {
+        'x-payment-mode': {
+          description:
+            'Sandbox-only discovery hint on 429 INSUFFICIENT_CREDITS. Absent in production and on other 429 causes such as tier caps.',
+          schema: { type: 'string', enum: ['mock'] },
+        },
       },
       securitySchemes: {
         bearerAuth: {
@@ -442,7 +521,10 @@ export function openApiDocument(): Record<string, unknown> {
         },
         MeteringLimitExceeded: {
           description: 'Tier cap exceeded (TIER_CAP_EXCEEDED) or insufficient credits (INSUFFICIENT_CREDITS)',
-          headers: meteringHeaders,
+          headers: {
+            ...meteringHeaders,
+            'x-payment-mode': { $ref: '#/components/headers/x-payment-mode' },
+          },
           content: {
             'application/json': {
               schema: { $ref: '#/components/schemas/Error' },

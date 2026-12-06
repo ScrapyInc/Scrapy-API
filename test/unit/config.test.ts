@@ -180,3 +180,91 @@ test('loadConfig returns new config fields', () => {
   assert.equal(config.redisUrl, 'rediss://:password@db.example:6379');
   assert.equal(config.apiKeyPepper, 'test-pepper-32-characters-minimum-length');
 });
+
+test('sandbox payments are disabled by default and when explicitly turned off', () => {
+  assert.equal(loadConfig(baseEnv()).sandboxPayments, undefined);
+  assert.equal(
+    loadConfig({ ...baseEnv(), PAYMENT_SANDBOX_ENABLED: 'false' }).sandboxPayments,
+    undefined,
+  );
+});
+
+test('enabled sandbox payments require a separate service database', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    PAYMENT_SANDBOX_ENABLED: 'true',
+    SANDBOX_SERVICE_DATABASE_URL: 'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
+  });
+  assert.deepEqual(config.sandboxPayments, {
+    enabled: true,
+    serviceDatabaseUrl:
+      'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
+  });
+
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), PAYMENT_SANDBOX_ENABLED: 'true' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.missing, ['SANDBOX_SERVICE_DATABASE_URL']);
+      return true;
+    },
+  );
+});
+
+test('sandbox payments reject the production environment and a shared database', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        LOG_ENV: 'production',
+        PAYMENT_SANDBOX_ENABLED: 'true',
+        SANDBOX_SERVICE_DATABASE_URL:
+          'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.invalid, ['PAYMENT_SANDBOX_ENABLED']);
+      return true;
+    },
+  );
+
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PAYMENT_SANDBOX_ENABLED: 'true',
+        SANDBOX_SERVICE_DATABASE_URL:
+          'postgresql://app:other-password@db.example:5432/service_db?sslmode=require',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.invalid, ['SANDBOX_SERVICE_DATABASE_URL']);
+      return true;
+    },
+  );
+});
+
+test('sandbox payments reject an invalid enable flag and an invalid sandbox URL', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), PAYMENT_SANDBOX_ENABLED: 'yes' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.invalid, ['PAYMENT_SANDBOX_ENABLED']);
+      return true;
+    },
+  );
+
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PAYMENT_SANDBOX_ENABLED: 'true',
+        SANDBOX_SERVICE_DATABASE_URL: 'mysql://app@db.example:3306/sandbox_db',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.invalid, ['SANDBOX_SERVICE_DATABASE_URL']);
+      return true;
+    },
+  );
+});

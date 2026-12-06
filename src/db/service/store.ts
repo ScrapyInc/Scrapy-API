@@ -12,6 +12,9 @@ import type {
   CreditDeductionResult,
   CreditTransaction,
   CreditTransactionReason,
+  MockPaymentOutcome,
+  MockPaymentRequest,
+  MockPaymentResult,
 } from './types.ts';
 import { PgReader } from './reader.ts';
 import { camelizeRow } from '../rows.ts';
@@ -269,6 +272,114 @@ export class PgServiceStore implements ServiceStore {
       return {
         newBalance: Number(updated.rows[0]?.balance ?? previousBalance - amount),
         duplicate: false,
+      };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Applies one sandbox payment attempt in a single transaction. The balance row
+   * is locked first, so a concurrent replay cannot grant the same reference twice.
+   */
+  async applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      await client.query(
+        `INSERT INTO credit_balances (user_id, balance, updated_at)
+         VALUES ($1, 0, now())
+         ON CONFLICT (user_id) DO NOTHING`,
+        [request.userId]
+      );
+      const balance = await client.query(
+        `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
+        [request.userId]
+      );
+      const currentBalance = Number(balance.rows[0]?.balance ?? 0);
+
+      const previous = await client.query(
+        `SELECT pack_id, credits, status, previous_balance, new_balance
+         FROM sandbox_payments WHERE user_id = $1 AND reference_id = $2`,
+        [request.userId, request.referenceId]
+      );
+      const existing = previous.rows[0];
+      if (existing) {
+        if (
+          existing.pack_id !== request.packId ||
+          Number(existing.credits) !== request.credits
+        ) {
+          throw new HttpError(
+            409,
+            'PAYMENT_REFERENCE_CONFLICT',
+            'Reference was already used for a different pack'
+          );
+        }
+        const outcome = existing.status as MockPaymentOutcome;
+        const priorResult: MockPaymentResult = {
+          outcome,
+          referenceId: request.referenceId,
+          packId: request.packId,
+          creditsAdded: Number(existing.credits),
+          previousBalance:
+            existing.previous_balance === null ? currentBalance : Number(existing.previous_balance),
+          newBalance:
+            existing.new_balance === null ? currentBalance : Number(existing.new_balance),
+        };
+        await client.query('COMMIT');
+        return priorResult;
+      }
+
+      await client.query(
+        `INSERT INTO sandbox_payments (user_id, reference_id, pack_id, credits, status)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [request.userId, request.referenceId, request.packId, request.credits, request.outcome]
+      );
+
+      if (request.outcome !== 'approved') {
+        await client.query('COMMIT');
+        return {
+          outcome: request.outcome,
+          referenceId: request.referenceId,
+          packId: request.packId,
+          creditsAdded: request.credits,
+          previousBalance: currentBalance,
+          newBalance: currentBalance,
+        };
+      }
+
+      await client.query(
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
+         VALUES ($1, $2, 'x402_topup', $3)`,
+        [request.userId, request.credits, `mock:${request.referenceId}`]
+      );
+      const updated = await client.query(
+        `UPDATE credit_balances SET balance = balance + $2, updated_at = now()
+         WHERE user_id = $1
+         RETURNING balance`,
+        [request.userId, request.credits]
+      );
+      const newBalance = Number(updated.rows[0]?.balance ?? currentBalance + request.credits);
+      await client.query(
+        `UPDATE sandbox_payments SET previous_balance = $1, new_balance = $2
+         WHERE user_id = $3 AND reference_id = $4`,
+        [currentBalance, newBalance, request.userId, request.referenceId]
+      );
+
+      await client.query('COMMIT');
+      return {
+        outcome: 'approved',
+        referenceId: request.referenceId,
+        packId: request.packId,
+        creditsAdded: request.credits,
+        previousBalance: currentBalance,
+        newBalance,
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);

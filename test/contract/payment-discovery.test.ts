@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import type pg from 'pg';
+import { test } from 'node:test';
+
+import { generateApiKey } from '../../src/auth/api-keys.ts';
+import { buildApp } from '../../src/app.ts';
+import type { AppConfig } from '../../src/config.ts';
+import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
+import type { RedisInstance } from '../../src/db/redis.ts';
+import type { MeteringDeps } from '../../src/http/metering-middleware.ts';
+import { createLoggerFactory } from '../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createTestConfig } from './billing/helpers.ts';
+
+process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
+const testApiKey = generateApiKey('test');
+
+function config(sandbox: boolean): AppConfig {
+  const base = createTestConfig();
+  if (!sandbox) return base;
+  return {
+    ...base,
+    sandboxPayments: {
+      enabled: true,
+      serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/sandbox_db',
+    },
+  };
+}
+
+function testLogger() {
+  return createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+}
+
+function fakeServicePool(): pg.Pool {
+  const now = new Date().toISOString();
+  const client = {
+    query: async (sql: string) => {
+      if (sql.startsWith('BEGIN') || sql === 'COMMIT' || sql === 'ROLLBACK') {
+        return { rows: [] };
+      }
+      if (sql.includes('FROM api_keys')) {
+        return {
+          rows: [{
+            id: 'key-1',
+            user_id: 'user-1',
+            key_id: testApiKey.keyId,
+            key_type: 'test',
+            key_last4: testApiKey.keyLast4,
+            key_hash: testApiKey.keyHash,
+            is_active: true,
+            revoked_at: null,
+            expires_at: null,
+            created_at: now,
+            allowed_ips: null,
+            allowed_origins: null,
+            restriction_mode: 'none',
+          }],
+        };
+      }
+      if (sql.includes('FROM users')) {
+        return {
+          rows: [{
+            id: 'user-1',
+            email: 'sandbox@example.com',
+            password_hash: 'hash',
+            refresh_token_hash: null,
+            refresh_token_expires_at: null,
+            created_at: now,
+            updated_at: now,
+          }],
+        };
+      }
+      if (sql.includes('FROM tiers')) {
+        return {
+          rows: [{
+            id: 'free',
+            name: 'Free',
+            daily_search_cap: null,
+            monthly_search_cap: null,
+            credit_per_search: 5,
+            credit_per_batch_query: 5,
+            created_at: now,
+          }],
+        };
+      }
+      if (sql.includes('FROM credit_balances')) {
+        return {
+          rows: [{
+            user_id: 'user-1',
+            balance: 0,
+            updated_at: now,
+          }],
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    release: () => undefined,
+  };
+  return { connect: async () => client } as unknown as pg.Pool;
+}
+
+function fakeRedis(): RedisInstance {
+  const pipeline = {
+    get: () => pipeline,
+    incr: () => pipeline,
+    expire: () => pipeline,
+    async exec() {
+      return [];
+    },
+  };
+  return { pipeline: () => pipeline } as unknown as RedisInstance;
+}
+
+function fakeCatalog(): CatalogStore {
+  const reader: CatalogReader = {
+    async findBySku() { return []; },
+    async findNameCandidates() { return []; },
+  };
+  return {
+    async withSnapshot<T>(fn: (snapshot: CatalogReader) => Promise<T>): Promise<T> {
+      return fn(reader);
+    },
+  };
+}
+
+function buildMeteredApp(appConfig: AppConfig) {
+  const logger = testLogger();
+  const servicePool = fakeServicePool();
+  const metering: MeteringDeps = {
+    servicePool,
+    redis: fakeRedis(),
+    logger,
+  };
+  const app = buildApp({
+    config: appConfig,
+    logger,
+    servicePool,
+    catalog: fakeCatalog(),
+    metering,
+  });
+
+  // buildApp attaches auth and metering to the search/refresh routes, so
+  // /v1/search is the metered endpoint under test here. Billing routes are
+  // neither API-key authenticated nor metered.
+  app.get('/v1/billing/probe', async () => ({ ok: true }));
+  return app;
+}
+
+test('sandbox config advertises mock payments on insufficient credits', async () => {
+  const app = buildMeteredApp(config(true));
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/search?queryType=name&q=test',
+      headers: { authorization: `Bearer ${testApiKey.plaintext}` },
+    });
+    assert.equal(response.statusCode, 429);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'INSUFFICIENT_CREDITS');
+    assert.equal(response.headers['x-payment-mode'], 'mock');
+    assert.equal(response.headers['retry-after'], '0');
+  } finally {
+    await app.close();
+  }
+});
+
+test('production config keeps the Stage 3 response without payment discovery', async () => {
+  const app = buildMeteredApp(config(false));
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/search?queryType=name&q=test',
+      headers: { authorization: `Bearer ${testApiKey.plaintext}` },
+    });
+    assert.equal(response.statusCode, 429);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'INSUFFICIENT_CREDITS');
+    assert.equal(response.headers['x-payment-mode'], undefined);
+    assert.equal(response.headers['retry-after'], '0');
+  } finally {
+    await app.close();
+  }
+});
+
+test('billing routes are not metered even when sandbox payments are enabled', async () => {
+  const app = buildMeteredApp(config(true));
+  try {
+    const response = await app.inject({ method: 'GET', url: '/v1/billing/probe' });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['x-credits-remaining'], undefined);
+    assert.equal(response.headers['x-payment-mode'], undefined);
+  } finally {
+    await app.close();
+  }
+});

@@ -3,12 +3,15 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
+import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
+import { createServiceStore } from './db/service/index.ts';
 import type { ServiceStore } from './db/service/types.ts';
 import type { RedisInstance } from './db/redis.ts';
 import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.ts';
 import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
+import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
 import type { Logger } from './logger/types.ts';
 import type { RefreshDeps } from './routes/refreshes.ts';
 import { registerRefresh } from './routes/refreshes.ts';
@@ -16,8 +19,8 @@ import { registerReady } from './routes/health.ts';
 import { registerSearch } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
+import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
-import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 
 export interface BuildAppOptions {
@@ -27,6 +30,8 @@ export interface BuildAppOptions {
   catalog?: CatalogStore;
   serviceStore?: ServiceStore;
   servicePool?: pg.Pool;
+  /** Dedicated sandbox database; the mock route is only registered with this pool. */
+  sandboxServicePool?: pg.Pool;
   redis?: RedisInstance;
   refresh?: Omit<RefreshDeps, 'config' | 'logger' | 'rateLimit' | 'now'> & {
     rateLimit?: RateLimiter;
@@ -51,6 +56,14 @@ declare module 'fastify' {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { logger } = options;
   const now = options.now ?? (() => new Date());
+  // The app config is the single source of truth for the sandbox boundary;
+  // callers can't advertise mock payments by supplying metering deps directly.
+  const meteringDeps: MeteringDeps | undefined = options.metering
+    ? {
+        ...options.metering,
+        sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
+      }
+    : undefined;
   const rateLimit = options.rateLimit ?? createRateLimiter({
     searchPerMinute: options.config.searchRateLimitPerMinute,
     refreshPerMinute: options.config.refreshRateLimitPerMinute,
@@ -128,7 +141,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     registerSearch(app, options.catalog, logger, {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
-      metering: options.metering,
+      metering: meteringDeps,
     });
   }
   if (options.refresh) {
@@ -140,13 +153,27 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       now,
       ...(options.refresh.dispatch ? { dispatch: options.refresh.dispatch } : {}),
       ...(requireApiKey ? { auth: requireApiKey } : {}),
-      metering: options.refresh.metering ?? options.metering,
+      metering: options.refresh.metering
+        ? {
+            ...options.refresh.metering,
+            sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
+          }
+        : meteringDeps,
     });
   }
 
   if (options.servicePool) {
     registerAuthRoutes(app, options.servicePool, logger);
     registerBillingRoutes(app, options.servicePool, logger);
+  }
+
+  if (options.config.sandboxPayments && options.sandboxServicePool) {
+    const sandboxPool = options.sandboxServicePool;
+    registerMockPayment(
+      app,
+      createMockPaymentService(createServiceStore(sandboxPool, logger)),
+      createApiKeyMiddleware(sandboxPool, logger)
+    );
   }
 
   app.get('/health/live', {
