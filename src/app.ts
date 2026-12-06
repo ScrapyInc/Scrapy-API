@@ -16,7 +16,7 @@ import type { Logger } from './logger/types.ts';
 import type { RefreshDeps } from './routes/refreshes.ts';
 import { registerRefresh } from './routes/refreshes.ts';
 import { registerReady } from './routes/health.ts';
-import { registerSearch } from './routes/search.ts';
+import { registerSearch, type ScopedSearchOptions } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
@@ -28,6 +28,7 @@ export interface BuildAppOptions {
   logger: Logger;
   readyCheck?: () => Promise<boolean>;
   catalog?: CatalogStore;
+  scopedSearch?: ScopedSearchOptions;
   serviceStore?: ServiceStore;
   servicePool?: pg.Pool;
   /** Dedicated sandbox database; the mock route is only registered with this pool. */
@@ -134,7 +135,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     return reply.code(mapped.statusCode).send(errorBody(mapped, request.id));
   });
 
-  app.get('/openapi.json', async () => openApiDocument());
+  app.get('/openapi.json', async () => openApiDocument(Boolean(options.scopedSearch)));
 
   registerReady(app, options.readyCheck ?? (async () => false));
   if (options.catalog) {
@@ -142,6 +143,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: meteringDeps,
+      ...(options.scopedSearch ? { scopedSearch: options.scopedSearch } : {}),
     });
   }
   if (options.refresh) {

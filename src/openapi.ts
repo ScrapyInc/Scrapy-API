@@ -1,4 +1,4 @@
-export function openApiDocument(): Record<string, unknown> {
+export function openApiDocument(countryRequired = false): Record<string, unknown> {
   return {
     openapi: '3.1.0',
     info: {
@@ -14,9 +14,14 @@ export function openApiDocument(): Record<string, unknown> {
         get: {
           operationId: 'search',
           security: [{ apiKeyAuth: [] }],
-          parameters: searchParameters,
+          parameters: [
+            ...searchParameters,
+            ...(countryRequired ? [countryParameter, alternativeQueryParameter] : [limitPerChainParameter]),
+          ],
           responses: meteredResponses(
-            'Scored rows. Each item is a camelCase public.products row minus runId, updatedAt, nameTokens, and normalizedName, plus score. Zero matches is an empty array.'
+            countryRequired
+              ? 'Scored product rows include the selected countryCode. Zero matches is an empty array.'
+              : 'Scored rows. Each item is a camelCase public.products row minus runId, updatedAt, nameTokens, and normalizedName, plus score. Zero matches is an empty array.'
           ),
         },
       },
@@ -24,8 +29,8 @@ export function openApiDocument(): Record<string, unknown> {
         post: {
           operationId: 'searchBatch',
           security: [{ apiKeyAuth: [] }],
-          parameters: [{ name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 } }],
-          requestBody: batchRequestBody,
+          parameters: [countryRequired ? countryParameter : limitPerChainParameter],
+          requestBody: batchRequestBody(countryRequired),
           responses: meteredResponses('Results in request order'),
         },
       },
@@ -388,6 +393,11 @@ export function openApiDocument(): Record<string, unknown> {
               required: ['code', 'message'],
               properties: {
                 code: { type: 'string' },
+                supportedCountries: {
+                  type: 'array',
+                  description: 'Enabled markets returned with UNSUPPORTED_COUNTRY.',
+                  items: { type: 'string', pattern: '^[A-Z]{2}$' },
+                },
                 message: { type: 'string' },
                 details: { type: 'array', items: { type: 'object' } },
               },
@@ -539,8 +549,18 @@ export function openApiDocument(): Record<string, unknown> {
 const searchParameters = [
   { name: 'queryType', in: 'query', required: true, schema: { enum: ['name', 'sku'] } },
   { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 200 } },
-  { name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 } },
 ];
+
+const limitPerChainParameter = {
+  name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 },
+};
+const countryParameter = {
+  name: 'country', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Za-z]{2}$' },
+};
+const alternativeQuerySchema = {
+  type: 'string', minLength: 1, maxLength: 200, description: 'Alternate wording for a name search.',
+};
+const alternativeQueryParameter = { name: 'alternativeQuery', in: 'query', schema: alternativeQuerySchema };
 
 type OpenApiFragment = Record<string, unknown>;
 
@@ -584,32 +604,38 @@ function meteredResponses(
   };
 }
 
-const batchRequestBody: OpenApiFragment = {
-  required: true,
-  content: {
-    'application/json': {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['queries'],
-        properties: {
-          queries: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 10,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['id', 'queryType', 'q'],
-              properties: {
-                id: { type: 'string', minLength: 1, maxLength: 64 },
-                queryType: { type: 'string', enum: ['name', 'sku'] },
-                q: { type: 'string', minLength: 1, maxLength: 200 },
+function batchRequestBody(countryRequired: boolean): OpenApiFragment {
+  return {
+    required: true,
+    content: {
+      'application/json': {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['queries'],
+          properties: {
+            queries: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 10,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['id', 'queryType', 'q'],
+                properties: {
+                  id: { type: 'string', minLength: 1, maxLength: 64 },
+                  queryType: { type: 'string', enum: ['name', 'sku'] },
+                  q: { type: 'string', minLength: 1, maxLength: 200 },
+                  ...(countryRequired ? { alternativeQuery: alternativeQuerySchema } : {}),
+                },
+                ...(countryRequired ? {
+                  dependentSchemas: { alternativeQuery: { properties: { queryType: { const: 'name' } } } },
+                } : {}),
               },
             },
           },
         },
       },
     },
-  },
-};
+  };
+}

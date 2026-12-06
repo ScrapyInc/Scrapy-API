@@ -21,6 +21,12 @@ Base URL: process-wide (no HTTP credentials required). OpenAPI spec available at
 
 ## Search
 
+With `SEARCH_COUNTRY_REQUIRED=true`, both endpoints require a single `country` query parameter. Use two ASCII letters, such as `ES` or `es`. Each batch uses that country for all entries. For a name search, send `alternativeQuery` in the GET query string or inside a batch entry to provide alternate wording. Keep the primary wording in `q`. SKU queries preserve leading zeros and match exactly.
+
+In country-scoped mode, omit `limitPerChain`. The server uses `CHAIN_SHORTLIST_CAP` (default 6), and product rows include uppercase `countryCode`. A valid format for a disabled or unknown market returns HTTP 400 with `error.code: "UNSUPPORTED_COUNTRY"` and `error.supportedCountries`. Missing or malformed countries return a field validation error. The deployed contract is described by that server's `/openapi.json`.
+
+The parameters below describe the compatibility mode used before the consumer cutover.
+
 ### `GET /v1/search`
 - **Query params:**
   - `queryType` (required): `"name"` | `"sku"`

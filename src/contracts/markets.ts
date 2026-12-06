@@ -2,6 +2,7 @@ import { isCountryCode, type CountryCode } from './chains.ts';
 
 export type SourceKind = 'local' | 'live';
 export type SourceAdapters = Readonly<Record<string, SourceKind>>;
+export const LOCAL_CATALOG_ADAPTER = 'catalog';
 
 interface Binding {
   readonly country: CountryCode;

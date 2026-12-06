@@ -95,6 +95,15 @@ test('startup rejects a manifest without a supported schema and a cap that is no
   }
 });
 
+test('requiring country is an explicit startup setting', () => {
+  assert.equal(loadConfig(baseEnv()).searchCountryRequired, false);
+  assert.equal(loadConfig({ ...baseEnv(), SEARCH_COUNTRY_REQUIRED: 'true' }).searchCountryRequired, true);
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), SEARCH_COUNTRY_REQUIRED: '1' }),
+    (error: unknown) => error instanceof ConfigError && error.invalid.includes('SEARCH_COUNTRY_REQUIRED'),
+  );
+});
+
 test('loadConfig accepts a database CA certificate path', () => {
   const config = loadConfig({ ...baseEnv(), DATABASE_SSLROOTCERT: 'certs/database.crt' });
   assert.equal(config.databaseSslRootCert, 'certs/database.crt');

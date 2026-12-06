@@ -10,6 +10,7 @@ export interface ErrorResponseBody {
     code: string;
     message: string;
     details?: FieldDetail[];
+    supportedCountries?: readonly string[];
   };
   requestId: string;
 }
@@ -36,6 +37,15 @@ export class HttpError extends Error {
   }
 }
 
+export class UnsupportedCountryError extends HttpError {
+  readonly supportedCountries: readonly string[];
+
+  constructor(supportedCountries: readonly string[]) {
+    super(400, 'UNSUPPORTED_COUNTRY', 'Country is not supported');
+    this.supportedCountries = supportedCountries;
+  }
+}
+
 interface ValidationIssue {
   instancePath?: string;
   message?: string;
@@ -54,6 +64,7 @@ export interface MappedError {
   code: string;
   message: string;
   details?: FieldDetail[];
+  supportedCountries?: readonly string[];
   retryAfterSeconds?: number;
 }
 
@@ -64,6 +75,7 @@ export function mapError(error: unknown): MappedError {
       code: error.code,
       message: error.message,
       ...(error.details ? { details: error.details } : {}),
+      ...(error instanceof UnsupportedCountryError ? { supportedCountries: error.supportedCountries } : {}),
       ...(error.retryAfterSeconds !== undefined
         ? { retryAfterSeconds: error.retryAfterSeconds }
         : {}),
@@ -127,6 +139,7 @@ export function errorBody(mapped: MappedError, requestId: string): ErrorResponse
       code: mapped.code,
       message: mapped.message,
       ...(mapped.details ? { details: mapped.details } : {}),
+      ...(mapped.supportedCountries ? { supportedCountries: mapped.supportedCountries } : {}),
     },
     requestId,
   };
