@@ -29,6 +29,8 @@ Copy `.env.example` only as a name checklist. The only value required to boot is
 
 If the database uses a CA outside Node's default trust store, provision its CA certificate and set `DATABASE_SSLROOTCERT=certs/supabase-ca.crt` in `.env`. Use the same certificate as the scraper. Relative paths resolve from the process working directory; absolute paths also work. The API enforces certificate and hostname verification for remote databases, including when the URL contains `sslmode=require`. It also supports a URL `sslrootcert` when the environment setting is absent. Certificate files under `certs/` are ignored by Git.
 
+Startup validates the country-search settings when supplied. Set `CATALOG_IDENTITY_MANIFEST_PATH` to the pinned Scrapy-Scraper identity manifest for local bindings. Set `SEARCH_MARKET_BINDINGS` to a JSON array such as `[{"country":"IL","kind":"local","adapterId":"catalog","enabled":true,"chainIds":["carrefour"]}]`. Each local binding lists the chain IDs it serves for that country. The binding list defaults to empty, and `CHAIN_SHORTLIST_CAP` defaults to 6. These settings prepare the market registry for country-scoped search. The current search routes still use their existing request contract.
+
 For Render, upload the CA as a secret file (for example `supabase-ca.crt`) and set `DATABASE_SSLROOTCERT=/etc/secrets/supabase-ca.crt`, then redeploy with the updated API. Keep the existing `DATABASE_URL`. A local certificate file is not automatically available on Render.
 
 Connection and query failures log `phase` and `databaseCode` without driver messages, credentials, or query text. `SELF_SIGNED_CERT_IN_CHAIN` means the database CA needs configuring. `/health/ready` checks connectivity; `/health/live` only checks that the process is running.

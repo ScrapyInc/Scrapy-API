@@ -1,3 +1,13 @@
+import { readFileSync } from 'node:fs';
+
+import {
+  createMarketRegistry,
+  parseCatalogIdentityManifest,
+  parseSourceBindings,
+  type MarketRegistry,
+  type SourceAdapters,
+} from './contracts/markets.ts';
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
 /** Present only when the mock payment flow is explicitly enabled outside production. */
@@ -66,6 +76,12 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
+const DEFAULT_SEARCH_ADAPTERS = { catalog: 'local' } as const;
+
+interface StartupConfig extends AppConfig {
+  searchMarkets: MarketRegistry;
+  chainShortlistCap: number;
+}
 
 export function requireDatabaseUrl(env: Env): string {
   const missing: string[] = [];
@@ -78,7 +94,7 @@ export function requireDatabaseUrl(env: Env): string {
   return databaseUrl;
 }
 
-export function loadConfig(env: Env): AppConfig {
+export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SEARCH_ADAPTERS): StartupConfig {
   const missing: string[] = [];
   const invalid: string[] = [];
 
@@ -99,7 +115,7 @@ export function loadConfig(env: Env): AppConfig {
   const github = readGithubSettings(env, missing, invalid);
   const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
 
-  const config: AppConfig = {
+  const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
     host: '0.0.0.0',
     logLevel,
@@ -120,6 +136,8 @@ export function loadConfig(env: Env): AppConfig {
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
+    searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
+    chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     ...(sandboxPayments ? { sandboxPayments } : {}),
   };
 
@@ -127,6 +145,44 @@ export function loadConfig(env: Env): AppConfig {
     throw new ConfigError(missing, invalid);
   }
   return config;
+}
+
+function readSearchMarkets(env: Env, adapters: SourceAdapters, missing: string[], invalid: string[]): MarketRegistry {
+  const bindingsSetting = 'SEARCH_MARKET_BINDINGS';
+  const manifestSetting = 'CATALOG_IDENTITY_MANIFEST_PATH';
+  const bindings = parseSourceBindings(parseJson(env[bindingsSetting] ?? '[]'), adapters);
+  if (!bindings) invalid.push(bindingsSetting);
+
+  const manifestPath = env[manifestSetting];
+  if (manifestPath === undefined) {
+    if (bindings?.some((binding) => binding.kind === 'local')) missing.push(manifestSetting);
+  } else {
+    const chains = readManifest(manifestPath);
+    if (!chains) {
+      invalid.push(manifestSetting);
+    } else if (bindings?.some((binding) =>
+      binding.kind === 'local' && binding.chainIds.some((chainId) => chains.get(chainId) !== binding.country)
+    )) {
+      invalid.push(bindingsSetting);
+    }
+  }
+  return createMarketRegistry(bindings ?? []);
+}
+
+function readManifest(path: string) {
+  try {
+    return parseCatalogIdentityManifest(parseJson(readFileSync(path, 'utf8')));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function present(value: string | undefined): value is string {
