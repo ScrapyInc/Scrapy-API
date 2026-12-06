@@ -163,3 +163,8 @@ tasks/*
 *.todo.md
 .agents/*
 scenarios-tests.md
+Temp/*
+tasks/*
+docs/*
+SPEC-*
+CAPABILITY-*
