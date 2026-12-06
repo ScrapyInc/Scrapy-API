@@ -163,8 +163,6 @@ before(async () => {
     catalog: fakeCatalog(),
     metering,
   });
-
-  app.post('/v1/refreshes', async () => ({ ok: true }));
 });
 
 after(async () => {
@@ -175,10 +173,9 @@ after(async () => {
 
 test('out of credits → mock top-up → retry succeeds in the sandbox', async () => {
   const exhausted = await app.inject({
-    method: 'POST',
-    url: '/v1/refreshes',
+    method: 'GET',
+    url: '/v1/search?queryType=name&q=test',
     headers: { authorization: `Bearer ${apiKey}` },
-    payload: {},
   });
   assert.equal(exhausted.statusCode, 429);
   assert.equal(
@@ -205,10 +202,9 @@ test('out of credits → mock top-up → retry succeeds in the sandbox', async (
   });
 
   const retry = await app.inject({
-    method: 'POST',
-    url: '/v1/refreshes',
+    method: 'GET',
+    url: '/v1/search?queryType=name&q=test',
     headers: { authorization: `Bearer ${apiKey}` },
-    payload: {},
   });
   assert.equal(retry.statusCode, 200);
   assert.equal(retry.headers['x-credits-remaining'], '9999');
@@ -237,5 +233,8 @@ test('out of credits → mock top-up → retry succeeds in the sandbox', async (
   });
   assert.equal(entries[1]?.amount, -1);
   assert.equal(entries[1]?.reason, 'api_call');
-  assert.match(entries[1]?.referenceId ?? '', /^\/v1\/refreshes:/);
+  assert.match(
+    entries[1]?.referenceId ?? '',
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
 });
