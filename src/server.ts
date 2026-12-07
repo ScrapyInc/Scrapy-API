@@ -45,6 +45,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
   const catalog = new PgCatalog(catalogPool, logger);
   const hybridSearch = config.reranker ? createHybridSearch({
     catalog, logger, chainCap: config.chainShortlistCap, rerankCap: config.rerankLenCap,
+    resultLimit: config.rerankResultLimit,
     rerank: createNvidiaReranker(config.reranker),
     searchVectors: config.semanticSearch ? createSemanticSearch(config.semanticSearch) : undefined,
   }) : undefined;

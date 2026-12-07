@@ -84,6 +84,7 @@ interface StartupConfig extends AppConfig {
   searchMarkets: MarketRegistry;
   chainShortlistCap: number;
   rerankLenCap: number;
+  rerankResultLimit: number;
   semanticSearch?: SemanticSearchConfig;
   reranker?: { model: string; nvidiaApiKey: string; timeoutMs: number };
 }
@@ -144,6 +145,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
+    rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
     ...readHybridSettings(env, requestTimeoutMs, missing, invalid),
     ...(sandboxPayments ? { sandboxPayments } : {}),
   };

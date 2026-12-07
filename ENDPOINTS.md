@@ -25,7 +25,7 @@ Both endpoints require a single `country` query parameter. Use two ASCII letters
 
 Remove `limitPerChain` from client requests. The server uses `CHAIN_SHORTLIST_CAP` (default 6), and product rows include uppercase `countryCode`. A disabled or unknown market returns HTTP 400 with `error.code` set to `UNSUPPORTED_COUNTRY` and an `error.supportedCountries` list. Missing or malformed countries return a field validation error.
 
-When reranking is configured, name search fuses ranked candidates from the enabled sources. It uses the exact `chainId` and retailer SKU to group matching products, applies the per-chain shortlist cap, then submits up to `RERANK_LEN_CAP` rows (default 60) per search. Results are ordered by the reranker score, and the highest-ranked row for each product supplies its price and fields. Exact SKU results have a score of 10000. Without a configured reranker, local name results use the keyword score.
+When reranking is configured, name search fuses ranked candidates from the enabled sources. It uses the exact `chainId` and retailer SKU to group matching products, applies the per-chain shortlist cap, then submits up to `RERANK_LEN_CAP` rows (default 60) per search. Results are ordered by the reranker score, and the highest-ranked row for each product supplies its price and fields. `RERANK_RESULT_LIMIT` caps the response at 10 distinct products by default after reranking and deduplication. The cap applies independently to each batch entry. Exact SKU results have a score of 10000. Without a configured reranker, local name results use the keyword score.
 
 ### `GET /v1/search`
 - **Query params:**

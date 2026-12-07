@@ -105,11 +105,22 @@ test('hybrid settings use the selected models and default retrieval budgets', ()
     ZILLIZ_COLLECTION: 'products',
   });
   assert.equal(cfg.rerankLenCap, 60);
+  assert.equal(cfg.rerankResultLimit, 10);
   assert.equal(cfg.reranker?.model, 'nvidia/nemotron-3.5-rerank-1b');
   assert.equal(cfg.semanticSearch?.embeddingModel, 'nvidia/nemotron-3.5-embed-8b');
   assert.equal(cfg.semanticSearch?.topK, 100);
   assert.equal(cfg.semanticSearch?.similarityThreshold, undefined);
   assert.equal(loadConfig(baseEnv()).semanticSearch, undefined);
+});
+
+test('reranked result limit accepts a positive integer override', () => {
+  assert.equal(loadConfig({ ...baseEnv(), RERANK_RESULT_LIMIT: '3' }).rerankResultLimit, 3);
+  for (const limit of ['0', '-1', '1.5', '', '9007199254740992']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), RERANK_RESULT_LIMIT: limit }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('RERANK_RESULT_LIMIT'),
+    );
+  }
 });
 
 test('hybrid settings reject invalid caps or thresholds and incomplete credentials', () => {

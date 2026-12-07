@@ -14,6 +14,7 @@ interface HybridOptions {
   logger: Logger;
   chainCap: number;
   rerankCap: number;
+  resultLimit: number;
   searchVectors?: (phrase: string, country: CatalogScope['country']) => Promise<VectorHit[]>;
   liveAdapters?: ReadonlyMap<string, LiveSearchAdapter>;
   rerank: Reranker;
@@ -99,7 +100,7 @@ export function createHybridSearch(options: HybridOptions) {
       const fused = fuseRankedLists(lists, options.chainCap);
       const shortlist = selectRerankRows(fused, options.rerankCap);
       const items = await upstream('rerank', scope, () => rerankProducts(shortlist, query, options.rerank));
-      results.push({ items, candidatesScored });
+      results.push({ items: items.slice(0, options.resultLimit), candidatesScored });
     }
     return results;
   };

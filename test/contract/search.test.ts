@@ -112,7 +112,7 @@ test('hybrid search shares a batch snapshot and reranks scoped keyword and vecto
     searchConfig: {
       ...searchConfig,
       hybridSearch: createHybridSearch({
-        catalog: store, chainCap: 6, rerankCap: 60, logger,
+        catalog: store, chainCap: 6, rerankCap: 60, resultLimit: 10, logger,
         async searchVectors(phrase, country) {
           assert.equal(snapshot, false);
           assert.equal(country, 'IL');
@@ -155,6 +155,7 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   const carrefour = { ...product('carrefour-es', '00123', 'catalog oat milk'), countryCode: 'ES' };
   let snapshots = 0;
   const calls: string[] = [];
+  const rerankInputSizes: number[] = [];
   const store = {
     async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
       snapshots++;
@@ -172,14 +173,16 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
     { country: 'US', adapterId: 'fixture', kind: 'live', enabled: true },
   ]);
   const hybridSearch = createHybridSearch({
-    catalog: store, logger, chainCap: 6, rerankCap: 60,
+    catalog: store, logger, chainCap: 6, rerankCap: 60, resultLimit: 2,
     async searchVectors(phrase, country) {
       calls.push(`vector:${country}:${phrase}`);
       return [];
     },
     async rerank(_, passages) {
       calls.push('rerank');
-      return passages.map((passage) => passage.includes('live oat milk') ? 3 : 1);
+      rerankInputSizes.push(passages.length);
+      const scores: Record<string, number> = { 'live oat milk': 4, 'catalog oat milk': 3, 'other oat milk': 2 };
+      return passages.map((passage) => scores[passage] ?? 1);
     },
     liveAdapters: new Map([['fixture', {
       timeoutMs: 1000,
@@ -190,11 +193,18 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
           retailerSku: '00123', rowId: 'remote-1',
           data: { itemName: 'live oat milk', itemPrice: '3.00', currency: country === 'ES' ? 'EUR' : 'USD' },
         };
-        return [
+        const offers = [
           { ...offer, countryCode: country },
-          { ...offer, rowId: 'foreign', retailerSku: '00456', countryCode: 'IL' },
+          { ...offer, rowId: 'foreign', retailerSku: '00456', countryCode: 'IL' as const },
           { ...offer, rowId: 'unverified-country' },
         ];
+        if (country === 'ES' && query.queryType === 'name') {
+          offers.push(
+            { ...offer, countryCode: country, rowId: 'remote-2', retailerSku: '00234', data: { ...offer.data, itemName: 'other oat milk' } },
+            { ...offer, countryCode: country, rowId: 'remote-3', retailerSku: '00345', data: { ...offer.data, itemName: 'third oat milk' } },
+          );
+        }
+        return offers;
       },
     }]]),
   });
@@ -208,10 +218,12 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   assert.equal(mixed.statusCode, 200);
   const { results } = mixed.json();
   assert.deepEqual(results.map(({ id }: { id: string }) => id), ['recipe', 'receipt-line']);
-  assert.deepEqual(results[0].items, [{
+  assert.deepEqual(results[0].items[0], {
     chainId: 'carrefour-es', countryCode: 'ES', itemCode: '00123',
-    itemName: 'live oat milk', itemPrice: '3.00', currency: 'EUR', score: 3,
-  }]);
+    itemName: 'live oat milk', itemPrice: '3.00', currency: 'EUR', score: 4,
+  });
+  assert.deepEqual(results[0].items.map(({ itemCode }: { itemCode: string }) => itemCode), ['00123', '00234']);
+  assert.deepEqual(rerankInputSizes, [4]);
   assert.equal(results[1].items[0]?.score, 10000);
   assert.equal(results[1].items[0]?.itemName, 'catalog oat milk');
   assert.equal(snapshots, 1);
@@ -236,7 +248,7 @@ test('a live source deadline returns 503 and keeps the market supported', async 
   const markets = createMarketRegistry([{ country: 'US', adapterId: 'fixture', kind: 'live', enabled: true }]);
   let aborted = false;
   const hybridSearch = createHybridSearch({
-    logger, catalog, chainCap: 6, rerankCap: 60,
+    logger, catalog, chainCap: 6, rerankCap: 60, resultLimit: 10,
     async rerank() { assert.fail('failed source reached reranker'); },
     liveAdapters: new Map([['fixture', {
       timeoutMs: 5,
