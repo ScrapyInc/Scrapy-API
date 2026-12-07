@@ -20,16 +20,20 @@ export function matchesStoredCandidate(product: StoredCandidate, query: string):
   return tokenize(q).some((token) => product.nameTokens.includes(token));
 }
 
+const NAME_MATCH = `item_code = $1
+   OR lower(btrim(item_name)) = $2
+   OR name_tokens && $3::text[]`;
+
 export const NAME_CANDIDATE_SQL = `
 SELECT *
 FROM public.products
-WHERE item_code = $1
-   OR lower(btrim(item_name)) = $2
-   OR name_tokens && $3::text[]
+WHERE country_code = $4 AND chain_id = ANY($5::text[])
+  AND (${NAME_MATCH})
 `;
 
 export const SKU_SQL = `
 SELECT *
 FROM public.products
 WHERE item_code = $1
+  AND country_code = $2 AND chain_id = ANY($3::text[])
 `;

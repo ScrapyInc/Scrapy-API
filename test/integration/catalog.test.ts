@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { readFileSync } from 'node:fs';
 
-import { PgCatalog, runSearch } from '../../src/db/catalog.ts';
+import { buildApp } from '../../src/app.ts';
+import { loadConfig } from '../../src/config.ts';
+import { createMarketRegistry } from '../../src/contracts/markets.ts';
+import { PgCatalog, runSearch, type CatalogScope } from '../../src/db/catalog.ts';
 import { assertLocalTestDatabase, createPool } from '../../src/db/pool.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import type { Logger } from '../../src/logger/types.ts';
 import { PgRefreshStore } from '../../src/refresh/store.ts';
 import { tokenize } from '../../src/search/score.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
@@ -12,6 +17,7 @@ import { applyScraperSchema } from './scraper-schema.ts';
 
 const RUN_ID = '00000000-0000-4000-8000-000000000010';
 const CAMEL_CASE = /^[a-z][A-Za-z0-9]*$/;
+const israel: CatalogScope = { country: 'IL', chainIds: ['carrefour', 'shufersal', 'victory'] };
 
 after(async () => {
   await stopLocalTestDatabase();
@@ -22,6 +28,7 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   assertLocalTestDatabase(databaseUrl);
   const pool = createPool(databaseUrl, 15_000);
   await applyScraperSchema(pool);
+  await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
 
   const logger = createLoggerFactory({
     level: 'error',
@@ -33,26 +40,26 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   await seed(pool);
   const catalog = new PgCatalog(pool, logger);
 
-  const sku = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10);
+  const sku = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10, israel);
   assert.deepEqual(sku.items.map((row) => [row.chainId, row.score]), [
     ['shufersal', 10000],
     ['victory', 10000],
   ]);
   assert.equal(sku.items[0]?.itemName, 'חלב טרי');
-  assert.equal(await runSearch(catalog, { queryType: 'sku', q: '123' }, 10).then((result) => result.items.length), 0);
+  assert.equal(await runSearch(catalog, { queryType: 'sku', q: '123' }, 10, israel).then((result) => result.items.length), 0);
 
-  const names = await runSearch(catalog, { queryType: 'name', q: 'חלב' }, 10);
+  const names = await runSearch(catalog, { queryType: 'name', q: 'חלב' }, 10, israel);
   assert.equal(names.items.some((row) => row.itemCode === '999'), false);
   assert.equal(names.items.some((row) => row.itemCode === 'best'), true);
   assert.equal(names.items.length, 3);
 
-  const punctuation = await runSearch(catalog, { queryType: 'name', q: '!!!' }, 10);
+  const punctuation = await runSearch(catalog, { queryType: 'name', q: '!!!' }, 10, israel);
   assert.deepEqual(punctuation.items.map((row) => [row.itemCode, row.score]), [['555', 9500]]);
 
-  const missingName = await runSearch(catalog, { queryType: 'sku', q: '0000' }, 10);
+  const missingName = await runSearch(catalog, { queryType: 'sku', q: '0000' }, 10, israel);
   assert.equal(missingName.items.length, 1);
   assert.equal(missingName.items[0]?.itemName, null);
-  assert.equal((await runSearch(catalog, { queryType: 'name', q: 'אין' }, 10)).items.length, 0);
+  assert.equal((await runSearch(catalog, { queryType: 'name', q: 'אין' }, 10, israel)).items.length, 0);
 
   for (const row of [...sku.items, ...names.items, ...punctuation.items]) {
     for (const key of Object.keys(row)) {
@@ -69,7 +76,7 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
 
   await pool.query(`ALTER TABLE public.products ADD COLUMN future_note text`);
   await pool.query(`UPDATE public.products SET future_note = 'hello' WHERE item_code = '0123'`);
-  const added = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10);
+  const added = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10, israel);
   assert.deepEqual(added.items.map((row) => row.futureNote), ['hello', 'hello']);
 
   const refresh = new PgRefreshStore(pool);
@@ -110,8 +117,71 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   assert.equal(raced.filter((outcome) => 'runId' in outcome).length, 1);
   assert.equal(raced.filter((outcome) => 'conflicts' in outcome).length, 1);
 
+  await verifyScopedSearch(pool, catalog, logger, databaseUrl);
   await pool.end();
 });
+
+async function verifyScopedSearch(
+  pool: ReturnType<typeof createPool>,
+  catalog: PgCatalog,
+  logger: Logger,
+  databaseUrl: string,
+): Promise<void> {
+  const fixture = readFileSync(new URL('../fixtures/scoped-catalog.sql', import.meta.url), 'utf8');
+  for (const statement of fixture.split(';').map((sql) => sql.trim()).filter(Boolean)) {
+    if (statement.includes('$1')) {
+      await pool.query(statement, [RUN_ID]);
+    } else {
+      await pool.query(statement);
+    }
+  }
+
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    { country: 'ES', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour-es'] },
+  ]);
+  const config = loadConfig({
+    DATABASE_URL: databaseUrl,
+    SERVICE_DATABASE_URL: databaseUrl,
+    REDIS_URL: 'redis://localhost:6379',
+    API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
+    JWT_SECRET: 'test-jwt-secret-32-characters-minimum',
+  });
+  const app = buildApp({ config, logger, catalog, searchConfig: { markets, chainShortlistCap: 1 } });
+  try {
+    const sku = await app.inject('/v1/search?country=es&queryType=sku&q=00123');
+    assert.equal(sku.statusCode, 200);
+    assert.deepEqual(sku.json().map(({ chainId, itemCode, countryCode, score }: Record<string, unknown>) =>
+      [chainId, itemCode, countryCode, score]), [['carrefour-es', '00123', 'ES', 10000]]);
+
+    const batch = await app.inject({
+      method: 'POST',
+      url: '/v1/search/batch?country=ES',
+      payload: {
+        queries: [
+          { id: 'exact', queryType: 'sku', q: '00123' },
+          { id: 'missing', queryType: 'sku', q: '123' },
+          { id: 'ingredient', queryType: 'name', q: 'oat milk' },
+        ],
+      },
+    });
+    assert.equal(batch.statusCode, 200);
+    const { results } = batch.json();
+    assert.deepEqual(results.map((entry: { id: string }) => entry.id), ['exact', 'missing', 'ingredient']);
+    assert.deepEqual(results[0].items, sku.json());
+    assert.deepEqual(results[1].items, []);
+    assert.equal(results[2].items.length, 1);
+    assert.equal(results[2].items[0].chainId, 'carrefour-es');
+
+    const scopedCandidates = await catalog.withSnapshot((reader) =>
+      reader.findNameCandidates('oat milk', { country: 'ES', chainIds: ['shufersal', 'carrefour-es'] }));
+    assert.deepEqual(scopedCandidates.map((row) => row.chainId), ['carrefour-es']);
+    const israeliSku = await runSearch(catalog, { queryType: 'sku', q: '00123' }, 10, israel);
+    assert.deepEqual(israeliSku.items.map((row) => row.chainId), ['shufersal']);
+  } finally {
+    await app.close();
+  }
+}
 
 async function seed(pool: { query: (sql: string, values?: unknown[]) => Promise<unknown> }): Promise<void> {
   await pool.query(

@@ -17,6 +17,7 @@ export interface StoredProduct {
 export interface SearchQuery {
   queryType: 'name' | 'sku';
   q: string;
+  alternativeQuery?: string;
 }
 
 interface Scored {
@@ -62,7 +63,11 @@ export function createRanker(limitPerChain: number): {
 
 function scoreOf(product: StoredProduct, query: SearchQuery): number {
   if (query.queryType === 'sku') return product.itemCode === query.q ? 10000 : 0;
-  return scoreMatch(product.itemName ?? '', product.itemCode, product.manufactureName ?? '', query.q);
+  const name = product.itemName ?? '';
+  const manufacturer = product.manufactureName ?? '';
+  const primaryScore = scoreMatch(name, product.itemCode, manufacturer, query.q);
+  if (!query.alternativeQuery) return primaryScore;
+  return Math.max(primaryScore, scoreMatch(name, product.itemCode, manufacturer, query.alternativeQuery));
 }
 
 function compareWithinChain(left: Scored, right: Scored): number {

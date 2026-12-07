@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "chains": [
+    { "id": "carrefour", "countryCode": "IL" },
+    { "id": "carrefour-es", "countryCode": "ES" },
+    { "id": "fixture-fr", "countryCode": "FR" }
+  ],
+  "feeds": [
+    { "id": "es-price", "chainId": "carrefour-es", "countryCode": "ES" },
+    { "id": "fr-price", "chainId": "fixture-fr", "countryCode": "FR" }
+  ]
+}

@@ -1,21 +1,25 @@
 import type { FastifyInstance } from 'fastify';
 
-import type { CatalogStore } from '../db/catalog.ts';
-import { runSearch } from '../db/catalog.ts';
+import { LOCAL_CATALOG_ADAPTER, type MarketRegistry } from '../contracts/markets.ts';
+import { readSearch, runSearch, type CatalogScope, type CatalogStore } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
-import { parseBatch, parseLimitPerChain, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
+import { parseBatch, parseSearchCountry, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
-import { rankProducts } from '../search/rank.ts';
 import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
 import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
+
+export interface SearchConfig {
+  markets: MarketRegistry;
+  chainShortlistCap: number;
+}
 
 export function registerSearch(
   app: FastifyInstance,
   store: CatalogStore,
   logger: Logger,
-  options: { rateLimit: RateLimiter; auth?: ApiKeyMiddleware; metering?: MeteringDeps },
+  options: { rateLimit: RateLimiter; auth?: ApiKeyMiddleware; metering?: MeteringDeps; searchConfig: SearchConfig },
 ): void {
   const meteringMiddleware = options.metering
     ? createMeteringMiddleware(options.metering)
@@ -31,20 +35,23 @@ export function registerSearch(
     ...(preHandler.length > 0 ? { preHandler } : {}),
     ...(meteringPostHandler ? { onSend: meteringPostHandler } : {}),
   };
+  const { markets, chainShortlistCap } = options.searchConfig;
 
   app.get('/v1/search', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
-    rejectUnknownQueryKeys(query, ['queryType', 'q', 'limitPerChain']);
-    const parsed = parseSearchQuery({ queryType: query.queryType, q: query.q });
-    const limitPerChain = parseLimitPerChain(query.limitPerChain);
+    rejectUnknownQueryKeys(query, ['country', 'queryType', 'q', 'alternativeQuery']);
+    const country = parseSearchCountry(query.country, markets);
+    const parsed = parseSearchQuery({ queryType: query.queryType, q: query.q, alternativeQuery: query.alternativeQuery });
+    const scope = catalogScope(country, markets);
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
-    const result = await guardDatabase(() => runSearch(store, parsed, limitPerChain));
+    const result = await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, scope));
     request.observation.resultCount = result.items.length;
     logger.info('search', {
       requestId: request.id,
       queryType: parsed.queryType,
+      country,
       resultCount: result.items.length,
       candidatesScored: result.candidatesScored,
       databaseMs: Date.now() - started,
@@ -55,22 +62,16 @@ export function registerSearch(
   app.post('/v1/search/batch', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
     const query = request.query as Record<string, unknown>;
-    rejectUnknownQueryKeys(query, ['limitPerChain']);
-    const limitPerChain = parseLimitPerChain(query.limitPerChain);
+    rejectUnknownQueryKeys(query, ['country']);
+    const country = parseSearchCountry(query.country, markets);
     const queries = parseBatch(request.body);
+    const scope = catalogScope(country, markets);
     request.observation.queryType = 'batch';
     const started = Date.now();
     const results = await guardDatabase(() => store.withSnapshot(async (reader) => {
       const rows = [];
       for (const entry of queries) {
-        const products = entry.queryType === 'sku'
-          ? await reader.findBySku(entry.q)
-          : await reader.findNameCandidates(entry.q);
-        rows.push({
-          id: entry.id,
-          items: rankProducts(products, entry, limitPerChain),
-          candidates: products.length,
-        });
+        rows.push({ id: entry.id, ...await readSearch(reader, entry, chainShortlistCap, scope) });
       }
       return rows;
     }));
@@ -78,12 +79,24 @@ export function registerSearch(
     logger.info('search', {
       requestId: request.id,
       queryType: 'batch',
+      country,
       resultCount: request.observation.resultCount,
-      candidatesScored: results.reduce((sum, row) => sum + row.candidates, 0),
+      candidatesScored: results.reduce((sum, row) => sum + row.candidatesScored, 0),
       databaseMs: Date.now() - started,
     });
     return { results: results.map(({ id, items }) => ({ id, items })) };
   });
+}
+
+function catalogScope(country: CatalogScope['country'], markets: MarketRegistry): CatalogScope {
+  const chainIds = new Set<string>();
+  for (const source of markets.sourcesFor(country)) {
+    if (source.kind !== 'local' || source.adapterId !== LOCAL_CATALOG_ADAPTER) {
+      throw new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5);
+    }
+    for (const chainId of source.chainIds) chainIds.add(chainId);
+  }
+  return { country, chainIds: [...chainIds] };
 }
 
 async function guardDatabase<T>(fn: () => Promise<T>): Promise<T> {

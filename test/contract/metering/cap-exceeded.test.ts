@@ -24,7 +24,7 @@ test('daily cap exceeded returns 429 with cap headers and charges nothing', asyn
   await harness.assignTier(developer.userId, tierId);
   await harness.setBalance(developer.userId, 10);
   const headers = { authorization: `Bearer ${developer.apiKey}` };
-  const url = '/v1/search?queryType=name&q=milk';
+  const url = '/v1/search?country=IL&queryType=name&q=milk';
 
   const first = await harness.app.inject({ method: 'GET', url, headers });
   assert.equal(first.statusCode, 200);

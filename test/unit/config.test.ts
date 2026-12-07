@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { ConfigError, loadConfig } from '../../src/config.ts';
 
@@ -12,6 +13,87 @@ function baseEnv(): Record<string, string> {
     JWT_SECRET: 'test-secret-key-that-is-at-least-32-characters-long',
   };
 }
+
+const manifestPath = fileURLToPath(new URL('../../contracts/fixtures/market-identities.json', import.meta.url));
+const marketBindings = [
+  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour'] },
+  { country: 'ES', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour-es'] },
+  { country: 'ES', kind: 'live', adapterId: 'fixture-live', enabled: true },
+  { country: 'US', kind: 'live', adapterId: 'fixture-live', enabled: true },
+];
+const adapters = { catalog: 'local', 'fixture-live': 'live' } as const;
+
+test('market config resolves each enabled local and live source in its own country', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
+    SEARCH_MARKET_BINDINGS: JSON.stringify(marketBindings),
+  }, adapters);
+
+  assert.deepEqual(config.searchMarkets.supportedCountries, ['ES', 'IL', 'US']);
+  assert.deepEqual(config.searchMarkets.sourcesFor('IL'), [marketBindings[0]]);
+  assert.deepEqual(config.searchMarkets.sourcesFor('ES'), marketBindings.slice(1, 3));
+  assert.deepEqual(config.searchMarkets.sourcesFor('US'), [marketBindings[3]]);
+  assert.deepEqual(config.searchMarkets.sourcesFor('FR'), []);
+  assert.equal(config.chainShortlistCap, 6);
+});
+
+test('live-only configuration needs no catalog manifest and disabled sources do not enable a country', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    SEARCH_MARKET_BINDINGS: JSON.stringify([
+      marketBindings[3],
+      { ...marketBindings[2], enabled: false },
+    ]),
+    CHAIN_SHORTLIST_CAP: '8',
+  }, adapters);
+
+  assert.deepEqual(config.searchMarkets.supportedCountries, ['US']);
+  assert.equal(config.chainShortlistCap, 8);
+  assert.deepEqual(loadConfig(baseEnv()).searchMarkets.supportedCountries, []);
+});
+
+test('market config rejects duplicate, malformed, cross-market, and unregistered bindings', () => {
+  const badBindings = [
+    [marketBindings[0], marketBindings[0]],
+    [{ ...marketBindings[0], country: 'GBR' }],
+    [{ ...marketBindings[0], chainIds: ['carrefour-es'] }],
+    [{ ...marketBindings[0], chainIds: ['carrefour', 'carrefour'] }],
+    [{ ...marketBindings[0], adapterId: 'missing' }],
+    [{ ...marketBindings[0], adapterId: 'fixture-live' }],
+    [{ ...marketBindings[0], enabled: 'true' }],
+  ];
+
+  for (const bindings of badBindings) {
+    assert.throws(() => loadConfig({
+      ...baseEnv(),
+      CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
+      SEARCH_MARKET_BINDINGS: JSON.stringify(bindings),
+    }, adapters), (error: unknown) => error instanceof ConfigError &&
+      error.invalid.includes('SEARCH_MARKET_BINDINGS'));
+  }
+
+  assert.throws(() => loadConfig({
+    ...baseEnv(),
+    SEARCH_MARKET_BINDINGS: JSON.stringify([marketBindings[0]]),
+  }), (error: unknown) => error instanceof ConfigError &&
+    error.missing.includes('CATALOG_IDENTITY_MANIFEST_PATH'));
+});
+
+test('startup rejects a manifest without a supported schema and a cap that is not a positive integer', () => {
+  const unrelatedJson = fileURLToPath(new URL('../../package.json', import.meta.url));
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), CATALOG_IDENTITY_MANIFEST_PATH: unrelatedJson }),
+    (error: unknown) => error instanceof ConfigError &&
+      error.invalid.includes('CATALOG_IDENTITY_MANIFEST_PATH'),
+  );
+  for (const cap of ['0', '-1', '1.5', 'not-a-number', '9007199254740992']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), CHAIN_SHORTLIST_CAP: cap }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('CHAIN_SHORTLIST_CAP'),
+    );
+  }
+});
 
 test('loadConfig accepts a database CA certificate path', () => {
   const config = loadConfig({ ...baseEnv(), DATABASE_SSLROOTCERT: 'certs/database.crt' });

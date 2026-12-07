@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -88,12 +89,13 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
     }).create(),
     servicePool: fakeServicePool(),
     catalog,
+    searchConfig: testSearchConfig,
     refresh: { store: refreshStore },
   });
 
   const gated = [
-    { method: 'GET', url: '/v1/search?queryType=name&q=milk' },
-    { method: 'POST', url: '/v1/search/batch', payload: { queries: [] } },
+    { method: 'GET', url: '/v1/search?country=IL&queryType=name&q=milk' },
+    { method: 'POST', url: '/v1/search/batch?country=IL', payload: { queries: [] } },
     { method: 'GET', url: '/v1/chains' },
     { method: 'POST', url: '/v1/refreshes', payload: {} },
     { method: 'GET', url: '/v1/refreshes/00000000-0000-4000-8000-000000000001' },

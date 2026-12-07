@@ -26,7 +26,7 @@ test('insufficient credits returns 429 without executing the request or charging
 
   const response = await harness.app.inject({
     method: 'GET',
-    url: '/v1/search?queryType=name&q=milk',
+    url: '/v1/search?country=IL&queryType=name&q=milk',
     headers: { authorization: `Bearer ${developer.apiKey}` },
   });
 

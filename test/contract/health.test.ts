@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -116,6 +117,7 @@ test('GET /health/ready returns 503 with Retry-After when catalog DB is unhealth
     config: testConfig(),
     logger,
     catalog: createMockCatalogStore(false),
+    searchConfig: testSearchConfig,
     serviceStore: createMockServiceStore(true),
     redis: createMockRedis(true),
     readyCheck: async () => {
@@ -154,6 +156,7 @@ test('GET /health/ready returns 503 with Retry-After when service DB is unhealth
     config: testConfig(),
     logger,
     catalog: createMockCatalogStore(true),
+    searchConfig: testSearchConfig,
     serviceStore: createMockServiceStore(false),
     redis: createMockRedis(true),
     readyCheck: async () => {
@@ -192,6 +195,7 @@ test('GET /health/ready returns 503 with Retry-After when Redis is unhealthy', a
     config: testConfig(),
     logger,
     catalog: createMockCatalogStore(true),
+    searchConfig: testSearchConfig,
     serviceStore: createMockServiceStore(true),
     redis: createMockRedis(false),
     readyCheck: async () => {

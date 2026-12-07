@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
@@ -189,6 +190,7 @@ before(async () => {
     config,
     logger,
     catalog,
+    searchConfig: testSearchConfig,
     servicePool,
     redis,
     metering: { servicePool, redis, logger },
@@ -241,7 +243,7 @@ test('signup → login → key → top-up → capped searches settle credits and
   assert.equal(topUp.statusCode, 200);
   assert.equal(topUp.json<{ new_balance: number }>().new_balance, 10_000);
 
-  const url = '/v1/search?queryType=name&q=milk';
+  const url = '/v1/search?country=IL&queryType=name&q=milk';
   const first = await app.inject({ method: 'GET', url, headers });
   assert.equal(first.statusCode, 200);
   assert.equal(first.headers['x-credits-remaining'], '9997');

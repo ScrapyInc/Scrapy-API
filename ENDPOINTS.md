@@ -21,16 +21,22 @@ Base URL: process-wide (no HTTP credentials required). OpenAPI spec available at
 
 ## Search
 
+Both endpoints require a single `country` query parameter. Use two ASCII letters, such as `ES` or `es`. Each batch uses that country for all entries. SKU queries preserve leading zeros and match exactly.
+
+Remove `limitPerChain` from client requests. The server uses `CHAIN_SHORTLIST_CAP` (default 6), and product rows include uppercase `countryCode`. A disabled or unknown market returns HTTP 400 with `error.code` set to `UNSUPPORTED_COUNTRY` and an `error.supportedCountries` list. Missing or malformed countries return a field validation error.
+
 ### `GET /v1/search`
 - **Query params:**
+  - `country` (required)
   - `queryType` (required): `"name"` | `"sku"`
   - `q` (required): string, 1–200 chars
-  - `limitPerChain` (optional): integer 1–10, default `1`
+  - `alternativeQuery` (optional for name searches), 1–200 characters
 - **Response 200:** array of scored product objects. Each object is a camelCase `public.products` row (excluding `runId`, `updatedAt`, `nameTokens`, `normalizedName`) plus `score`.
   ```json
   [
     {
       "chainId": "string",
+      "countryCode": "IL",
       "itemCode": "string",
       "name": "string",
       "manufacturer": "string | null",
@@ -54,12 +60,12 @@ Base URL: process-wide (no HTTP credentials required). OpenAPI spec available at
 - **Errors:** 400 validation, 429 rate-limited, 503 database unavailable.
 
 ### `POST /v1/search/batch`
-- **Query params:** `limitPerChain` (optional, 1–10, default 1)
+- **Query param:** `country` (required)
 - **Body:**
   ```json
   { "queries": [ { "id": "string (1-64 chars)", "queryType": "name|sku", "q": "string" } ] }
   ```
-  - 1–10 queries, unique ids.
+  - 1–10 queries with unique IDs. Name entries may include `alternativeQuery`.
 - **Response 200:**
   ```json
   {

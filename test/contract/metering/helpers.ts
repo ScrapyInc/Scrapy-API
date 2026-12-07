@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
+import { testSearchConfig } from '../../fixtures/search-config.ts';
 import type { AppConfig } from '../../../src/config.ts';
 import type { CatalogStore } from '../../../src/db/catalog.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
@@ -117,6 +118,7 @@ export async function createHarness(): Promise<MeteringHarness> {
     config,
     logger,
     catalog,
+    searchConfig: testSearchConfig,
     servicePool,
     redis,
     metering: { servicePool, redis, logger },
