@@ -150,6 +150,112 @@ test('hybrid search shares a batch snapshot and reranks scoped keyword and vecto
   }
 });
 
+test('mixed and live-only markets use their enabled sources and exclude unverified offers', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  const carrefour = { ...product('carrefour-es', '00123', 'catalog oat milk'), countryCode: 'ES' };
+  let snapshots = 0;
+  const calls: string[] = [];
+  const store = {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      snapshots++;
+      return fn({
+        async findBySku() { return [carrefour]; },
+        async findNameCandidates() { return [carrefour]; },
+        async findByDocumentIds() { return []; },
+      });
+    },
+  };
+  const markets = createMarketRegistry([
+    { country: 'ES', adapterId: 'catalog', kind: 'local', enabled: true, chainIds: ['carrefour-es'] },
+    { country: 'ES', adapterId: 'fixture', kind: 'live', enabled: true },
+    { country: 'ES', adapterId: 'disabled', kind: 'live', enabled: false },
+    { country: 'US', adapterId: 'fixture', kind: 'live', enabled: true },
+  ]);
+  const hybridSearch = createHybridSearch({
+    catalog: store, logger, chainCap: 6, rerankCap: 60,
+    async searchVectors(phrase, country) {
+      calls.push(`vector:${country}:${phrase}`);
+      return [];
+    },
+    async rerank(_, passages) {
+      calls.push('rerank');
+      return passages.map((passage) => passage.includes('live oat milk') ? 3 : 1);
+    },
+    liveAdapters: new Map([['fixture', {
+      timeoutMs: 1000,
+      async search(query, country) {
+        calls.push(`live:${country}:${query.queryType}:${query.q}`);
+        const offer = {
+          chainId: country === 'ES' ? 'carrefour-es' : 'us-chain',
+          retailerSku: '00123', rowId: 'remote-1',
+          data: { itemName: 'live oat milk', itemPrice: '3.00', currency: country === 'ES' ? 'EUR' : 'USD' },
+        };
+        return [
+          { ...offer, countryCode: country },
+          { ...offer, rowId: 'foreign', retailerSku: '00456', countryCode: 'IL' },
+          { ...offer, rowId: 'unverified-country' },
+        ];
+      },
+    }]]),
+  });
+  const app = buildApp({ config: config(), logger, catalog: store, searchConfig: { ...searchConfig, markets, hybridSearch } });
+  t.after(() => app.close());
+
+  const mixed = await app.inject({
+    method: 'POST', url: '/v1/search/batch?country=es',
+    payload: { queries: [{ id: 'recipe', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, ...skuBatch.queries] },
+  });
+  assert.equal(mixed.statusCode, 200);
+  const { results } = mixed.json();
+  assert.deepEqual(results.map(({ id }: { id: string }) => id), ['recipe', 'receipt-line']);
+  assert.deepEqual(results[0].items, [{
+    chainId: 'carrefour-es', countryCode: 'ES', itemCode: '00123',
+    itemName: 'live oat milk', itemPrice: '3.00', currency: 'EUR', score: 3,
+  }]);
+  assert.equal(results[1].items[0]?.score, 10000);
+  assert.equal(results[1].items[0]?.itemName, 'catalog oat milk');
+  assert.equal(snapshots, 1);
+  assert.deepEqual(calls, [
+    'vector:ES:oat milk', 'vector:ES:milk', 'live:ES:name:oat milk', 'live:ES:name:milk', 'rerank', 'live:ES:sku:00123',
+  ]);
+
+  calls.length = 0;
+  const live = await app.inject('/v1/search?country=us&queryType=name&q=oat%20milk');
+  assert.equal(live.statusCode, 200);
+  assert.equal(live.json()[0]?.currency, 'USD');
+  assert.equal(live.json().length, 1);
+  const wrongSku = await app.inject('/v1/search?country=us&queryType=sku&q=123');
+  assert.deepEqual(wrongSku.json(), []);
+  assert.deepEqual(calls, ['live:US:name:oat milk', 'rerank', 'live:US:sku:123']);
+  assert.equal(snapshots, 1);
+});
+
+test('a live source deadline returns 503 and keeps the market supported', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  const catalog = { async withSnapshot(): Promise<never> { assert.fail('live-only query opened a snapshot'); } };
+  const markets = createMarketRegistry([{ country: 'US', adapterId: 'fixture', kind: 'live', enabled: true }]);
+  let aborted = false;
+  const hybridSearch = createHybridSearch({
+    logger, catalog, chainCap: 6, rerankCap: 60,
+    async rerank() { assert.fail('failed source reached reranker'); },
+    liveAdapters: new Map([['fixture', {
+      timeoutMs: 5,
+      async search(_query, _country, signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise<never>(() => {});
+      },
+    }]]),
+  });
+  const app = buildApp({ config: config(), logger, catalog, searchConfig: { ...searchConfig, markets, hybridSearch } });
+  t.after(() => app.close());
+  const failure = await app.inject('/v1/search?country=US&queryType=name&q=milk');
+  assert.equal(failure.statusCode, 503);
+  assert.equal(failure.json().error.message, 'Search source unavailable');
+  assert.equal(aborted, true);
+  const unsupported = await app.inject('/v1/search?country=ES&queryType=name&q=milk');
+  assert.deepEqual(unsupported.json().error.supportedCountries, ['US']);
+});
+
 test('search validates input and returns an array when nothing matches', async () => {
   const app = appFor([product('shufersal', '1', 'לחם')]);
   const missing = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב' });

@@ -45,12 +45,11 @@ export function registerSearch(
     rejectUnknownQueryKeys(query, ['country', 'queryType', 'q', 'alternativeQuery']);
     const country = parseSearchCountry(query.country, markets);
     const parsed = parseSearchQuery({ queryType: query.queryType, q: query.q, alternativeQuery: query.alternativeQuery });
-    const scope = catalogScope(country, markets);
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
     const result = hybridSearch
-      ? (await guardDatabase(() => hybridSearch([parsed], scope)))[0]!
-      : await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, scope));
+      ? (await guardDatabase(() => hybridSearch([parsed], country, markets.sourcesFor(country))))[0]!
+      : await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, catalogScope(country, markets)));
     request.observation.resultCount = result.items.length;
     logger.info('search', {
       requestId: request.id,
@@ -69,16 +68,19 @@ export function registerSearch(
     rejectUnknownQueryKeys(query, ['country']);
     const country = parseSearchCountry(query.country, markets);
     const queries = parseBatch(request.body);
-    const scope = catalogScope(country, markets);
     request.observation.queryType = 'batch';
     const started = Date.now();
-    const results = await guardDatabase(() => hybridSearch ? hybridSearch(queries, scope) : store.withSnapshot(async (reader) => {
-      const rows = [];
-      for (const entry of queries) {
-        rows.push(await readSearch(reader, entry, chainShortlistCap, scope));
-      }
-      return rows;
-    }));
+    const results = await guardDatabase(() => {
+      if (hybridSearch) return hybridSearch(queries, country, markets.sourcesFor(country));
+      const scope = catalogScope(country, markets);
+      return store.withSnapshot(async (reader) => {
+        const rows = [];
+        for (const entry of queries) {
+          rows.push(await readSearch(reader, entry, chainShortlistCap, scope));
+        }
+        return rows;
+      });
+    });
     request.observation.resultCount = results.reduce((sum, row) => sum + row.items.length, 0);
     logger.info('search', {
       requestId: request.id,
