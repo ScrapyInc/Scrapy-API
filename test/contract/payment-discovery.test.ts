@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { buildApp } from '../../src/app.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
@@ -141,6 +142,7 @@ function buildMeteredApp(appConfig: AppConfig) {
     logger,
     servicePool,
     catalog: fakeCatalog(),
+    searchConfig: testSearchConfig,
     metering,
   });
 
@@ -156,7 +158,7 @@ test('sandbox config advertises mock payments on insufficient credits', async ()
   try {
     const response = await app.inject({
       method: 'GET',
-      url: '/v1/search?queryType=name&q=test',
+      url: '/v1/search?country=IL&queryType=name&q=test',
       headers: { authorization: `Bearer ${testApiKey.plaintext}` },
     });
     assert.equal(response.statusCode, 429);
@@ -173,7 +175,7 @@ test('production config keeps the Stage 3 response without payment discovery', a
   try {
     const response = await app.inject({
       method: 'GET',
-      url: '/v1/search?queryType=name&q=test',
+      url: '/v1/search?country=IL&queryType=name&q=test',
       headers: { authorization: `Bearer ${testApiKey.plaintext}` },
     });
     assert.equal(response.statusCode, 429);

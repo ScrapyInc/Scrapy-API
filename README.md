@@ -29,7 +29,7 @@ Copy `.env.example` only as a name checklist. The only value required to boot is
 
 If the database uses a CA outside Node's default trust store, provision its CA certificate and set `DATABASE_SSLROOTCERT=certs/supabase-ca.crt` in `.env`. Use the same certificate as the scraper. Relative paths resolve from the process working directory; absolute paths also work. The API enforces certificate and hostname verification for remote databases, including when the URL contains `sslmode=require`. It also supports a URL `sslrootcert` when the environment setting is absent. Certificate files under `certs/` are ignored by Git.
 
-Startup validates the country-search settings when supplied. Set `CATALOG_IDENTITY_MANIFEST_PATH` to the pinned Scrapy-Scraper identity manifest for local bindings. Set `SEARCH_MARKET_BINDINGS` to a JSON array such as `[{"country":"IL","kind":"local","adapterId":"catalog","enabled":true,"chainIds":["carrefour"]}]`. Each local binding lists the chain IDs it serves for that country. The binding list defaults to empty, and `CHAIN_SHORTLIST_CAP` defaults to 6. `SEARCH_COUNTRY_REQUIRED` defaults to `false`. Set it to `true` to exercise the country-scoped contract against a country-tagged catalog in an isolated environment. Public activation depends on catalog reconciliation and consumer cutover. See [the search contract](ENDPOINTS.md#search).
+Search requires `country` on every request. Set `CATALOG_IDENTITY_MANIFEST_PATH` to the pinned Scrapy-Scraper identity manifest for local bindings. Set `SEARCH_MARKET_BINDINGS` to a JSON array such as `[{"country":"IL","kind":"local","adapterId":"catalog","enabled":true,"chainIds":["carrefour"]}]`. Each local binding lists the chain IDs it serves for that country. An empty binding list supports zero markets. `CHAIN_SHORTLIST_CAP` defaults to 6. Local market activation depends on a reconciled, country-tagged catalog. See [the search contract](ENDPOINTS.md#search).
 
 For Render, upload the CA as a secret file (for example `supabase-ca.crt`) and set `DATABASE_SSLROOTCERT=/etc/secrets/supabase-ca.crt`, then redeploy with the updated API. Keep the existing `DATABASE_URL`. A local certificate file is not automatically available on Render.
 
@@ -56,8 +56,8 @@ There is no bearer token. `GET /openapi.json` lists the routes.
 | --- | --- | --- |
 | GET | `/health/live` | `200` when the process is up. No database call. |
 | GET | `/health/ready` | `200` after `SELECT 1`. `503` and `Retry-After: 5` when the database check fails. |
-| GET | `/v1/search` | `queryType` `name` or `sku`, `q` of 1–200 characters, `limitPerChain` 1–10 (default 1). Zero matches is `200` and `[]`. |
-| POST | `/v1/search/batch` | 1–10 queries, unique ids, one snapshot, original order. |
+| GET | `/v1/search` | Required `country`, `queryType` and `q`. Zero matches is `200` and `[]`. |
+| POST | `/v1/search/batch` | Required `country` for 1–10 queries with unique IDs. Results follow input order. |
 | POST | `/v1/refreshes` | `202` when a run is admitted. `409` when a chain is already reserved. `503` when dispatch is unavailable. |
 | GET | `/v1/refreshes/:runId` | Run and per-chain status. Unknown id is `404`. |
 | GET | `/v1/chains` | Product count, publication time, source watermark, stale flag, active run. |
@@ -67,7 +67,7 @@ Search is limited to 60 requests per minute and refresh triggers to 5 per minute
 URL-encode Hebrew search text when using curl from Windows. For example, this searches for `חלב` without depending on the terminal's text encoding:
 
 ```powershell
-curl.exe "http://localhost:3000/v1/search?queryType=name&q=%D7%97%D7%9C%D7%91&limitPerChain=3"
+curl.exe "http://localhost:3000/v1/search?country=IL&queryType=name&q=%D7%97%D7%9C%D7%91"
 ```
 
 ## Search results

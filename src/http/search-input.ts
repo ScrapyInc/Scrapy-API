@@ -18,16 +18,6 @@ export function parseSearchCountry(value: unknown, markets: MarketRegistry): Cou
   throw new HttpError(400, 'VALIDATION_ERROR', 'country must be two ASCII letters', [{ path: 'country' }]);
 }
 
-export function parseLimitPerChain(value: unknown): number {
-  if (value === undefined) return 1;
-  if (typeof value !== 'string' || !/^(?:[1-9]|10)$/.test(value)) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'limitPerChain must be between 1 and 10', [
-      { path: 'limitPerChain' },
-    ]);
-  }
-  return Number(value);
-}
-
 export function parseSearchQuery(
   input: { queryType: unknown; q: unknown; alternativeQuery?: unknown },
   prefix = '',
@@ -54,7 +44,7 @@ export function parseSearchQuery(
   return { queryType: input.queryType, q, alternativeQuery };
 }
 
-export function parseBatch(body: unknown, scoped = false): BatchQuery[] {
+export function parseBatch(body: unknown): BatchQuery[] {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid request', [{ path: '' }]);
   }
@@ -69,8 +59,7 @@ export function parseBatch(body: unknown, scoped = false): BatchQuery[] {
     ]);
   }
   const ids = new Set<string>();
-  const allowedKeys = ['id', 'queryType', 'q'];
-  if (scoped) allowedKeys.push('alternativeQuery');
+  const allowedKeys = ['id', 'queryType', 'q', 'alternativeQuery'];
   return record.queries.map((entry, index) => {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid request', [{ path: `queries.${index}` }]);
@@ -91,7 +80,7 @@ export function parseBatch(body: unknown, scoped = false): BatchQuery[] {
     ids.add(query.id);
     const parsed = parseSearchQuery(
       { queryType: query.queryType, q: query.q, alternativeQuery: query.alternativeQuery },
-      scoped ? `queries.${index}.` : '',
+      `queries.${index}.`,
     );
     return { id: query.id, ...parsed };
   });

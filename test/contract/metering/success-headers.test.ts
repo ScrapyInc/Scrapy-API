@@ -27,7 +27,7 @@ test('successful metered calls return headers, deduct credits, and write ledger 
 
   const search = await harness.app.inject({
     method: 'GET',
-    url: '/v1/search?queryType=name&q=milk',
+    url: '/v1/search?country=IL&queryType=name&q=milk',
     headers,
   });
   assert.equal(search.statusCode, 200);
@@ -37,7 +37,7 @@ test('successful metered calls return headers, deduct credits, and write ledger 
 
   const batch = await harness.app.inject({
     method: 'POST',
-    url: '/v1/search/batch',
+    url: '/v1/search/batch?country=IL',
     headers,
     payload: {
       queries: [

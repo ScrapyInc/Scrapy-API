@@ -56,9 +56,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
       return true;
     },
     catalog: new PgCatalog(catalogPool, logger),
-    ...(config.searchCountryRequired ? {
-      scopedSearch: { markets: config.searchMarkets, chainShortlistCap: config.chainShortlistCap },
-    } : {}),
+    searchConfig: { markets: config.searchMarkets, chainShortlistCap: config.chainShortlistCap },
     serviceStore: new PgServiceStore(activeServicePool, logger),
     servicePool: activeServicePool,
     ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),

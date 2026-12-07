@@ -10,6 +10,7 @@ import pg from 'pg';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { hashPassword } from '../../src/auth/password.ts';
 import { buildApp } from '../../src/app.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
@@ -161,6 +162,7 @@ before(async () => {
     servicePool: sandboxPool,
     sandboxServicePool: sandboxPool,
     catalog: fakeCatalog(),
+    searchConfig: testSearchConfig,
     metering,
   });
 });
@@ -174,7 +176,7 @@ after(async () => {
 test('out of credits → mock top-up → retry succeeds in the sandbox', async () => {
   const exhausted = await app.inject({
     method: 'GET',
-    url: '/v1/search?queryType=name&q=test',
+    url: '/v1/search?country=IL&queryType=name&q=test',
     headers: { authorization: `Bearer ${apiKey}` },
   });
   assert.equal(exhausted.statusCode, 429);
@@ -203,7 +205,7 @@ test('out of credits → mock top-up → retry succeeds in the sandbox', async (
 
   const retry = await app.inject({
     method: 'GET',
-    url: '/v1/search?queryType=name&q=test',
+    url: '/v1/search?country=IL&queryType=name&q=test',
     headers: { authorization: `Bearer ${apiKey}` },
   });
   assert.equal(retry.statusCode, 200);

@@ -1,6 +1,4 @@
 -- Country-tagged test rows for the API's read contract.
-ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL';
-
 INSERT INTO public.chains (id, display_name)
 VALUES ('carrefour-es', 'Carrefour Spain'), ('fixture-es', 'Disabled Spanish chain');
 

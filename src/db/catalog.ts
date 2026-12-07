@@ -1,17 +1,17 @@
 import type pg from 'pg';
 
-import { CHAIN_IDS, type CountryCode } from '../contracts/chains.ts';
+import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import { NAME_CANDIDATE_SQL, SCOPED_NAME_CANDIDATE_SQL, SCOPED_SKU_SQL, SKU_SQL } from '../search/candidates.ts';
+import { NAME_CANDIDATE_SQL, SKU_SQL } from '../search/candidates.ts';
 import { rankProducts, type SearchQuery, type StoredProduct } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
 import { camelizeRow } from './rows.ts';
 
 export interface CatalogReader {
-  findBySku(itemCode: string, scope?: CatalogScope): Promise<StoredProduct[]>;
-  findNameCandidates(query: string, scope?: CatalogScope): Promise<StoredProduct[]>;
+  findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
+  findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]>;
 }
 
 export interface CatalogScope {
@@ -64,18 +64,15 @@ class PgReader implements CatalogReader {
     this.client = client;
   }
 
-  async findBySku(itemCode: string, scope?: CatalogScope): Promise<StoredProduct[]> {
-    const result = scope
-      ? await this.client.query(SCOPED_SKU_SQL, [itemCode, scope.country, scope.chainIds])
-      : await this.client.query(SKU_SQL, [itemCode, CHAIN_IDS]);
+  async findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]> {
+    const result = await this.client.query(SKU_SQL, [itemCode, scope.country, scope.chainIds]);
     return result.rows.map(asStoredProduct);
   }
 
-  async findNameCandidates(query: string, scope?: CatalogScope): Promise<StoredProduct[]> {
-    const values = [query.trim(), normalizeQuery(query), tokenize(query)];
-    const result = scope
-      ? await this.client.query(SCOPED_NAME_CANDIDATE_SQL, [...values, scope.country, scope.chainIds])
-      : await this.client.query(NAME_CANDIDATE_SQL, [...values, CHAIN_IDS]);
+  async findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]> {
+    const result = await this.client.query(NAME_CANDIDATE_SQL, [
+      query.trim(), normalizeQuery(query), tokenize(query), scope.country, scope.chainIds,
+    ]);
     return result.rows.map(asStoredProduct);
   }
 }
@@ -84,7 +81,7 @@ export async function runSearch(
   store: CatalogStore,
   query: SearchQuery,
   limitPerChain: number,
-  scope?: CatalogScope,
+  scope: CatalogScope,
 ): Promise<{ items: SearchResult[]; candidatesScored: number }> {
   return store.withSnapshot((reader) => readSearch(reader, query, limitPerChain, scope));
 }
@@ -93,7 +90,7 @@ export async function readSearch(
   reader: CatalogReader,
   query: SearchQuery,
   limitPerChain: number,
-  scope?: CatalogScope,
+  scope: CatalogScope,
 ): Promise<{ items: SearchResult[]; candidatesScored: number }> {
   const primary = query.queryType === 'sku'
     ? await reader.findBySku(query.q, scope)

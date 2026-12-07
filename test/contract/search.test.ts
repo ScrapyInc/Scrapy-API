@@ -77,27 +77,30 @@ function appFor(rows: StoredProduct[], fail = false) {
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
-  return buildApp({ config: config(), logger, catalog: memory(rows, fail), now: () => NOW });
+  return buildApp({ config: config(), logger, catalog: memory(rows, fail), searchConfig, now: () => NOW });
 }
 
 test('search validates input and returns an array when nothing matches', async () => {
   const app = appFor([product('shufersal', '1', 'לחם')]);
   const missing = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב' });
-  assert.equal(missing.statusCode, 200);
-  assert.deepEqual(missing.json(), []);
+  assert.equal(missing.statusCode, 400);
+  assert.deepEqual(missing.json().error.details, [{ path: 'country' }]);
+  const noMatches = await app.inject('/v1/search?country=IL&queryType=name&q=חלב');
+  assert.equal(noMatches.statusCode, 200);
+  assert.deepEqual(noMatches.json(), []);
 
-  const badLimit = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב&limitPerChain=11' });
+  const badLimit = await app.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=name&q=חלב&limitPerChain=11' });
   assert.equal(badLimit.statusCode, 400);
-  assert.equal(badLimit.json<{ error: { message: string } }>().error.message, 'limitPerChain must be between 1 and 10');
+  assert.deepEqual(badLimit.json().error.details, [{ path: 'limitPerChain' }]);
 
-  const inferred = await app.inject({ method: 'GET', url: '/v1/search?q=7290000000000' });
+  const inferred = await app.inject({ method: 'GET', url: '/v1/search?country=IL&q=7290000000000' });
   assert.equal(inferred.statusCode, 400);
   await app.close();
 });
 
 test('single search returns flat scored rows with camelCase columns', async () => {
   const app = appFor([product('shufersal', '0123', 'חלב')]);
-  const response = await app.inject({ method: 'GET', url: '/v1/search?queryType=sku&q=0123' });
+  const response = await app.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=sku&q=0123' });
   assert.equal(response.statusCode, 200);
   const items = response.json<Array<Record<string, unknown>>>();
   assert.equal(items.length, 1);
@@ -122,7 +125,7 @@ test('batch preserves order, rejects duplicate ids, and fails closed on a databa
   const app = appFor([product('shufersal', '7290000000000', 'חלב')]);
   const response = await app.inject({
     method: 'POST',
-    url: '/v1/search/batch?limitPerChain=1',
+    url: '/v1/search/batch?country=IL',
     payload: {
       queries: [
         { id: 'ingredient-1', queryType: 'name', q: 'אין מוצר' },
@@ -141,7 +144,7 @@ test('batch preserves order, rejects duplicate ids, and fails closed on a databa
 
   const duplicate = await app.inject({
     method: 'POST',
-    url: '/v1/search/batch',
+    url: '/v1/search/batch?country=IL',
     payload: {
       queries: [
         { id: 'same', queryType: 'name', q: 'חלב' },
@@ -152,7 +155,7 @@ test('batch preserves order, rejects duplicate ids, and fails closed on a databa
   assert.equal(duplicate.statusCode, 400);
 
   const broken = appFor([], true);
-  const failure = await broken.inject({ method: 'GET', url: '/v1/search?queryType=sku&q=1' });
+  const failure = await broken.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=sku&q=1' });
   assert.equal(failure.statusCode, 503);
   assert.deepEqual(failure.json<{ error: { message: string } }>().error, {
     code: 'UNAVAILABLE',
@@ -174,11 +177,12 @@ test('search rate limit does not require a bearer token', async () => {
     config: config(),
     logger,
     catalog: memory([]),
+    searchConfig,
     now: () => NOW,
     rateLimit: createRateLimiter({ searchPerMinute: 1, refreshPerMinute: 1, now: () => clock }),
   });
-  const first = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב' });
-  const second = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב' });
+  const first = await app.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=name&q=חלב' });
+  const second = await app.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=name&q=חלב' });
   assert.equal(first.statusCode, 200);
   assert.equal(second.statusCode, 429);
   assert.equal(second.headers['retry-after'], '60');
@@ -193,8 +197,10 @@ test('search logs type, counts, and database time without the query text', async
     version: 'test',
     transports: [transport],
   }).create();
-  const app = buildApp({ config: config(), logger, catalog: memory([product('shufersal', '1', 'חלב')]), now: () => NOW });
-  const response = await app.inject({ method: 'GET', url: '/v1/search?queryType=name&q=חלב' });
+  const app = buildApp({
+    config: config(), logger, catalog: memory([product('shufersal', '1', 'חלב')]), searchConfig, now: () => NOW,
+  });
+  const response = await app.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=name&q=חלב' });
   assert.equal(response.statusCode, 200);
   const search = transport.records.find((record) => record.message === 'search');
   assert.equal(search?.meta.queryType, 'name');
@@ -206,7 +212,7 @@ test('search logs type, counts, and database time without the query text', async
   await app.close();
 });
 
-const scopedSearch = {
+const searchConfig = {
   markets: createMarketRegistry([
     { country: 'IL', adapterId: 'catalog', kind: 'local', enabled: true, chainIds: ['carrefour'] },
     { country: 'ES', adapterId: 'catalog', kind: 'local', enabled: true, chainIds: ['carrefour-es'] },
@@ -222,7 +228,7 @@ function scopedApp(catalog: CatalogStore) {
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
-  return buildApp({ config: config(), logger, catalog, scopedSearch, now: () => NOW });
+  return buildApp({ config: config(), logger, catalog, searchConfig, now: () => NOW });
 }
 
 const skuBatch = { queries: [{ id: 'receipt-line', queryType: 'sku', q: '00123' }] };
@@ -284,7 +290,7 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
 });
 
 test('single and batch send canonical country and exact SKU to the same scoped reader', async (t) => {
-  const calls: Array<[string, CatalogScope | undefined]> = [];
+  const calls: Array<[string, CatalogScope]> = [];
   const app = scopedApp({
     async withSnapshot(fn) {
       return fn({

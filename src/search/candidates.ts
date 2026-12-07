@@ -27,25 +27,11 @@ const NAME_MATCH = `item_code = $1
 export const NAME_CANDIDATE_SQL = `
 SELECT *
 FROM public.products
-WHERE chain_id = ANY($4::text[])
-  AND (${NAME_MATCH})
-`;
-
-export const SCOPED_NAME_CANDIDATE_SQL = `
-SELECT *
-FROM public.products
 WHERE country_code = $4 AND chain_id = ANY($5::text[])
   AND (${NAME_MATCH})
 `;
 
 export const SKU_SQL = `
-SELECT *
-FROM public.products
-WHERE item_code = $1
-  AND chain_id = ANY($2::text[])
-`;
-
-export const SCOPED_SKU_SQL = `
 SELECT *
 FROM public.products
 WHERE item_code = $1

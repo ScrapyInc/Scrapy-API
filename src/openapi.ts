@@ -1,4 +1,4 @@
-export function openApiDocument(countryRequired = false): Record<string, unknown> {
+export function openApiDocument(): Record<string, unknown> {
   return {
     openapi: '3.1.0',
     info: {
@@ -14,14 +14,9 @@ export function openApiDocument(countryRequired = false): Record<string, unknown
         get: {
           operationId: 'search',
           security: [{ apiKeyAuth: [] }],
-          parameters: [
-            ...searchParameters,
-            ...(countryRequired ? [countryParameter, alternativeQueryParameter] : [limitPerChainParameter]),
-          ],
+          parameters: [...searchParameters, countryParameter, alternativeQueryParameter],
           responses: meteredResponses(
-            countryRequired
-              ? 'Scored product rows include the selected countryCode. Zero matches is an empty array.'
-              : 'Scored rows. Each item is a camelCase public.products row minus runId, updatedAt, nameTokens, and normalizedName, plus score. Zero matches is an empty array.'
+            'Scored product rows include the selected countryCode. Zero matches is an empty array.'
           ),
         },
       },
@@ -29,8 +24,8 @@ export function openApiDocument(countryRequired = false): Record<string, unknown
         post: {
           operationId: 'searchBatch',
           security: [{ apiKeyAuth: [] }],
-          parameters: [countryRequired ? countryParameter : limitPerChainParameter],
-          requestBody: batchRequestBody(countryRequired),
+          parameters: [countryParameter],
+          requestBody: batchRequestBody,
           responses: meteredResponses('Results in request order'),
         },
       },
@@ -551,9 +546,6 @@ const searchParameters = [
   { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 200 } },
 ];
 
-const limitPerChainParameter = {
-  name: 'limitPerChain', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 1 },
-};
 const countryParameter = {
   name: 'country', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Za-z]{2}$' },
 };
@@ -604,38 +596,34 @@ function meteredResponses(
   };
 }
 
-function batchRequestBody(countryRequired: boolean): OpenApiFragment {
-  return {
-    required: true,
-    content: {
-      'application/json': {
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['queries'],
-          properties: {
-            queries: {
-              type: 'array',
-              minItems: 1,
-              maxItems: 10,
-              items: {
-                type: 'object',
-                additionalProperties: false,
-                required: ['id', 'queryType', 'q'],
-                properties: {
-                  id: { type: 'string', minLength: 1, maxLength: 64 },
-                  queryType: { type: 'string', enum: ['name', 'sku'] },
-                  q: { type: 'string', minLength: 1, maxLength: 200 },
-                  ...(countryRequired ? { alternativeQuery: alternativeQuerySchema } : {}),
-                },
-                ...(countryRequired ? {
-                  dependentSchemas: { alternativeQuery: { properties: { queryType: { const: 'name' } } } },
-                } : {}),
+const batchRequestBody: OpenApiFragment = {
+  required: true,
+  content: {
+    'application/json': {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['queries'],
+        properties: {
+          queries: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'queryType', 'q'],
+              properties: {
+                id: { type: 'string', minLength: 1, maxLength: 64 },
+                queryType: { type: 'string', enum: ['name', 'sku'] },
+                q: { type: 'string', minLength: 1, maxLength: 200 },
+                alternativeQuery: alternativeQuerySchema,
               },
+              dependentSchemas: { alternativeQuery: { properties: { queryType: { const: 'name' } } } },
             },
           },
         },
       },
     },
-  };
-}
+  },
+};

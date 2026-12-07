@@ -82,7 +82,6 @@ const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 interface StartupConfig extends AppConfig {
   searchMarkets: MarketRegistry;
   chainShortlistCap: number;
-  searchCountryRequired: boolean;
 }
 
 export function requireDatabaseUrl(env: Env): string {
@@ -140,7 +139,6 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
-    searchCountryRequired: readFlag(env, 'SEARCH_COUNTRY_REQUIRED', invalid),
     ...(sandboxPayments ? { sandboxPayments } : {}),
   };
 
@@ -186,13 +184,6 @@ function parseJson(value: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function readFlag(env: Env, name: string, invalid: string[]): boolean {
-  const value = env[name];
-  if (value === 'true') return true;
-  if (value !== undefined && value !== 'false') invalid.push(name);
-  return false;
 }
 
 function present(value: string | undefined): value is string {

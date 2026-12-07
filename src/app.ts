@@ -16,19 +16,17 @@ import type { Logger } from './logger/types.ts';
 import type { RefreshDeps } from './routes/refreshes.ts';
 import { registerRefresh } from './routes/refreshes.ts';
 import { registerReady } from './routes/health.ts';
-import { registerSearch, type ScopedSearchOptions } from './routes/search.ts';
+import { registerSearch, type SearchConfig } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 
-export interface BuildAppOptions {
+interface CommonAppOptions {
   config: AppConfig;
   logger: Logger;
   readyCheck?: () => Promise<boolean>;
-  catalog?: CatalogStore;
-  scopedSearch?: ScopedSearchOptions;
   serviceStore?: ServiceStore;
   servicePool?: pg.Pool;
   /** Dedicated sandbox database; the mock route is only registered with this pool. */
@@ -44,6 +42,11 @@ export interface BuildAppOptions {
   rateLimit?: RateLimiter;
   now?: () => Date;
 }
+
+export type BuildAppOptions = CommonAppOptions & (
+  | { catalog: CatalogStore; searchConfig: SearchConfig }
+  | { catalog?: undefined; searchConfig?: undefined }
+);
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -135,7 +138,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     return reply.code(mapped.statusCode).send(errorBody(mapped, request.id));
   });
 
-  app.get('/openapi.json', async () => openApiDocument(Boolean(options.scopedSearch)));
+  app.get('/openapi.json', async () => openApiDocument());
 
   registerReady(app, options.readyCheck ?? (async () => false));
   if (options.catalog) {
@@ -143,7 +146,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: meteringDeps,
-      ...(options.scopedSearch ? { scopedSearch: options.scopedSearch } : {}),
+      searchConfig: options.searchConfig,
     });
   }
   if (options.refresh) {
