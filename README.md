@@ -31,6 +31,10 @@ If the database uses a CA outside Node's default trust store, provision its CA c
 
 Search requires `country` on every request. Set `CATALOG_IDENTITY_MANIFEST_PATH` to the pinned Scrapy-Scraper identity manifest for local bindings. Set `SEARCH_MARKET_BINDINGS` to a JSON array such as `[{"country":"IL","kind":"local","adapterId":"catalog","enabled":true,"chainIds":["carrefour"]}]`. Each local binding lists the chain IDs it serves for that country. An empty binding list supports zero markets. `CHAIN_SHORTLIST_CAP` defaults to 6. Local market activation depends on a reconciled, country-tagged catalog. See [the search contract](ENDPOINTS.md#search).
 
+Set `RERANK_MODEL` and `NVIDIA_API_KEY` to enable fusion and reranking for name searches. Add `ZILLIZ_URI`, `ZILLIZ_TOKEN` and `ZILLIZ_COLLECTION` together to include vector retrieval. Use the catalog's indexed embedding model and field dimensions. `EMBEDDING_MODEL` defaults to `nvidia/nemotron-3.5-embed-8b` and `VECTOR_SEARCH_DIMENSIONS` defaults to 768. `VECTOR_SEARCH_TOP_K` defaults to 100 per phrase. Set `VECTOR_SIMILARITY_THRESHOLD` to keep only hits at or above the specified cosine similarity, from -1 to 1. `RERANK_LEN_CAP` defaults to 60 submitted rows per logical name search.
+
+`RERANK_RESULT_LIMIT` defaults to 10 returned products per reranked name search, including each batch entry. Set it to a positive integer to change the limit.
+
 For Render, upload the CA as a secret file (for example `supabase-ca.crt`) and set `DATABASE_SSLROOTCERT=/etc/secrets/supabase-ca.crt`, then redeploy with the updated API. Keep the existing `DATABASE_URL`. A local certificate file is not automatically available on Render.
 
 Connection and query failures log `phase` and `databaseCode` without driver messages, credentials, or query text. `SELF_SIGNED_CERT_IN_CHAIN` means the database CA needs configuring. `/health/ready` checks connectivity; `/health/live` only checks that the process is running.

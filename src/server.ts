@@ -10,6 +10,9 @@ import { createConsoleTransport } from './logger/transports/console.ts';
 import { PgRefreshStore } from './refresh/store.ts';
 import { PgServiceStore } from './db/service/store.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
+import { createHybridSearch } from './search/hybrid-search.ts';
+import { createNvidiaReranker } from './search/rerank.ts';
+import { createSemanticSearch } from './search/semantic-search.ts';
 
 export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = loadConfig(env);
@@ -39,6 +42,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     redis: redisClient,
     logger,
   };
+  const catalog = new PgCatalog(catalogPool, logger);
+  const hybridSearch = config.reranker ? createHybridSearch({
+    catalog, logger, chainCap: config.chainShortlistCap, rerankCap: config.rerankLenCap,
+    resultLimit: config.rerankResultLimit,
+    rerank: createNvidiaReranker(config.reranker),
+    searchVectors: config.semanticSearch ? createSemanticSearch(config.semanticSearch) : undefined,
+  }) : undefined;
 
   const app = buildApp({
     config,
@@ -55,8 +65,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
 
       return true;
     },
-    catalog: new PgCatalog(catalogPool, logger),
-    searchConfig: { markets: config.searchMarkets, chainShortlistCap: config.chainShortlistCap },
+    catalog,
+    searchConfig: { markets: config.searchMarkets, chainShortlistCap: config.chainShortlistCap, hybridSearch },
     serviceStore: new PgServiceStore(activeServicePool, logger),
     servicePool: activeServicePool,
     ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),

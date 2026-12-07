@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import type { CatalogScope, CatalogStore } from '../../src/db/catalog.ts';
+import type { CatalogScope, CatalogStore, VectorCatalogReader } from '../../src/db/catalog.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport, type MemoryTransport } from '../../src/logger/transports/memory.ts';
 import { matchesStoredCandidate } from '../../src/search/candidates.ts';
+import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
 
@@ -79,6 +80,193 @@ function appFor(rows: StoredProduct[], fail = false) {
   }).create();
   return buildApp({ config: config(), logger, catalog: memory(rows, fail), searchConfig, now: () => NOW });
 }
+
+test('hybrid search shares a batch snapshot and reranks scoped keyword and vector candidates', async () => {
+  const keyword = { ...product('shufersal', '0123', 'oat milk'), countryCode: 'IL' };
+  const semantic = { ...product('shufersal', 'second', 'barista drink'), countryCode: 'IL' };
+  let snapshot = false;
+  let snapshotCount = 0;
+  const store = {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      snapshot = true;
+      snapshotCount++;
+      try {
+        return await fn({
+          async findBySku() { return [keyword]; },
+          async findNameCandidates() { return [keyword]; },
+          async findByDocumentIds(ids, scope) {
+            assert.deepEqual(ids, ['42']);
+            assert.equal(scope.country, 'IL');
+            return [semantic];
+          },
+        });
+      } finally {
+        snapshot = false;
+      }
+    },
+  };
+  const logger = createLoggerFactory({ level: 'info', environment: 'test', version: 'test', transports: [] }).create();
+  const remotePhrases: string[] = [];
+  const app = buildApp({
+    config: config(), logger, catalog: store,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog: store, chainCap: 6, rerankCap: 60, resultLimit: 10, logger,
+        async searchVectors(phrase, country) {
+          assert.equal(snapshot, false);
+          assert.equal(country, 'IL');
+          remotePhrases.push(phrase);
+          return [{ documentId: '42', similarity: 0.5 }];
+        },
+        async rerank(query, passages) {
+          assert.equal(snapshot, false);
+          assert.match(query, /Alternative wording: milk/);
+          return passages.map((passage) => passage === 'barista drink' ? 3 : 1);
+        },
+      }),
+    },
+  });
+  try {
+    const batch = await app.inject({
+      method: 'POST', url: '/v1/search/batch?country=il',
+      payload: { queries: [
+        { id: 'name', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+        { id: 'sku', queryType: 'sku', q: '0123' },
+      ] },
+    });
+    assert.equal(batch.statusCode, 200);
+    assert.equal(snapshotCount, 1);
+    assert.deepEqual(remotePhrases, ['oat milk', 'milk']);
+    assert.deepEqual(batch.json().results.map((entry: { id: string; items: StoredProduct[] }) =>
+      [entry.id, entry.items.map(({ itemCode, score }) => [itemCode, score])]), [
+      ['name', [['second', 3], ['0123', 1]]], ['sku', [['0123', 10000]]],
+    ]);
+    const single = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk&alternativeQuery=milk');
+    assert.equal(single.statusCode, 200);
+    assert.deepEqual(single.json(), batch.json().results[0].items);
+  } finally {
+    await app.close();
+  }
+});
+
+test('mixed and live-only markets use their enabled sources and exclude unverified offers', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  const carrefour = { ...product('carrefour-es', '00123', 'catalog oat milk'), countryCode: 'ES' };
+  let snapshots = 0;
+  const calls: string[] = [];
+  const rerankInputSizes: number[] = [];
+  const store = {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      snapshots++;
+      return fn({
+        async findBySku() { return [carrefour]; },
+        async findNameCandidates() { return [carrefour]; },
+        async findByDocumentIds() { return []; },
+      });
+    },
+  };
+  const markets = createMarketRegistry([
+    { country: 'ES', adapterId: 'catalog', kind: 'local', enabled: true, chainIds: ['carrefour-es'] },
+    { country: 'ES', adapterId: 'fixture', kind: 'live', enabled: true },
+    { country: 'ES', adapterId: 'disabled', kind: 'live', enabled: false },
+    { country: 'US', adapterId: 'fixture', kind: 'live', enabled: true },
+  ]);
+  const hybridSearch = createHybridSearch({
+    catalog: store, logger, chainCap: 6, rerankCap: 60, resultLimit: 2,
+    async searchVectors(phrase, country) {
+      calls.push(`vector:${country}:${phrase}`);
+      return [];
+    },
+    async rerank(_, passages) {
+      calls.push('rerank');
+      rerankInputSizes.push(passages.length);
+      const scores: Record<string, number> = { 'live oat milk': 4, 'catalog oat milk': 3, 'other oat milk': 2 };
+      return passages.map((passage) => scores[passage] ?? 1);
+    },
+    liveAdapters: new Map([['fixture', {
+      timeoutMs: 1000,
+      async search(query, country) {
+        calls.push(`live:${country}:${query.queryType}:${query.q}`);
+        const offer = {
+          chainId: country === 'ES' ? 'carrefour-es' : 'us-chain',
+          retailerSku: '00123', rowId: 'remote-1',
+          data: { itemName: 'live oat milk', itemPrice: '3.00', currency: country === 'ES' ? 'EUR' : 'USD' },
+        };
+        const offers = [
+          { ...offer, countryCode: country },
+          { ...offer, rowId: 'foreign', retailerSku: '00456', countryCode: 'IL' as const },
+          { ...offer, rowId: 'unverified-country' },
+        ];
+        if (country === 'ES' && query.queryType === 'name') {
+          offers.push(
+            { ...offer, countryCode: country, rowId: 'remote-2', retailerSku: '00234', data: { ...offer.data, itemName: 'other oat milk' } },
+            { ...offer, countryCode: country, rowId: 'remote-3', retailerSku: '00345', data: { ...offer.data, itemName: 'third oat milk' } },
+          );
+        }
+        return offers;
+      },
+    }]]),
+  });
+  const app = buildApp({ config: config(), logger, catalog: store, searchConfig: { ...searchConfig, markets, hybridSearch } });
+  t.after(() => app.close());
+
+  const mixed = await app.inject({
+    method: 'POST', url: '/v1/search/batch?country=es',
+    payload: { queries: [{ id: 'recipe', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, ...skuBatch.queries] },
+  });
+  assert.equal(mixed.statusCode, 200);
+  const { results } = mixed.json();
+  assert.deepEqual(results.map(({ id }: { id: string }) => id), ['recipe', 'receipt-line']);
+  assert.deepEqual(results[0].items[0], {
+    chainId: 'carrefour-es', countryCode: 'ES', itemCode: '00123',
+    itemName: 'live oat milk', itemPrice: '3.00', currency: 'EUR', score: 4,
+  });
+  assert.deepEqual(results[0].items.map(({ itemCode }: { itemCode: string }) => itemCode), ['00123', '00234']);
+  assert.deepEqual(rerankInputSizes, [4]);
+  assert.equal(results[1].items[0]?.score, 10000);
+  assert.equal(results[1].items[0]?.itemName, 'catalog oat milk');
+  assert.equal(snapshots, 1);
+  assert.deepEqual(calls, [
+    'vector:ES:oat milk', 'vector:ES:milk', 'live:ES:name:oat milk', 'live:ES:name:milk', 'rerank', 'live:ES:sku:00123',
+  ]);
+
+  calls.length = 0;
+  const live = await app.inject('/v1/search?country=us&queryType=name&q=oat%20milk');
+  assert.equal(live.statusCode, 200);
+  assert.equal(live.json()[0]?.currency, 'USD');
+  assert.equal(live.json().length, 1);
+  const wrongSku = await app.inject('/v1/search?country=us&queryType=sku&q=123');
+  assert.deepEqual(wrongSku.json(), []);
+  assert.deepEqual(calls, ['live:US:name:oat milk', 'rerank', 'live:US:sku:123']);
+  assert.equal(snapshots, 1);
+});
+
+test('a live source deadline returns 503 and keeps the market supported', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  const catalog = { async withSnapshot(): Promise<never> { assert.fail('live-only query opened a snapshot'); } };
+  const markets = createMarketRegistry([{ country: 'US', adapterId: 'fixture', kind: 'live', enabled: true }]);
+  let aborted = false;
+  const hybridSearch = createHybridSearch({
+    logger, catalog, chainCap: 6, rerankCap: 60, resultLimit: 10,
+    async rerank() { assert.fail('failed source reached reranker'); },
+    liveAdapters: new Map([['fixture', {
+      timeoutMs: 5,
+      async search(_query, _country, signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise<never>(() => {});
+      },
+    }]]),
+  });
+  const app = buildApp({ config: config(), logger, catalog, searchConfig: { ...searchConfig, markets, hybridSearch } });
+  t.after(() => app.close());
+  const failure = await app.inject('/v1/search?country=US&queryType=name&q=milk');
+  assert.equal(failure.statusCode, 503);
+  assert.equal(failure.json().error.message, 'Search source unavailable');
+  assert.equal(aborted, true);
+  const unsupported = await app.inject('/v1/search?country=ES&queryType=name&q=milk');
+  assert.deepEqual(unsupported.json().error.supportedCountries, ['US']);
+});
 
 test('search validates input and returns an array when nothing matches', async () => {
   const app = appFor([product('shufersal', '1', 'לחם')]);

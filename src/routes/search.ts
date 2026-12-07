@@ -9,10 +9,12 @@ import { parseBatch, parseSearchCountry, parseSearchQuery, rejectUnknownQueryKey
 import type { Logger } from '../logger/types.ts';
 import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
 import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
+import type { HybridSearch } from '../search/hybrid-search.ts';
 
 export interface SearchConfig {
   markets: MarketRegistry;
   chainShortlistCap: number;
+  hybridSearch?: HybridSearch;
 }
 
 export function registerSearch(
@@ -35,7 +37,7 @@ export function registerSearch(
     ...(preHandler.length > 0 ? { preHandler } : {}),
     ...(meteringPostHandler ? { onSend: meteringPostHandler } : {}),
   };
-  const { markets, chainShortlistCap } = options.searchConfig;
+  const { markets, chainShortlistCap, hybridSearch } = options.searchConfig;
 
   app.get('/v1/search', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
@@ -43,10 +45,11 @@ export function registerSearch(
     rejectUnknownQueryKeys(query, ['country', 'queryType', 'q', 'alternativeQuery']);
     const country = parseSearchCountry(query.country, markets);
     const parsed = parseSearchQuery({ queryType: query.queryType, q: query.q, alternativeQuery: query.alternativeQuery });
-    const scope = catalogScope(country, markets);
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
-    const result = await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, scope));
+    const result = hybridSearch
+      ? (await guardDatabase(() => hybridSearch([parsed], country, markets.sourcesFor(country))))[0]!
+      : await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, catalogScope(country, markets)));
     request.observation.resultCount = result.items.length;
     logger.info('search', {
       requestId: request.id,
@@ -54,7 +57,7 @@ export function registerSearch(
       country,
       resultCount: result.items.length,
       candidatesScored: result.candidatesScored,
-      databaseMs: Date.now() - started,
+      [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
     });
     return result.items;
   });
@@ -65,16 +68,19 @@ export function registerSearch(
     rejectUnknownQueryKeys(query, ['country']);
     const country = parseSearchCountry(query.country, markets);
     const queries = parseBatch(request.body);
-    const scope = catalogScope(country, markets);
     request.observation.queryType = 'batch';
     const started = Date.now();
-    const results = await guardDatabase(() => store.withSnapshot(async (reader) => {
-      const rows = [];
-      for (const entry of queries) {
-        rows.push({ id: entry.id, ...await readSearch(reader, entry, chainShortlistCap, scope) });
-      }
-      return rows;
-    }));
+    const results = await guardDatabase(() => {
+      if (hybridSearch) return hybridSearch(queries, country, markets.sourcesFor(country));
+      const scope = catalogScope(country, markets);
+      return store.withSnapshot(async (reader) => {
+        const rows = [];
+        for (const entry of queries) {
+          rows.push(await readSearch(reader, entry, chainShortlistCap, scope));
+        }
+        return rows;
+      });
+    });
     request.observation.resultCount = results.reduce((sum, row) => sum + row.items.length, 0);
     logger.info('search', {
       requestId: request.id,
@@ -82,9 +88,9 @@ export function registerSearch(
       country,
       resultCount: request.observation.resultCount,
       candidatesScored: results.reduce((sum, row) => sum + row.candidatesScored, 0),
-      databaseMs: Date.now() - started,
+      [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
     });
-    return { results: results.map(({ id, items }) => ({ id, items })) };
+    return { results: results.map(({ items }, index) => ({ id: queries[index]!.id, items })) };
   });
 }
 
