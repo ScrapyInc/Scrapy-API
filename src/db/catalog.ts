@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import { NAME_CANDIDATE_SQL, SKU_SQL } from '../search/candidates.ts';
+import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, SKU_SQL } from '../search/candidates.ts';
 import { rankKeywordCandidates, rankProducts, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
@@ -12,6 +12,10 @@ import { camelizeRow } from './rows.ts';
 export interface CatalogReader {
   findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
   findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]>;
+}
+
+export interface VectorCatalogReader extends CatalogReader {
+  findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]>;
 }
 
 export interface CatalogScope {
@@ -32,7 +36,7 @@ export class PgCatalog implements CatalogStore {
     this.logger = logger;
   }
 
-  async withSnapshot<T>(fn: (reader: CatalogReader) => Promise<T>): Promise<T> {
+  async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -57,7 +61,7 @@ export class PgCatalog implements CatalogStore {
   }
 }
 
-class PgReader implements CatalogReader {
+class PgReader implements VectorCatalogReader {
   private readonly client: pg.PoolClient;
 
   constructor(client: pg.PoolClient) {
@@ -73,6 +77,12 @@ class PgReader implements CatalogReader {
     const result = await this.client.query(NAME_CANDIDATE_SQL, [
       query.trim(), normalizeQuery(query), tokenize(query), scope.country, scope.chainIds,
     ]);
+    return result.rows.map(asStoredProduct);
+  }
+
+  async findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]> {
+    if (documentIds.length === 0) return [];
+    const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [documentIds, scope.country, scope.chainIds]);
     return result.rows.map(asStoredProduct);
   }
 }

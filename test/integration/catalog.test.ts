@@ -192,6 +192,25 @@ async function verifyScopedSearch(
     const scopedCandidates = await catalog.withSnapshot((reader) =>
       reader.findNameCandidates('oat milk', { country: 'ES', chainIds: ['shufersal', 'carrefour-es'] }));
     assert.deepEqual(scopedCandidates.map((row) => row.chainId), ['carrefour-es']);
+    await pool.query(`
+      CREATE TABLE public.fixture_ready_embeddings (
+        document_id bigint PRIMARY KEY, chain_id text, item_code text, country_code text
+      );
+      CREATE VIEW public.ready_product_embeddings AS SELECT * FROM public.fixture_ready_embeddings;
+      INSERT INTO public.fixture_ready_embeddings VALUES
+        (9007199254740993, 'carrefour-es', '00123', 'ES'),
+        (2, 'fixture-es', '00123', 'ES'),
+        (3, 'shufersal', '00123', 'IL'),
+        (4, 'shufersal', '00123', 'ES'),
+        (5, 'carrefour-es', 'missing', 'ES');
+    `);
+    const documentIds = ['2', '5', '9007199254740993', '3', '4', '999'];
+    const resolveHits = (chainIds: string[]) => catalog.withSnapshot((reader) =>
+      reader.findByDocumentIds(documentIds, { country: 'ES', chainIds }));
+    const mixed = await resolveHits(['carrefour-es', 'fixture-es', 'shufersal']);
+    assert.deepEqual(mixed.map(({ chainId }) => chainId), ['fixture-es', 'carrefour-es']);
+    const enabled = await resolveHits(['carrefour-es']);
+    assert.deepEqual(enabled.map(({ chainId }) => chainId), ['carrefour-es']);
     const israeliSku = await runSearch(catalog, { queryType: 'sku', q: '00123' }, 10, israel);
     assert.deepEqual(israeliSku.items.map((row) => row.chainId), ['shufersal']);
   } finally {

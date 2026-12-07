@@ -37,3 +37,12 @@ FROM public.products
 WHERE item_code = $1
   AND country_code = $2 AND chain_id = ANY($3::text[])
 `;
+
+export const READY_VECTOR_PRODUCTS_SQL = `
+SELECT product.*
+FROM unnest($1::bigint[]) WITH ORDINALITY AS hit(document_id, position)
+JOIN public.ready_product_embeddings AS ready ON ready.document_id = hit.document_id
+JOIN public.products AS product ON product.chain_id = ready.chain_id AND product.item_code = ready.item_code
+WHERE ready.country_code = $2 AND product.country_code = $2 AND product.chain_id = ANY($3::text[])
+ORDER BY hit.position
+`;
