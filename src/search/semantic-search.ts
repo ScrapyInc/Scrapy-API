@@ -49,7 +49,9 @@ export function createSemanticSearch(config: SemanticSearchConfig, request: type
     // Zilliz primary keys are Int64. Preserve the JSON token before Number
     // rounding can turn a hit into a different catalog document ID.
     const result: unknown = JSON.parse(await search.text(), (key, value: unknown, context?: { source?: string }) => {
-      if (key === 'id' && typeof value === 'number') return context?.source;
+      if ((key === 'primary_key' || key === 'id') && typeof value === 'number') {
+        return context?.source;
+      }
       return value;
     });
     return readHits(result, config.topK, config.similarityThreshold);
@@ -92,7 +94,7 @@ function readHits(result: unknown, topK: number, threshold?: number): VectorHit[
   }
   const hits = response.data.map((row: unknown): VectorHit => {
     const entry = object(row);
-    const documentId = entry?.id;
+    const documentId = entry?.primary_key ?? entry?.id;
     const similarity = entry?.distance;
     if (typeof documentId !== 'string' || !/^[1-9]\d{0,18}$/.test(documentId) ||
       BigInt(documentId) > 9_223_372_036_854_775_807n ||

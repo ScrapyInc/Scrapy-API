@@ -24,7 +24,7 @@ test('vector search uses query mode, scopes by country and keeps scores at the t
   const search = createSemanticSearch({ ...config, similarityThreshold: 0.1 }, async (url, init) => {
     calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     if (calls.length === 1) return Response.json({ data: [{ index: 0, embedding: vector }] });
-    return new Response('{"code":0,"data":[{"id":9007199254740993,"distance":0.3},{"id":"42","distance":0.1},{"id":7,"distance":0.09}]}');
+    return new Response('{"code":0,"data":[{"primary_key":9007199254740993,"distance":0.3},{"primary_key":"42","distance":0.1},{"primary_key":7,"distance":0.09}]}');
   });
 
   assert.deepEqual(await search('oat milk', 'IL'), [
