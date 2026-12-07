@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { buildApp } from '../../src/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import { PgCatalog, runSearch, type CatalogScope } from '../../src/db/catalog.ts';
+import { PgCatalog, readRankedKeywordLists, runSearch, type CatalogScope } from '../../src/db/catalog.ts';
 import { assertLocalTestDatabase, createPool } from '../../src/db/pool.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -52,6 +52,22 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   assert.equal(names.items.some((row) => row.itemCode === '999'), false);
   assert.equal(names.items.some((row) => row.itemCode === 'best'), true);
   assert.equal(names.items.length, 3);
+
+  const keywordLists = await catalog.withSnapshot((reader) => readRankedKeywordLists(
+    reader,
+    { q: 'חלב טרי', alternativeQuery: 'חלב' },
+    israel,
+  ));
+  assert.deepEqual(keywordLists.map(({ phrase, hits }) => [
+    phrase,
+    hits[0]?.product.chainId,
+    hits[0]?.score,
+  ]), [
+    ['חלב טרי', 'shufersal', 9500],
+    ['חלב', 'carrefour', 9500],
+  ]);
+  assert.ok(keywordLists[1]?.hits.some(({ product }) => product.chainId === 'victory'));
+  assert.ok(keywordLists.every(({ hits }) => hits.every(({ product }) => product.itemCode !== '999')));
 
   const punctuation = await runSearch(catalog, { queryType: 'name', q: '!!!' }, 10, israel);
   assert.deepEqual(punctuation.items.map((row) => [row.itemCode, row.score]), [['555', 9500]]);

@@ -4,7 +4,7 @@ import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import { NAME_CANDIDATE_SQL, SKU_SQL } from '../search/candidates.ts';
-import { rankProducts, type SearchQuery, type StoredProduct } from '../search/rank.ts';
+import { rankKeywordCandidates, rankProducts, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
 import { camelizeRow } from './rows.ts';
@@ -92,16 +92,39 @@ export async function readSearch(
   limitPerChain: number,
   scope: CatalogScope,
 ): Promise<{ items: SearchResult[]; candidatesScored: number }> {
-  const primary = query.queryType === 'sku'
-    ? await reader.findBySku(query.q, scope)
-    : await reader.findNameCandidates(query.q, scope);
-  let products = primary;
-  if (query.queryType === 'name' && query.alternativeQuery && query.alternativeQuery !== query.q) {
-    const alternative = await reader.findNameCandidates(query.alternativeQuery, scope);
-    const distinct = new Map([...primary, ...alternative].map((product) => [productKey(product), product]));
-    products = [...distinct.values()];
+  if (query.queryType === 'sku') {
+    const products = await reader.findBySku(query.q, scope);
+    return { items: rankProducts(products, query, limitPerChain), candidatesScored: products.length };
   }
+  const lists = await readKeywordLists(reader, query, scope);
+  const distinct = new Map(lists.flatMap(({ products }) => products.map((product) => [productKey(product), product] as const)));
+  const products = [...distinct.values()];
   return { items: rankProducts(products, query, limitPerChain), candidatesScored: products.length };
+}
+
+export async function readRankedKeywordLists(
+  reader: CatalogReader,
+  query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
+  scope: CatalogScope,
+): Promise<{ phrase: string; hits: Scored[] }[]> {
+  const lists = await readKeywordLists(reader, query, scope);
+  return lists.map(({ phrase, products }) => ({ phrase, hits: rankKeywordCandidates(products, phrase) }));
+}
+
+async function readKeywordLists(
+  reader: CatalogReader,
+  query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
+  scope: CatalogScope,
+): Promise<{ phrase: string; products: StoredProduct[] }[]> {
+  const phrases = [query.q];
+  if (query.alternativeQuery && query.alternativeQuery !== query.q) {
+    phrases.push(query.alternativeQuery);
+  }
+  const lists = [];
+  for (const phrase of phrases) {
+    lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
+  }
+  return lists;
 }
 
 function productKey(product: StoredProduct): string {

@@ -20,9 +20,14 @@ export interface SearchQuery {
   alternativeQuery?: string;
 }
 
-interface Scored {
+export interface Scored {
   product: StoredProduct;
   score: number;
+}
+
+export function rankKeywordCandidates(products: readonly StoredProduct[], phrase: string): Scored[] {
+  const hits = products.map((product) => ({ product, score: scoreKeyword(product, phrase) }));
+  return hits.filter(({ score }) => acceptsScore(score)).sort(compareGlobal);
 }
 
 export function rankProducts(
@@ -63,11 +68,13 @@ export function createRanker(limitPerChain: number): {
 
 function scoreOf(product: StoredProduct, query: SearchQuery): number {
   if (query.queryType === 'sku') return product.itemCode === query.q ? 10000 : 0;
-  const name = product.itemName ?? '';
-  const manufacturer = product.manufactureName ?? '';
-  const primaryScore = scoreMatch(name, product.itemCode, manufacturer, query.q);
+  const primaryScore = scoreKeyword(product, query.q);
   if (!query.alternativeQuery) return primaryScore;
-  return Math.max(primaryScore, scoreMatch(name, product.itemCode, manufacturer, query.alternativeQuery));
+  return Math.max(primaryScore, scoreKeyword(product, query.alternativeQuery));
+}
+
+function scoreKeyword(product: StoredProduct, phrase: string): number {
+  return scoreMatch(product.itemName ?? '', product.itemCode, product.manufactureName ?? '', phrase);
 }
 
 function compareWithinChain(left: Scored, right: Scored): number {
