@@ -8,6 +8,7 @@ import {
   type MarketRegistry,
   type SourceAdapters,
 } from './contracts/markets.ts';
+import type { SemanticSearchConfig } from './search/semantic-search.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
@@ -82,6 +83,9 @@ const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 interface StartupConfig extends AppConfig {
   searchMarkets: MarketRegistry;
   chainShortlistCap: number;
+  rerankLenCap: number;
+  semanticSearch?: SemanticSearchConfig;
+  reranker?: { model: string; nvidiaApiKey: string; timeoutMs: number };
 }
 
 export function requireDatabaseUrl(env: Env): string {
@@ -115,6 +119,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const apiKeyPepper = readSecret(env.API_KEY_PEPPER, 'API_KEY_PEPPER', 32, invalid);
   const github = readGithubSettings(env, missing, invalid);
   const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
+  const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -133,12 +138,13 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     githubRef: github.ref,
     githubToken: github.token,
     dbQueryTimeoutMs: readInt(env, 'DB_QUERY_TIMEOUT_MS', 15_000, 1, 120_000, invalid),
-    requestTimeoutMs: readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid),
+    requestTimeoutMs,
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
+    ...readHybridSettings(env, requestTimeoutMs, missing, invalid),
     ...(sandboxPayments ? { sandboxPayments } : {}),
   };
 
@@ -146,6 +152,54 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     throw new ConfigError(missing, invalid);
   }
   return config;
+}
+
+function readHybridSettings(env: Env, timeoutMs: number, missing: string[], invalid: string[]) {
+  const rerankLenCap = readInt(env, 'RERANK_LEN_CAP', 60, 1, Number.MAX_SAFE_INTEGER, invalid);
+  const topK = readInt(env, 'VECTOR_SEARCH_TOP_K', 100, 1, 16_383, invalid);
+  const similarityThreshold = readNumber(env, 'VECTOR_SIMILARITY_THRESHOLD', undefined, -1, 1, invalid);
+  const embeddingModel = env.EMBEDDING_MODEL ?? 'nvidia/nemotron-3.5-embed-8b';
+  const model = env.RERANK_MODEL;
+  const modelId = /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+  if (!modelId.test(embeddingModel)) invalid.push('EMBEDDING_MODEL');
+  if (model !== undefined && !/^nvidia\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)) {
+    invalid.push('RERANK_MODEL');
+  }
+  const dimensions = env.VECTOR_SEARCH_DIMENSIONS ?? '768';
+  if (dimensions !== '768' && dimensions !== '2048') invalid.push('VECTOR_SEARCH_DIMENSIONS');
+
+  const zilliz = ['ZILLIZ_URI', 'ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION'] as const;
+  const vectorEnabled = zilliz.some((name) => env[name] !== undefined);
+  if (model === undefined && !vectorEnabled) return { rerankLenCap };
+  if (model === undefined) missing.push('RERANK_MODEL');
+  if (!present(env.NVIDIA_API_KEY)) missing.push('NVIDIA_API_KEY');
+  const nvidiaApiKey = readSecret(env.NVIDIA_API_KEY, 'NVIDIA_API_KEY', 1, invalid);
+  const reranker = model && nvidiaApiKey ? { model, nvidiaApiKey, timeoutMs } : undefined;
+  if (!vectorEnabled) return { rerankLenCap, reranker };
+  for (const name of zilliz) {
+    if (!present(env[name])) missing.push(name);
+  }
+  const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
+  const zillizUri = env.ZILLIZ_URI;
+  const collection = env.ZILLIZ_COLLECTION;
+  if (present(zillizUri) && !isClusterUrl(zillizUri)) invalid.push('ZILLIZ_URI');
+  if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) invalid.push('ZILLIZ_COLLECTION');
+  if (!nvidiaApiKey || !zillizToken || !collection || !zillizUri) return { rerankLenCap, reranker };
+  const semanticSearch: SemanticSearchConfig = {
+    embeddingModel, nvidiaApiKey, zillizUri, zillizToken, collection,
+    dimensions: dimensions === '2048' ? 2048 : 768, topK, similarityThreshold, timeoutMs,
+  };
+  return { rerankLenCap, reranker, semanticSearch };
+}
+
+function isClusterUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      url.pathname === '/' && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
 }
 
 function readSearchMarkets(env: Env, adapters: SourceAdapters, missing: string[], invalid: string[]): MarketRegistry {
@@ -300,17 +354,17 @@ function readInt(
   return parsed;
 }
 
-function readNumber(
+function readNumber<Fallback extends number | undefined>(
   env: Env,
   name: string,
-  fallback: number,
+  fallback: Fallback,
   min: number,
   max: number,
   invalid: string[],
-): number {
+): number | Fallback {
   const value = env[name];
   if (value === undefined) return fallback;
-  if (!/^\d+(?:\.\d+)?$/.test(value)) {
+  if (!/^-?\d+(?:\.\d+)?$/.test(value)) {
     invalid.push(name);
     return fallback;
   }

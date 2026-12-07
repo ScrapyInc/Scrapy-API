@@ -3,7 +3,7 @@ import { isCountryCode, type CountryCode } from '../contracts/chains.ts';
 const EMBEDDING_ENDPOINT = 'https://integrate.api.nvidia.com/v1/embeddings';
 const FULL_DIMENSIONS = 2048;
 
-interface SemanticSearchConfig {
+export interface SemanticSearchConfig {
   embeddingModel: string;
   nvidiaApiKey: string;
   zillizUri: string;

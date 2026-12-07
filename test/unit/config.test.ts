@@ -95,6 +95,38 @@ test('startup rejects a manifest without a supported schema and a cap that is no
   }
 });
 
+test('hybrid settings use the selected models and default retrieval budgets', () => {
+  const cfg = loadConfig({
+    ...baseEnv(),
+    NVIDIA_API_KEY: 'fixture-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: 'fixture-token',
+    ZILLIZ_COLLECTION: 'products',
+  });
+  assert.equal(cfg.rerankLenCap, 60);
+  assert.equal(cfg.reranker?.model, 'nvidia/nemotron-3.5-rerank-1b');
+  assert.equal(cfg.semanticSearch?.embeddingModel, 'nvidia/nemotron-3.5-embed-8b');
+  assert.equal(cfg.semanticSearch?.topK, 100);
+  assert.equal(cfg.semanticSearch?.similarityThreshold, undefined);
+  assert.equal(loadConfig(baseEnv()).semanticSearch, undefined);
+});
+
+test('hybrid settings reject invalid caps or thresholds and incomplete credentials', () => {
+  assert.throws(() => loadConfig({
+    ...baseEnv(), RERANK_LEN_CAP: '0', VECTOR_SEARCH_TOP_K: '1.5',
+    VECTOR_SIMILARITY_THRESHOLD: '1.2', ZILLIZ_URI: 'http://cluster.example',
+  }), (error: unknown) => {
+    assert.ok(error instanceof ConfigError);
+    assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
+    assert.ok(error.missing.includes('RERANK_MODEL'));
+    for (const name of ['RERANK_LEN_CAP', 'VECTOR_SEARCH_TOP_K', 'VECTOR_SIMILARITY_THRESHOLD', 'ZILLIZ_URI']) {
+      assert.ok(error.invalid.includes(name));
+    }
+    return true;
+  });
+});
+
 test('loadConfig accepts a database CA certificate path', () => {
   const config = loadConfig({ ...baseEnv(), DATABASE_SSLROOTCERT: 'certs/database.crt' });
   assert.equal(config.databaseSslRootCert, 'certs/database.crt');
