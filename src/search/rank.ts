@@ -20,6 +20,11 @@ export interface SearchQuery {
   alternativeQuery?: string;
 }
 
+export function searchPhrases(query: Pick<SearchQuery, 'q' | 'alternativeQuery'>): string[] {
+  const { q, alternativeQuery } = query;
+  return alternativeQuery && alternativeQuery !== q ? [q, alternativeQuery] : [q];
+}
+
 export interface Scored {
   product: StoredProduct;
   score: number;

@@ -4,7 +4,7 @@ import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, SKU_SQL } from '../search/candidates.ts';
-import { rankKeywordCandidates, rankProducts, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
+import { rankKeywordCandidates, rankProducts, searchPhrases, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
 import { camelizeRow } from './rows.ts';
@@ -126,12 +126,8 @@ async function readKeywordLists(
   query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
   scope: CatalogScope,
 ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
-  const phrases = [query.q];
-  if (query.alternativeQuery && query.alternativeQuery !== query.q) {
-    phrases.push(query.alternativeQuery);
-  }
   const lists = [];
-  for (const phrase of phrases) {
+  for (const phrase of searchPhrases(query)) {
     lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
   }
   return lists;

@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import type { CatalogScope, CatalogStore } from '../../src/db/catalog.ts';
+import type { CatalogScope, CatalogStore, VectorCatalogReader } from '../../src/db/catalog.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport, type MemoryTransport } from '../../src/logger/transports/memory.ts';
 import { matchesStoredCandidate } from '../../src/search/candidates.ts';
+import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
 
@@ -79,6 +80,75 @@ function appFor(rows: StoredProduct[], fail = false) {
   }).create();
   return buildApp({ config: config(), logger, catalog: memory(rows, fail), searchConfig, now: () => NOW });
 }
+
+test('hybrid search shares a batch snapshot and reranks scoped keyword and vector candidates', async () => {
+  const keyword = { ...product('shufersal', '0123', 'oat milk'), countryCode: 'IL' };
+  const semantic = { ...product('shufersal', 'second', 'barista drink'), countryCode: 'IL' };
+  let snapshot = false;
+  let snapshotCount = 0;
+  const store = {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      snapshot = true;
+      snapshotCount++;
+      try {
+        return await fn({
+          async findBySku() { return [keyword]; },
+          async findNameCandidates() { return [keyword]; },
+          async findByDocumentIds(ids, scope) {
+            assert.deepEqual(ids, ['42']);
+            assert.equal(scope.country, 'IL');
+            return [semantic];
+          },
+        });
+      } finally {
+        snapshot = false;
+      }
+    },
+  };
+  const logger = createLoggerFactory({ level: 'info', environment: 'test', version: 'test', transports: [] }).create();
+  const remotePhrases: string[] = [];
+  const app = buildApp({
+    config: config(), logger, catalog: store,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog: store, chainCap: 6, rerankCap: 60, logger,
+        async searchVectors(phrase, country) {
+          assert.equal(snapshot, false);
+          assert.equal(country, 'IL');
+          remotePhrases.push(phrase);
+          return [{ documentId: '42', similarity: 0.5 }];
+        },
+        async rerank(query, passages) {
+          assert.equal(snapshot, false);
+          assert.match(query, /Alternative wording: milk/);
+          return passages.map((passage) => passage === 'barista drink' ? 3 : 1);
+        },
+      }),
+    },
+  });
+  try {
+    const batch = await app.inject({
+      method: 'POST', url: '/v1/search/batch?country=il',
+      payload: { queries: [
+        { id: 'name', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+        { id: 'sku', queryType: 'sku', q: '0123' },
+      ] },
+    });
+    assert.equal(batch.statusCode, 200);
+    assert.equal(snapshotCount, 1);
+    assert.deepEqual(remotePhrases, ['oat milk', 'milk']);
+    assert.deepEqual(batch.json().results.map((entry: { id: string; items: StoredProduct[] }) =>
+      [entry.id, entry.items.map(({ itemCode, score }) => [itemCode, score])]), [
+      ['name', [['second', 3], ['0123', 1]]], ['sku', [['0123', 10000]]],
+    ]);
+    const single = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk&alternativeQuery=milk');
+    assert.equal(single.statusCode, 200);
+    assert.deepEqual(single.json(), batch.json().results[0].items);
+  } finally {
+    await app.close();
+  }
+});
 
 test('search validates input and returns an array when nothing matches', async () => {
   const app = appFor([product('shufersal', '1', 'לחם')]);
