@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { fuseRankedLists, selectRerankRows, type CandidateRow } from '../../src/search/fusion.ts';
+
+function candidate(rowId: string, fields: Partial<CandidateRow> = {}): CandidateRow {
+  return { chainId: 'carrefour', sourceId: 'catalog', rowId, sourcePriority: 0, data: {}, ...fields };
+}
+
+test('fusion keeps the best position per list and retains distinct source rows', () => {
+  const catalog = candidate('00123', { retailerSku: '00123' });
+  const live = candidate('remote-8', { retailerSku: '00123', sourceId: 'live', sourcePriority: 1 });
+  const otherChain = candidate('00123', { retailerSku: '00123', chainId: 'shufersal' });
+  const result = fuseRankedLists([[catalog, catalog, otherChain], [live, otherChain]], 6, 60);
+  assert.equal(result.length, 2);
+  assert.equal(result[0]?.score, 2 / 61);
+  assert.deepEqual(result[0]?.rows, [catalog, live]);
+  assert.equal(result[1]?.score, 1 / 63 + 1 / 62);
+  assert.deepEqual(result[1]?.rows, [otherChain]);
+});
+
+test('complete package identity links rows across lists while units and missing fields stay distinct', () => {
+  const fields = { itemName: 'Oat Milk', manufactureName: 'Example', quantity: '500', unitQty: 'ml' };
+  const first = candidate('a', { retailerSku: '01', data: fields });
+  const bridge = candidate('b', { retailerSku: '02', data: fields });
+  const bySku = candidate('c', { retailerSku: '02' });
+  const grams = candidate('d', { data: { ...fields, unitQty: 'g' } });
+  const incomplete = candidate('e', { data: { ...fields, manufactureName: null } });
+  const result = fuseRankedLists([[first, grams], [bySku, incomplete], [bridge]], 6, 60);
+  assert.deepEqual(result.map(({ rows }) => rows.map(({ rowId }) => rowId)), [['a', 'b', 'c'], ['d'], ['e']]);
+});
+
+test('reranking reserves one row per product before prioritizing alternate prices', () => {
+  const a = candidate('a', { retailerSku: 'a', data: { itemPrice: '2', currency: 'ILS' } });
+  const same = candidate('same', { retailerSku: 'a', sourceId: 'live', sourcePriority: 1, data: a.data });
+  const b = candidate('b', { retailerSku: 'b', data: { itemPrice: '4', currency: 'ILS' } });
+  const different = candidate('different', {
+    retailerSku: 'b', sourceId: 'live', sourcePriority: 1, data: { itemPrice: '5', currency: 'ILS' },
+  });
+  const c = candidate('c', { chainId: 'shufersal' });
+  const groups = fuseRankedLists([[a, b, c], [same, different]], 6, 60);
+  assert.deepEqual(selectRerankRows(groups, 2).map(({ row }) => row.rowId), ['a', 'b']);
+  assert.deepEqual(selectRerankRows(groups, 4).map(({ row }) => row.rowId), ['a', 'b', 'c', 'different']);
+  assert.equal(fuseRankedLists([[a, b, c]], 1, 60).length, 2);
+});
