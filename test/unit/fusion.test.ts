@@ -19,15 +19,17 @@ test('fusion keeps the best position per list and retains distinct source rows',
   assert.deepEqual(result[1]?.rows, [otherChain]);
 });
 
-test('complete package identity links rows across lists while units and missing fields stay distinct', () => {
+test('fusion uses exact chain and retailer SKU even when product metadata matches', () => {
   const fields = { itemName: 'Oat Milk', manufactureName: 'Example', quantity: '500', unitQty: 'ml' };
-  const first = candidate('a', { retailerSku: '01', data: fields });
-  const bridge = candidate('b', { retailerSku: '02', data: fields });
-  const bySku = candidate('c', { retailerSku: '02' });
-  const grams = candidate('d', { data: { ...fields, unitQty: 'g' } });
-  const incomplete = candidate('e', { data: { ...fields, manufactureName: null } });
-  const result = fuseRankedLists([[first, grams], [bySku, incomplete], [bridge]], 6, 60);
-  assert.deepEqual(result.map(({ rows }) => rows.map(({ rowId }) => rowId)), [['a', 'b', 'c'], ['d'], ['e']]);
+  const first = candidate('a', { retailerSku: '00123', data: fields });
+  const differentSku = candidate('b', { retailerSku: '123', data: fields });
+  const sameSku = candidate('c', { retailerSku: '00123', sourceId: 'live', sourcePriority: 1 });
+  const noSku = candidate('d', { sourceId: 'live', data: fields });
+  const blankSku = candidate('e', { retailerSku: ' ', sourceId: 'live', data: fields });
+  const result = fuseRankedLists([[first, differentSku, noSku], [sameSku, noSku, blankSku]], 6, 60);
+  assert.deepEqual(result.map(({ rows }) => rows.map(({ rowId }) => rowId)), [['a', 'c'], ['d'], ['b'], ['e']]);
+  assert.equal(result[0]?.score, 2 / 61);
+  assert.equal(result[1]?.score, 1 / 63 + 1 / 62);
 });
 
 test('reranking reserves one row per product before prioritizing alternate prices', () => {
