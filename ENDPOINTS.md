@@ -25,6 +25,8 @@ Both endpoints require a single `country` query parameter. Use two ASCII letters
 
 Remove `limitPerChain` from client requests. The server uses `CHAIN_SHORTLIST_CAP` (default 6), and product rows include uppercase `countryCode`. A disabled or unknown market returns HTTP 400 with `error.code` set to `UNSUPPORTED_COUNTRY` and an `error.supportedCountries` list. Missing or malformed countries return a field validation error.
 
+When reranking is configured, name search fuses ranked candidates from the enabled sources. It uses the exact `chainId` and retailer SKU to group matching products, applies the per-chain shortlist cap, then submits up to `RERANK_LEN_CAP` rows (default 60) per search. Results are ordered by the reranker score, and the highest-ranked row for each product supplies its price and fields. Exact SKU results have a score of 10000. Without a configured reranker, local name results use the keyword score.
+
 ### `GET /v1/search`
 - **Query params:**
   - `country` (required)
@@ -57,7 +59,7 @@ Remove `limitPerChain` from client requests. The server uses `CHAIN_SHORTLIST_CA
   ]
   ```
   - Zero matches → `[]`.
-- **Errors:** 400 validation, 429 rate-limited, 503 database unavailable.
+- **Errors:** 400 validation or unsupported country, 429 rate-limited, 503 a required search source or reranker is unavailable.
 
 ### `POST /v1/search/batch`
 - **Query param:** `country` (required)
@@ -78,7 +80,7 @@ Remove `limitPerChain` from client requests. The server uses `CHAIN_SHORTLIST_CA
   }
   ```
   - Results returned in request order.
-- **Errors:** 400 validation, 429 rate-limited, 503 database unavailable.
+- **Errors:** 400 validation or unsupported country, 429 rate-limited, 503 a required search source or reranker is unavailable.
 
 ## Refreshes
 
