@@ -18,11 +18,7 @@ export interface SandboxPaymentConfig {
   serviceDatabaseUrl: string;
 }
 
-/**
- * Cookie-session auth settings. Optional on the base type so unrelated unit
- * tests can build a minimal app; `loadConfig` always populates it and startup
- * fails when any value is missing or invalid.
- */
+/** Cookie-session auth settings; every runtime config has them. */
 export interface AuthConfig {
   appOrigin: string;
   trustProxy: boolean | number;
@@ -54,7 +50,7 @@ export interface AppConfig {
   refreshRateLimitPerMinute: number;
   dbConcurrency: number;
   sandboxPayments?: SandboxPaymentConfig;
-  auth?: AuthConfig;
+  auth: AuthConfig;
 }
 
 export class ConfigError extends Error {
