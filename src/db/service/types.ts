@@ -2,9 +2,11 @@ export interface User {
   id: string;
   email: string;
   tierId: string;
-  passwordHash: string;
-  refreshTokenHash: string | null;
-  refreshTokenExpiresAt: Date | null;
+  passwordHash: string | null;
+  securityVersion: number;
+  googleLinkRevision: number;
+  fullName: string | null;
+  avatarUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -86,7 +88,6 @@ export interface MockPaymentResult {
 export interface ServiceReader {
   findUserById(id: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
-  findUserByRefreshTokenHash(refreshTokenHash: string): Promise<User | null>;
   findApiKeyByKeyId(keyId: string): Promise<ApiKey | null>;
   findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
   findAllTiers(): Promise<Tier[]>;
@@ -110,7 +111,7 @@ export interface ServiceReader {
 
 export interface ServiceStore {
   withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T>;
-  createUser(email: string, passwordHash: string): Promise<User>;
+  createUser(email: string, passwordHash: string | null): Promise<User>;
   createApiKey(
     userId: string,
     keyId: string,
@@ -120,7 +121,6 @@ export interface ServiceStore {
     expiresAt: Date | null
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
-  updateRefreshToken(userId: string, refreshTokenHash: string, expiresAt: Date): Promise<void>;
   createCreditTransaction(
     userId: string,
     amount: number,

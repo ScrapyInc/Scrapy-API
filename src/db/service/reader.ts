@@ -3,14 +3,19 @@ import type pg from 'pg';
 import type { ServiceReader, User, ApiKey, Tier, CreditBalance, CreditTransaction } from './types.ts';
 import { camelizeRow } from '../rows.ts';
 
+const USER_COLUMNS =
+  'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
+
 function asUser(row: Record<string, unknown>): User {
   return {
     id: row.id as string,
     email: row.email as string,
     tierId: (row.tier_id as string | undefined) ?? 'free',
-    passwordHash: row.password_hash as string,
-    refreshTokenHash: row.refresh_token_hash as string | null,
-    refreshTokenExpiresAt: row.refresh_token_expires_at ? new Date(row.refresh_token_expires_at as string) : null,
+    passwordHash: row.password_hash as string | null,
+    securityVersion: Number(row.security_version),
+    googleLinkRevision: Number(row.google_link_revision),
+    fullName: row.full_name as string | null,
+    avatarUrl: row.avatar_url as string | null,
     createdAt: new Date(row.created_at as string),
     updatedAt: new Date(row.updated_at as string),
   };
@@ -41,7 +46,7 @@ export class PgReader implements ServiceReader {
 
   async findUserById(id: string): Promise<User | null> {
     const result = await this.client.query(
-      `SELECT id, email, tier_id, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at FROM users WHERE id = $1`,
+      `SELECT ${USER_COLUMNS} FROM users WHERE id = $1`,
       [id]
     );
     return result.rows[0] ? asUser(result.rows[0]) : null;
@@ -49,16 +54,8 @@ export class PgReader implements ServiceReader {
 
   async findUserByEmail(email: string): Promise<User | null> {
     const result = await this.client.query(
-      `SELECT id, email, tier_id, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at FROM users WHERE email = $1`,
+      `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
       [email]
-    );
-    return result.rows[0] ? asUser(result.rows[0]) : null;
-  }
-
-  async findUserByRefreshTokenHash(refreshTokenHash: string): Promise<User | null> {
-    const result = await this.client.query(
-      `SELECT id, email, tier_id, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at FROM users WHERE refresh_token_hash = $1`,
-      [refreshTokenHash]
     );
     return result.rows[0] ? asUser(result.rows[0]) : null;
   }

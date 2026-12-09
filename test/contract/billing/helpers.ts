@@ -28,7 +28,7 @@ export function loadEnvFile(): void {
       if (trimmed && !trimmed.startsWith('#')) {
         const [key, ...valueParts] = trimmed.split('=');
         if (key && valueParts.length > 0) {
-          process.env[key.trim()] = valueParts.join('=').trim();
+          process.env[key.trim()] ??= valueParts.join('=').trim();
         }
       }
     }

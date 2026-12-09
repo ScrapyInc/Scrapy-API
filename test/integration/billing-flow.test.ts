@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 
+import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { buildApp } from '../../src/app.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createServicePool } from '../../src/db/pool.ts';
+import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
@@ -18,9 +20,8 @@ import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PASSWORD = 'password123';
-
 let servicePool: pg.Pool;
+let store: PgServiceStore;
 let app: FastifyInstance;
 
 before(async () => {
@@ -62,14 +63,17 @@ before(async () => {
     serviceDatabaseUrl: serviceUrl,
   });
 
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+  store = new PgServiceStore(servicePool, logger);
+
   app = buildApp({
     config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
+    logger,
     servicePool,
   });
 });
@@ -80,33 +84,21 @@ after(async () => {
   await stopLocalTestDatabase();
 });
 
-test('signup → login → key → tiers → top-up updates the balance and ledger', async () => {
+test('tiers → top-up updates the balance and ledger', async () => {
   const email = `billing-flow-${process.pid}@example.com`;
+  const user = await store.createUser(email, null);
+  const userId = user.id;
 
-  const signup = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email, password: PASSWORD },
-  });
-  assert.equal(signup.statusCode, 201);
-  const userId = signup.json<{ user: { id: string } }>().user.id;
-
-  const login = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  assert.equal(login.statusCode, 200);
-  const token = login.json<{ token: string }>().token;
-
-  const keyResponse = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys',
-    headers: { authorization: `Bearer ${token}` },
-    payload: { key_type: 'live' },
-  });
-  assert.equal(keyResponse.statusCode, 201);
-  const apiKey = keyResponse.json<{ plaintext: string }>().plaintext;
+  const generated = generateApiKey('live');
+  await store.createApiKey(
+    userId,
+    generated.keyId,
+    generated.keyType,
+    generated.keyLast4,
+    generated.keyHash,
+    null
+  );
+  const apiKey = generated.plaintext;
 
   const tiers = await app.inject({ method: 'GET', url: '/v1/billing/tiers' });
   assert.equal(tiers.statusCode, 200);

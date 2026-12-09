@@ -19,14 +19,19 @@ import type {
 import { PgReader } from './reader.ts';
 import { camelizeRow } from '../rows.ts';
 
+const USER_COLUMNS =
+  'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
+
 function asUser(row: Record<string, unknown>): User {
   return {
     id: row.id as string,
     email: row.email as string,
     tierId: (row.tier_id as string | undefined) ?? 'free',
-    passwordHash: row.password_hash as string,
-    refreshTokenHash: row.refresh_token_hash as string | null,
-    refreshTokenExpiresAt: row.refresh_token_expires_at ? new Date(row.refresh_token_expires_at as string) : null,
+    passwordHash: row.password_hash as string | null,
+    securityVersion: Number(row.security_version),
+    googleLinkRevision: Number(row.google_link_revision),
+    fullName: row.full_name as string | null,
+    avatarUrl: row.avatar_url as string | null,
     createdAt: new Date(row.created_at as string),
     updatedAt: new Date(row.updated_at as string),
   };
@@ -70,10 +75,10 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async createUser(email: string, passwordHash: string): Promise<User> {
+  async createUser(email: string, passwordHash: string | null): Promise<User> {
     const result = await this.pool.query(
       `INSERT INTO users (email, password_hash) VALUES ($1, $2)
-       RETURNING id, email, tier_id, password_hash, refresh_token_hash, refresh_token_expires_at, created_at, updated_at`,
+       RETURNING ${USER_COLUMNS}`,
       [email, passwordHash]
     );
     return asUser(result.rows[0]);
@@ -100,13 +105,6 @@ export class PgServiceStore implements ServiceStore {
     await this.pool.query(
       `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE key_id = $1`,
       [keyId]
-    );
-  }
-
-  async updateRefreshToken(userId: string, refreshTokenHash: string, expiresAt: Date): Promise<void> {
-    await this.pool.query(
-      `UPDATE users SET refresh_token_hash = $1, refresh_token_expires_at = $2, updated_at = now() WHERE id = $3`,
-      [refreshTokenHash, expiresAt, userId]
     );
   }
 

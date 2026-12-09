@@ -47,8 +47,10 @@ const USER: User = {
   email: 'dev@example.com',
   tierId: 'free',
   passwordHash: 'hash',
-  refreshTokenHash: null,
-  refreshTokenExpiresAt: null,
+  securityVersion: 0,
+  googleLinkRevision: 0,
+  fullName: null,
+  avatarUrl: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 };

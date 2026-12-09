@@ -30,7 +30,6 @@ function createMockServiceStore(healthy = true) {
     async createUser() { throw new Error('Not implemented'); },
     async createApiKey() { throw new Error('Not implemented'); },
     async revokeApiKey() { throw new Error('Not implemented'); },
-    async updateRefreshToken() { throw new Error('Not implemented'); },
     async createCreditTransaction() { throw new Error('Not implemented'); },
     async updateCreditBalance() { throw new Error('Not implemented'); },
   } as any; // eslint-disable-line @typescript-eslint/no-explicit-any

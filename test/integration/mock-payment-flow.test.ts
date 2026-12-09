@@ -82,21 +82,7 @@ before(async () => {
       path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
       'utf-8'
     );
-    const sandboxMigration = readFileSync(
-      path.join(
-        __dirname,
-        '..',
-        '..',
-        'src',
-        'db',
-        'service',
-        'migrations',
-        '001_sandbox_payments.sql'
-      ),
-      'utf-8'
-    );
     await schemaPool.query(schema);
-    await schemaPool.query(sandboxMigration);
   } finally {
     await schemaPool.end();
   }
