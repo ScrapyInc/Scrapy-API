@@ -29,6 +29,17 @@ export interface ApiKey {
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
 }
 
+/** Material for a newly issued key. The plaintext never enters the store. */
+export interface IssuedApiKeyMaterial {
+  keyId: string;
+  keyLast4: string;
+  keyHash: string;
+}
+
+export type RotateOwnedApiKeyResult =
+  | { outcome: 'rotated'; key: ApiKey }
+  | { outcome: 'not_found' };
+
 export interface Tier {
   id: string;
   name: string;
@@ -373,6 +384,12 @@ export interface ServiceStore {
     expiresAt: Date | null
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
+  revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;
+  rotateOwnedApiKey(
+    userId: string,
+    id: string,
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+  ): Promise<RotateOwnedApiKeyResult>;
   createCreditTransaction(
     userId: string,
     amount: number,

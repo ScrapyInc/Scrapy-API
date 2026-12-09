@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
+
 import { tryParseEmail } from '../../../src/auth/validation.ts';
+import { HttpError } from '../../../src/http/errors.ts';
 import type {
+  ApiKey,
+  IssuedApiKeyMaterial,
   AddPasswordInput,
   AddPasswordOutcome,
   ChangePasswordInput,
@@ -94,6 +99,7 @@ export class FakeAuthStore {
     { issuer: 'https://accounts.google.com'; subject: string }
   >();
   readonly googleAttempts = new Map<string, FakeGoogleAttempt>();
+  readonly apiKeys: ApiKey[] = [];
   signupCalls = 0;
   signinCalls = 0;
   addPasswordCalls = 0;
@@ -106,6 +112,7 @@ export class FakeAuthStore {
   onUnlink: (() => void) | null = null;
   private userCounter = 0;
   private sessionCounter = 0;
+  private keyClock = 0;
 
   addUser(overrides: Partial<User> = {}): User {
     this.userCounter += 1;
@@ -842,6 +849,91 @@ export class FakeAuthStore {
         (a, b) =>
           b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
           b.id.localeCompare(a.id)
+      );
+  }
+
+  async withSnapshot<T>(fn: (reader: {
+    findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
+  }) => Promise<T>): Promise<T> {
+    return fn({
+      findApiKeysByUserId: async (userId: string) => this.listApiKeys(userId),
+    });
+  }
+
+  async createApiKey(
+    userId: string,
+    keyId: string,
+    keyType: 'live' | 'test',
+    keyLast4: string,
+    keyHash: string,
+    expiresAt: Date | null
+  ): Promise<ApiKey> {
+    this.keyClock += 1;
+    const key: ApiKey = {
+      id: randomUUID(),
+      userId,
+      keyId,
+      keyType,
+      keyLast4,
+      keyHash,
+      isActive: true,
+      revokedAt: null,
+      expiresAt,
+      createdAt: new Date(Date.parse('2026-12-09T10:00:00.000Z') + this.keyClock * 1000),
+      allowedIps: null,
+      allowedOrigins: null,
+      restrictionMode: 'none',
+    };
+    this.apiKeys.push(key);
+    return key;
+  }
+
+  async revokeApiKey(keyId: string): Promise<void> {
+    const key = this.apiKeys.find((candidate) => candidate.keyId === keyId);
+    if (key === undefined) return;
+    key.isActive = false;
+    key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+  }
+
+  async revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'> {
+    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+    if (key === undefined) return 'not_found';
+    key.isActive = false;
+    key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+    return 'revoked';
+  }
+
+  async rotateOwnedApiKey(
+    userId: string,
+    id: string,
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
+    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+    if (key === undefined) return { outcome: 'not_found' };
+    if (key.keyType !== 'live' && key.keyType !== 'test') {
+      throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
+    }
+    const issued = issue(key.keyType);
+    const created = await this.createApiKey(
+      userId,
+      issued.keyId,
+      key.keyType,
+      issued.keyLast4,
+      issued.keyHash,
+      key.expiresAt
+    );
+    key.isActive = false;
+    key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+    return { outcome: 'rotated', key: created };
+  }
+
+  private listApiKeys(userId: string): ApiKey[] {
+    return this.apiKeys
+      .filter((key) => key.userId === userId)
+      .sort(
+        (left, right) =>
+          right.createdAt.getTime() - left.createdAt.getTime() ||
+          right.id.localeCompare(left.id)
       );
   }
 

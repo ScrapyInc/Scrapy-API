@@ -27,6 +27,7 @@ import type {
   UnlinkGoogleOutcome,
   User,
   ApiKey,
+  IssuedApiKeyMaterial,
   CreditBalance,
   CreditMutationResult,
   CreditDeductionResult,
@@ -84,6 +85,13 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
   return camelizeRow(row) as unknown as CreditTransaction;
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
 }
 
 export class PgServiceStore implements ServiceStore {
@@ -460,6 +468,78 @@ export class PgServiceStore implements ServiceStore {
       `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE key_id = $1`,
       [keyId]
     );
+  }
+
+  /**
+   * Revokes one key only when the row belongs to the user. A missing or
+   * foreign id is the same result, so callers cannot learn that it exists.
+   */
+  async revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'> {
+    if (!isUuid(id)) return 'not_found';
+    const result = await this.pool.query(
+      `UPDATE api_keys
+       SET is_active = false, revoked_at = now()
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [id, userId]
+    );
+    if ((result.rowCount ?? 0) === 0) return 'not_found';
+    return 'revoked';
+  }
+
+  /**
+   * Replaces an owned key in one transaction. The old row stays active if
+   * issuing or inserting the replacement fails.
+   */
+  async rotateOwnedApiKey(
+    userId: string,
+    id: string,
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
+    if (!isUuid(id)) return { outcome: 'not_found' };
+
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const locked = await client.query<{ key_type: string; expires_at: Date | null }>(
+        `SELECT key_type, expires_at
+         FROM api_keys
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [id, userId]
+      );
+      const row = locked.rows[0];
+      if (row === undefined) {
+        await client.query('ROLLBACK');
+        return { outcome: 'not_found' };
+      }
+      if (row.key_type !== 'live' && row.key_type !== 'test') {
+        throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
+      }
+
+      const issued = issue(row.key_type);
+      await client.query(
+        `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE id = $1`,
+        [id]
+      );
+      const inserted = await client.query(
+        `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode`,
+        [userId, issued.keyId, row.key_type, issued.keyLast4, issued.keyHash, row.expires_at]
+      );
+
+      await client.query('COMMIT');
+      return { outcome: 'rotated', key: asApiKey(inserted.rows[0]) };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
   }
 
   async createCreditTransaction(

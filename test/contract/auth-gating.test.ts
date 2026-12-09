@@ -94,6 +94,8 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
   const openApi = await app.inject({ method: 'GET', url: '/openapi.json' });
   assert.equal(openApi.statusCode, 200);
 
+  // Key routes are mounted only with a service store. This app has none,
+  // so they 404 here; session behavior is covered in auth/keys.test.ts.
   const removed = [
     { method: 'POST', url: '/v1/auth/signup' },
     { method: 'POST', url: '/v1/auth/login' },
