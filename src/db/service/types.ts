@@ -1,3 +1,5 @@
+import type { GoogleIdentity } from '../../auth/google-oidc.ts';
+
 export interface User {
   id: string;
   email: string;
@@ -176,6 +178,99 @@ export type ChangePasswordOutcome =
   | { outcome: 'password_changed' }
   | { outcome: 'session_changed' };
 
+export interface GoogleObservedLink {
+  userId: string;
+  revision: number;
+}
+
+export interface GoogleCompletionProof {
+  identity: GoogleIdentity;
+  observedLink: GoogleObservedLink | null;
+}
+
+export type GoogleAttemptBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | {
+      kind: 'link';
+      sessionId: string;
+      userId: string;
+      securityVersion: number;
+      linkRevision: number;
+    };
+
+export interface CreateGoogleAttemptInput {
+  binding: GoogleAttemptBinding;
+  stateDigest: string;
+  nonce: string;
+  encryptedVerifier: string;
+  now: Date;
+  expiresAt: Date;
+}
+
+export type CreateGoogleAttemptOutcome =
+  | { outcome: 'created'; expiresAt: Date }
+  | { outcome: 'limit_exceeded' }
+  | { outcome: 'context_invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
+export type GoogleClaimBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | { kind: 'link'; sessionId: string; userId: string };
+
+export interface ClaimGoogleAttemptInput {
+  stateDigest: string;
+  binding: GoogleClaimBinding;
+  now: Date;
+}
+
+export type ClaimGoogleAttemptOutcome =
+  | {
+      outcome: 'claimed';
+      nonce: string;
+      encryptedVerifier: string;
+      linkRevision: number | null;
+      expiresAt: Date;
+    }
+  | { outcome: 'invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
+export interface PublishGoogleCompletionInput {
+  stateDigest: string;
+  completionDigest: string;
+  identity: GoogleIdentity;
+  observeLink: boolean;
+  now: Date;
+  completionExpiresAt: Date;
+}
+
+export type PublishGoogleCompletionOutcome =
+  | { outcome: 'published'; expiresAt: Date }
+  | { outcome: 'invalid' };
+
+export type GoogleConsumeBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | {
+      kind: 'link';
+      sessionId: string;
+      userId: string;
+      securityVersion: number;
+      linkRevision: number;
+    };
+
+export interface ConsumeGoogleCompletionInput {
+  completionDigest: string;
+  binding: GoogleConsumeBinding;
+  now: Date;
+}
+
+export type ConsumeGoogleCompletionOutcome =
+  | { outcome: 'consumed'; proof: GoogleCompletionProof }
+  | { outcome: 'invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -275,4 +370,13 @@ export interface ServiceStore {
   signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome>;
   addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome>;
   changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome>;
+  createGoogleAttempt(input: CreateGoogleAttemptInput): Promise<CreateGoogleAttemptOutcome>;
+  claimGoogleAttempt(input: ClaimGoogleAttemptInput): Promise<ClaimGoogleAttemptOutcome>;
+  publishGoogleCompletion(
+    input: PublishGoogleCompletionInput
+  ): Promise<PublishGoogleCompletionOutcome>;
+  consumeGoogleCompletion(
+    input: ConsumeGoogleCompletionInput
+  ): Promise<ConsumeGoogleCompletionOutcome>;
+  deleteGoogleAttempt(stateDigest: string): Promise<void>;
 }

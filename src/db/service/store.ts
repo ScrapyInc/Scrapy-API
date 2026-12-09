@@ -7,6 +7,15 @@ import type {
   AddPasswordOutcome,
   ChangePasswordInput,
   ChangePasswordOutcome,
+  ClaimGoogleAttemptInput,
+  ClaimGoogleAttemptOutcome,
+  ConsumeGoogleCompletionInput,
+  ConsumeGoogleCompletionOutcome,
+  CreateGoogleAttemptInput,
+  CreateGoogleAttemptOutcome,
+  GoogleCompletionProof,
+  PublishGoogleCompletionInput,
+  PublishGoogleCompletionOutcome,
   ServiceReader,
   ServiceStore,
   User,
@@ -941,6 +950,456 @@ export class PgServiceStore implements ServiceStore {
       return (result.rowCount ?? 0) > 0;
     } catch (error) {
       return this.fail(started, true, error);
+    }
+  }
+
+  async createGoogleAttempt(
+    input: CreateGoogleAttemptInput
+  ): Promise<CreateGoogleAttemptOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      if (input.binding.kind === 'sign_in') {
+        const context = await client.query<{ expires_at: string }>(
+          `SELECT expires_at FROM pre_auth_contexts
+           WHERE secret_digest = $1 AND expires_at > $2
+           FOR UPDATE`,
+          [input.binding.contextDigest, input.now]
+        );
+        if (!context.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'context_invalid' };
+        }
+        const bindingExpiry = new Date(context.rows[0]!.expires_at).getTime();
+        const attemptExpiry = new Date(Math.min(input.expiresAt.getTime(), bindingExpiry));
+
+        const count = await client.query<{ count: number }>(
+          `SELECT COUNT(*)::int AS count FROM google_attempts
+           WHERE context_digest = $1 AND expires_at > $2`,
+          [input.binding.contextDigest, input.now]
+        );
+        if (Number(count.rows[0]?.count ?? 0) >= 3) {
+          await client.query('ROLLBACK');
+          return { outcome: 'limit_exceeded' };
+        }
+
+        await client.query(
+          `INSERT INTO google_attempts
+             (state_digest, context_digest, nonce, encrypted_verifier, expires_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [
+            input.stateDigest,
+            input.binding.contextDigest,
+            input.nonce,
+            input.encryptedVerifier,
+            attemptExpiry,
+          ]
+        );
+        await client.query('COMMIT');
+        return { outcome: 'created', expiresAt: attemptExpiry };
+      }
+
+      const userRes = await client.query<{
+        security_version: number;
+        google_link_revision: number;
+      }>(
+        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+        [input.binding.userId]
+      );
+      if (!userRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+      if (Number(userRes.rows[0]!.security_version) !== input.binding.securityVersion) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const sessionRes = await client.query<{
+        idle_expires_at: string;
+        absolute_expires_at: string;
+      }>(
+        `SELECT idle_expires_at, absolute_expires_at FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [
+          input.binding.sessionId,
+          input.binding.userId,
+          input.now,
+          input.binding.securityVersion,
+        ]
+      );
+      if (!sessionRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+      if (Number(userRes.rows[0]!.google_link_revision) !== input.binding.linkRevision) {
+        await client.query('ROLLBACK');
+        return { outcome: 'revision_changed' };
+      }
+
+      const idleExpiry = new Date(sessionRes.rows[0]!.idle_expires_at).getTime();
+      const absoluteExpiry = new Date(sessionRes.rows[0]!.absolute_expires_at).getTime();
+      const attemptExpiry = new Date(
+        Math.min(input.expiresAt.getTime(), idleExpiry, absoluteExpiry)
+      );
+
+      const count = await client.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count FROM google_attempts
+         WHERE session_id = $1 AND expires_at > $2`,
+        [input.binding.sessionId, input.now]
+      );
+      if (Number(count.rows[0]?.count ?? 0) >= 3) {
+        await client.query('ROLLBACK');
+        return { outcome: 'limit_exceeded' };
+      }
+
+      await client.query(
+        `INSERT INTO google_attempts
+           (state_digest, session_id, link_revision, nonce, encrypted_verifier, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          input.stateDigest,
+          input.binding.sessionId,
+          input.binding.linkRevision,
+          input.nonce,
+          input.encryptedVerifier,
+          attemptExpiry,
+        ]
+      );
+      await client.query('COMMIT');
+      return { outcome: 'created', expiresAt: attemptExpiry };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async claimGoogleAttempt(
+    input: ClaimGoogleAttemptInput
+  ): Promise<ClaimGoogleAttemptOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      if (input.binding.kind === 'sign_in') {
+        const context = await client.query<{ expires_at: string }>(
+          `SELECT expires_at FROM pre_auth_contexts
+           WHERE secret_digest = $1 AND expires_at > $2
+           FOR UPDATE`,
+          [input.binding.contextDigest, input.now]
+        );
+        if (!context.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'invalid' };
+        }
+
+        const attempt = await client.query<{
+          nonce: string | null;
+          encrypted_verifier: string | null;
+          expires_at: string;
+        }>(
+          `SELECT nonce, encrypted_verifier, expires_at
+           FROM google_attempts
+           WHERE state_digest = $1 AND context_digest = $2 AND expires_at > $3
+           FOR UPDATE`,
+          [input.stateDigest, input.binding.contextDigest, input.now]
+        );
+        const row = attempt.rows[0];
+        if (!row || row.nonce === null || row.encrypted_verifier === null) {
+          await client.query('ROLLBACK');
+          return { outcome: 'invalid' };
+        }
+
+        await client.query(
+          `UPDATE google_attempts
+           SET nonce = NULL, encrypted_verifier = NULL
+           WHERE state_digest = $1`,
+          [input.stateDigest]
+        );
+        await client.query('COMMIT');
+        return {
+          outcome: 'claimed',
+          nonce: row.nonce,
+          encryptedVerifier: row.encrypted_verifier,
+          linkRevision: null,
+          expiresAt: new Date(row.expires_at),
+        };
+      }
+
+      const userRes = await client.query<{
+        security_version: number;
+        google_link_revision: number;
+      }>(
+        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+        [input.binding.userId]
+      );
+      if (!userRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+      const userSecurityVersion = Number(userRes.rows[0]!.security_version);
+      const userLinkRevision = Number(userRes.rows[0]!.google_link_revision);
+
+      const sessionRes = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [input.binding.sessionId, input.binding.userId, input.now, userSecurityVersion]
+      );
+      if (!sessionRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const attempt = await client.query<{
+        link_revision: number | null;
+        nonce: string | null;
+        encrypted_verifier: string | null;
+        expires_at: string;
+      }>(
+        `SELECT link_revision, nonce, encrypted_verifier, expires_at
+         FROM google_attempts
+         WHERE state_digest = $1 AND session_id = $2 AND expires_at > $3
+         FOR UPDATE`,
+        [input.stateDigest, input.binding.sessionId, input.now]
+      );
+      const row = attempt.rows[0];
+      if (
+        !row ||
+        row.nonce === null ||
+        row.encrypted_verifier === null ||
+        row.link_revision === null
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'invalid' };
+      }
+      if (Number(row.link_revision) !== userLinkRevision) {
+        await client.query('ROLLBACK');
+        return { outcome: 'revision_changed' };
+      }
+
+      await client.query(
+        `UPDATE google_attempts
+         SET nonce = NULL, encrypted_verifier = NULL
+         WHERE state_digest = $1`,
+        [input.stateDigest]
+      );
+      await client.query('COMMIT');
+      return {
+        outcome: 'claimed',
+        nonce: row.nonce,
+        encryptedVerifier: row.encrypted_verifier,
+        linkRevision: Number(row.link_revision),
+        expiresAt: new Date(row.expires_at),
+      };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async publishGoogleCompletion(
+    input: PublishGoogleCompletionInput
+  ): Promise<PublishGoogleCompletionOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const locked = await client.query<{ expires_at: string }>(
+        `SELECT expires_at FROM google_attempts
+         WHERE state_digest = $1
+           AND expires_at > $2
+           AND nonce IS NULL
+           AND encrypted_verifier IS NULL
+           AND completion_digest IS NULL
+         FOR UPDATE`,
+        [input.stateDigest, input.now]
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'invalid' };
+      }
+
+      let observedLink: GoogleCompletionProof['observedLink'] = null;
+      if (input.observeLink) {
+        const linked = await client.query<{
+          user_id: string;
+          google_link_revision: number;
+        }>(
+          `SELECT g.user_id, u.google_link_revision
+           FROM google_identities g
+           JOIN users u ON u.id = g.user_id
+           WHERE g.issuer = $1 AND g.subject = $2`,
+          [input.identity.issuer, input.identity.subject]
+        );
+        if (linked.rowCount) {
+          observedLink = {
+            userId: linked.rows[0]!.user_id,
+            revision: Number(linked.rows[0]!.google_link_revision),
+          };
+        }
+      }
+
+      const proof: GoogleCompletionProof = {
+        identity: input.identity,
+        observedLink,
+      };
+      const updated = await client.query<{ expires_at: string }>(
+        `UPDATE google_attempts
+         SET completion_digest = $2,
+             completion_proof = $3::jsonb,
+             expires_at = LEAST(expires_at, $4)
+         WHERE state_digest = $1
+         RETURNING expires_at`,
+        [
+          input.stateDigest,
+          input.completionDigest,
+          JSON.stringify(proof),
+          input.completionExpiresAt,
+        ]
+      );
+      await client.query('COMMIT');
+      return {
+        outcome: 'published',
+        expiresAt: new Date(updated.rows[0]!.expires_at),
+      };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async consumeGoogleCompletion(
+    input: ConsumeGoogleCompletionInput
+  ): Promise<ConsumeGoogleCompletionOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      if (input.binding.kind === 'sign_in') {
+        const context = await client.query(
+          `SELECT 1 FROM pre_auth_contexts
+           WHERE secret_digest = $1 AND expires_at > $2
+           FOR UPDATE`,
+          [input.binding.contextDigest, input.now]
+        );
+        if (!context.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'invalid' };
+        }
+
+        const deleted = await client.query<{ completion_proof: GoogleCompletionProof }>(
+          `DELETE FROM google_attempts
+           WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
+           RETURNING completion_proof`,
+          [input.completionDigest, input.binding.contextDigest, input.now]
+        );
+        if (!deleted.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'invalid' };
+        }
+        await client.query('COMMIT');
+        return { outcome: 'consumed', proof: deleted.rows[0]!.completion_proof };
+      }
+
+      const userRes = await client.query<{
+        security_version: number;
+        google_link_revision: number;
+      }>(
+        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+        [input.binding.userId]
+      );
+      if (
+        !userRes.rowCount ||
+        Number(userRes.rows[0]!.security_version) !== input.binding.securityVersion
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const sessionRes = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [
+          input.binding.sessionId,
+          input.binding.userId,
+          input.now,
+          input.binding.securityVersion,
+        ]
+      );
+      if (!sessionRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const attempt = await client.query<{
+        state_digest: string;
+        link_revision: number | null;
+        completion_proof: GoogleCompletionProof;
+      }>(
+        `SELECT state_digest, link_revision, completion_proof
+         FROM google_attempts
+         WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
+         FOR UPDATE`,
+        [input.completionDigest, input.binding.sessionId, input.now]
+      );
+      if (!attempt.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'invalid' };
+      }
+      const row = attempt.rows[0]!;
+      if (
+        Number(row.link_revision) !== input.binding.linkRevision ||
+        Number(userRes.rows[0]!.google_link_revision) !== input.binding.linkRevision
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'revision_changed' };
+      }
+
+      await client.query(`DELETE FROM google_attempts WHERE state_digest = $1`, [
+        row.state_digest,
+      ]);
+      await client.query('COMMIT');
+      return { outcome: 'consumed', proof: row.completion_proof };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async deleteGoogleAttempt(stateDigest: string): Promise<void> {
+    const started = Date.now();
+    try {
+      await this.pool.query(`DELETE FROM google_attempts WHERE state_digest = $1`, [
+        stateDigest,
+      ]);
+    } catch (error) {
+      this.fail(started, true, error);
     }
   }
 
