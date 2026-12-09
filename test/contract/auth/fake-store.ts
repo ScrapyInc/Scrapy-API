@@ -2,6 +2,8 @@ import type {
   PreAuthContext,
   ResolvedSession,
   ServiceStore,
+  SessionRevocationReason,
+  SessionRevokeResult,
   SignInOutcome,
   SignInPasswordInput,
   SignupOutcome,
@@ -183,6 +185,70 @@ export class FakeAuthStore {
       deviceLabel: input.deviceLabel,
     });
     return { outcome: 'signed_in', user, session };
+  }
+
+  async renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null> {
+    const entry = this.sessions.find((candidate) => candidate.session.id === id);
+    if (entry === undefined) return null;
+    const { session } = entry;
+    const user = this.users.find((candidate) => candidate.id === session.userId);
+    if (user === undefined) return null;
+    if (session.revokedAt !== null) return null;
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) return null;
+    if (session.securityVersion !== user.securityVersion) return null;
+    session.lastActivityAt = now;
+    session.idleExpiresAt = idleExpiresAt;
+    return session;
+  }
+
+  async revokeSession(
+    id: string,
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<SessionRevokeResult> {
+    const entry = this.sessions.find(
+      (candidate) => candidate.session.id === id && candidate.session.userId === userId
+    );
+    if (entry === undefined) return 'not_found';
+    if (entry.session.revokedAt !== null) return 'already_revoked';
+    entry.session.revokedAt = now;
+    entry.session.revocationReason = reason;
+    return 'revoked';
+  }
+
+  async revokeAllSessions(
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<void> {
+    const user = this.users.find((candidate) => candidate.id === userId);
+    if (user !== undefined) user.securityVersion += 1;
+    for (const { session } of this.sessions) {
+      if (session.userId !== userId || session.revokedAt !== null) continue;
+      session.revokedAt = now;
+      session.revocationReason = reason;
+    }
+  }
+
+  async listLiveSessions(userId: string, now: Date): Promise<UserSession[]> {
+    const user = this.users.find((candidate) => candidate.id === userId);
+    if (user === undefined) return [];
+    return this.sessions
+      .map((entry) => entry.session)
+      .filter(
+        (session) =>
+          session.userId === userId &&
+          session.revokedAt === null &&
+          session.idleExpiresAt > now &&
+          session.absoluteExpiresAt > now &&
+          session.securityVersion === user.securityVersion
+      )
+      .sort(
+        (a, b) =>
+          b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
+          b.id.localeCompare(a.id)
+      );
   }
 
   toServiceStore(): ServiceStore {

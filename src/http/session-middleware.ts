@@ -88,3 +88,11 @@ export function assertSessionId(request: FastifyRequest): void {
     throw new HttpError(401, 'UNAUTHORIZED', 'Session changed');
   }
 }
+
+/** Handlers behind the required guard can unwrap the resolved session. */
+export function requireRequestAuth(request: FastifyRequest): RequestAuth {
+  if (request.auth === null) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
+  }
+  return request.auth;
+}
