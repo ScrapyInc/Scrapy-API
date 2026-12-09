@@ -49,11 +49,25 @@ export async function requireCredentialBinding(
   }
 
   const contextSecret = readContextSecret(request, deps.config);
-  if (contextSecret === null || !(await deps.contexts.isLive(contextSecret))) {
+  if (contextSecret === null) {
     throw new HttpError(403, 'FORBIDDEN', 'Browser context expired');
   }
   assertAllowedOrigin(request, deps.config);
   assertCsrfProof(contextSecret, 'context', readCsrfProof(request));
   assertCredentialRequest(request);
+
+  // A consumed context is absent; an expired one is still present until
+  // cleanup. They have distinct contract errors.
+  const status = await deps.contexts.status(contextSecret);
+  if (status === 'missing') {
+    throw new HttpError(
+      409,
+      'AUTH_CONTEXT_CHANGED',
+      'Browser context changed. Try again.'
+    );
+  }
+  if (status === 'expired') {
+    throw new HttpError(403, 'FORBIDDEN', 'Browser context expired');
+  }
   return { kind: 'context', secret: contextSecret };
 }

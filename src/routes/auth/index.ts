@@ -9,6 +9,7 @@ import type { ServiceStore } from '../../db/service/types.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import { registerCsrfRoute } from './csrf.ts';
 import { registerSessionRoute } from './session.ts';
+import { registerSigninRoute, createSignInAdmission } from './signin.ts';
 import { registerSignupRoute, unavailableWriteLimiter } from './signup.ts';
 
 export interface AuthRouteDeps {
@@ -29,6 +30,10 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   const writeLimiter = deps.redis
     ? new CredentialWriteLimiter(deps.redis)
     : unavailableWriteLimiter;
+  const admission = createSignInAdmission(
+    deps.redis,
+    deps.config.auth.authRateLimitKeySecret
+  );
 
   registerCsrfRoute(app, { config: deps.config.auth, sessions, contexts });
   registerSessionRoute(app, { store: deps.store, guard });
@@ -39,5 +44,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     contexts,
     now: deps.now,
     writeLimiter,
+  });
+  registerSigninRoute(app, {
+    config: deps.config.auth,
+    store: deps.store,
+    sessions,
+    contexts,
+    now: deps.now,
+    admission,
   });
 }

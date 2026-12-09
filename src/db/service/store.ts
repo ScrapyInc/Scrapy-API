@@ -20,6 +20,8 @@ import type {
   ResolvedSession,
   SessionRevocationReason,
   SessionRevokeResult,
+  SignInOutcome,
+  SignInPasswordInput,
   SignupOutcome,
   SignupPasswordInput,
   UserSession,
@@ -168,6 +170,100 @@ export class PgServiceStore implements ServiceStore {
 
       await client.query('COMMIT');
       return { outcome: 'created', user, session: asUserSession(session.rows[0]) };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async findUserByEmail(email: string): Promise<User | null> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
+        [email]
+      );
+      return result.rowCount ? asUser(result.rows[0]) : null;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  /**
+   * Sign-in completes in one transaction: re-lock the context and the user,
+   * require the credentials observed before hashing to be unchanged, insert
+   * the session, and consume the context.
+   */
+  async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      if (input.contextDigest !== null) {
+        const context = await client.query(
+          `SELECT 1 FROM pre_auth_contexts
+           WHERE secret_digest = $1 AND expires_at > $2
+           FOR UPDATE`,
+          [input.contextDigest, input.now]
+        );
+        if (!context.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'context_changed' };
+        }
+      }
+
+      const locked = await client.query(
+        `SELECT ${USER_COLUMNS} FROM users WHERE email = $1 FOR UPDATE`,
+        [input.email]
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'credentials_changed' };
+      }
+      const user = asUser(locked.rows[0]);
+      if (
+        user.passwordHash !== input.passwordHash ||
+        user.securityVersion !== input.securityVersion
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'credentials_changed' };
+      }
+
+      const session = await client.query(
+        `INSERT INTO user_sessions
+           (user_id, secret_digest, security_version, sign_in_method, created_at,
+            last_activity_at, idle_expires_at, absolute_expires_at, device_label)
+         VALUES ($1, $2, $3, 'password', $4, $5, $6, $7, $8)
+         RETURNING ${SESSION_COLUMNS}`,
+        [
+          user.id,
+          input.secretDigest,
+          user.securityVersion,
+          input.now,
+          input.now,
+          input.idleExpiresAt,
+          input.absoluteExpiresAt,
+          input.deviceLabel,
+        ]
+      );
+
+      if (input.contextDigest !== null) {
+        const consumed = await client.query(
+          `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
+          [input.contextDigest]
+        );
+        if (!consumed.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'context_changed' };
+        }
+      }
+
+      await client.query('COMMIT');
+      return { outcome: 'signed_in', user, session: asUserSession(session.rows[0]) };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
@@ -663,6 +759,23 @@ export class PgServiceStore implements ServiceStore {
         [secretDigest, now]
       );
       return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  /** Expiry-agnostic read, used to tell an expired context from a consumed one. */
+  async findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query<{ secret_digest: string; expires_at: string }>(
+        `SELECT secret_digest, expires_at
+         FROM pre_auth_contexts
+         WHERE secret_digest = $1`,
+        [secretDigest]
+      );
+      const row = result.rows[0];
+      return row ? { secretDigest: row.secret_digest, expiresAt: new Date(row.expires_at) } : null;
     } catch (error) {
       return this.fail(started, true, error);
     }

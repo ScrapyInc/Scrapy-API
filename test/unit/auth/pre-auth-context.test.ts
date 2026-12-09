@@ -17,6 +17,9 @@ function fakeStore(overrides: Partial<PreAuthContextStore> = {}): PreAuthContext
     async findPreAuthContext() {
       return null;
     },
+    async findPreAuthContextRecord() {
+      return null;
+    },
     async consumePreAuthContext() {
       return false;
     },
@@ -115,4 +118,38 @@ test('consumption is single-use and rejects malformed secrets without a query', 
   assert.equal(await service.consume('f'.repeat(43)), false);
   assert.equal(await service.consume(null), false);
   assert.equal(await service.consume('too-short'), false);
+});
+
+test('status distinguishes live, expired, and missing contexts', async () => {
+  const liveSecret = 'g'.repeat(43);
+  const expiredSecret = 'h'.repeat(43);
+  const records = new Map<string, PreAuthContext>([
+    [
+      digestSessionSecret(liveSecret),
+      {
+        secretDigest: digestSessionSecret(liveSecret),
+        expiresAt: new Date(NOW.getTime() + 60_000),
+      },
+    ],
+    [
+      digestSessionSecret(expiredSecret),
+      {
+        secretDigest: digestSessionSecret(expiredSecret),
+        expiresAt: new Date(NOW.getTime() - 60_000),
+      },
+    ],
+  ]);
+  const service = new PreAuthContextService(
+    fakeStore({
+      async findPreAuthContextRecord(secretDigest) {
+        return records.get(secretDigest) ?? null;
+      },
+    }),
+    () => NOW
+  );
+
+  assert.equal(await service.status(liveSecret), 'live');
+  assert.equal(await service.status(expiredSecret), 'expired');
+  assert.equal(await service.status('i'.repeat(43)), 'missing');
+  assert.equal(await service.status('short'), 'missing');
 });

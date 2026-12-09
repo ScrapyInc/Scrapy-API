@@ -4,19 +4,13 @@ import type { FastifyInstance } from 'fastify';
 
 import { buildApp } from '../../../src/app.ts';
 import { verifyPassword } from '../../../src/auth/password.ts';
+import { digestSessionSecret } from '../../../src/auth/session.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
-import type {
-  PreAuthContext,
-  ResolvedSession,
-  ServiceStore,
-  SignupOutcome,
-  SignupPasswordInput,
-  User,
-  UserSession,
-} from '../../../src/db/service/types.ts';
+import type { ServiceStore } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import { FakeAuthStore } from './fake-store.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const LOCAL_ORIGIN = 'http://localhost:5173';
@@ -40,93 +34,6 @@ const BROKEN_REDIS = {
     throw new Error('redis is down');
   },
 } as unknown as RedisInstance;
-
-class FakeAuthStore {
-  readonly users: User[] = [];
-  readonly sessions: Array<{ session: UserSession; digest: string }> = [];
-  readonly contexts = new Map<string, Date>();
-  readonly googleLinked = new Set<string>();
-  signupCalls = 0;
-  private userCounter = 0;
-  private sessionCounter = 0;
-
-  async createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
-    this.contexts.set(secretDigest, expiresAt);
-  }
-
-  async findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null> {
-    const expiresAt = this.contexts.get(secretDigest);
-    return expiresAt !== undefined && expiresAt > now ? { secretDigest, expiresAt } : null;
-  }
-
-  async consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean> {
-    if ((await this.findPreAuthContext(secretDigest, now)) === null) return false;
-    this.contexts.delete(secretDigest);
-    return true;
-  }
-
-  async hasGoogleIdentity(userId: string): Promise<boolean> {
-    return this.googleLinked.has(userId);
-  }
-
-  async resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
-    const found = this.sessions.find((entry) => entry.digest === secretDigest);
-    if (found === undefined) return null;
-    const { session } = found;
-    const user = this.users.find((candidate) => candidate.id === session.userId);
-    if (user === undefined) return null;
-    if (session.revokedAt !== null) return null;
-    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) return null;
-    if (session.securityVersion !== user.securityVersion) return null;
-    return { user, session };
-  }
-
-  async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
-    this.signupCalls += 1;
-    if (this.users.some((user) => user.email === input.email)) {
-      return { outcome: 'email_conflict' };
-    }
-    if (input.contextDigest !== null) {
-      const expiresAt = this.contexts.get(input.contextDigest);
-      if (expiresAt === undefined || expiresAt <= input.now) {
-        return { outcome: 'context_changed' };
-      }
-    }
-
-    this.userCounter += 1;
-    const user: User = {
-      id: `user-${this.userCounter}`,
-      email: input.email,
-      tierId: 'free',
-      passwordHash: input.passwordHash,
-      securityVersion: 0,
-      googleLinkRevision: 0,
-      fullName: input.fullName,
-      avatarUrl: null,
-      createdAt: input.now,
-      updatedAt: input.now,
-    };
-    this.users.push(user);
-    if (input.contextDigest !== null) this.contexts.delete(input.contextDigest);
-
-    this.sessionCounter += 1;
-    const session: UserSession = {
-      id: `session-${this.sessionCounter}`,
-      userId: user.id,
-      securityVersion: user.securityVersion,
-      signInMethod: 'password',
-      createdAt: input.now,
-      lastActivityAt: input.now,
-      idleExpiresAt: input.idleExpiresAt,
-      absoluteExpiresAt: input.absoluteExpiresAt,
-      revokedAt: null,
-      revocationReason: null,
-      deviceLabel: input.deviceLabel,
-    };
-    this.sessions.push({ session, digest: input.secretDigest });
-    return { outcome: 'created', user, session };
-  }
-}
 
 interface Harness {
   app: FastifyInstance;
@@ -405,7 +312,42 @@ test('a missing, forged, or expired browser context is rejected before hashing',
   assert.equal(foreignOrigin.statusCode, 403);
   assert.equal(foreignOrigin.json().error.message, 'Origin not allowed');
 
+  const secret = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(binding.cookie)?.[1];
+  assert.ok(secret);
+  store.contexts.set(
+    digestSessionSecret(secret),
+    new Date(NOW.getTime() - 1)
+  );
+  const expired = await signup(app, binding, {
+    email: 'dev@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(expired.statusCode, 403);
+  assert.equal(expired.json().error.message, 'Browser context expired');
+
   assert.equal(store.signupCalls, 0);
+
+  await app.close();
+});
+
+test('replaying a consumed context is 409 AUTH_CONTEXT_CHANGED', async () => {
+  const { app, store } = await harness();
+  const binding = await bootstrap(app);
+
+  const created = await signup(app, binding, {
+    email: 'replay@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(created.statusCode, 201);
+
+  const replay = await signup(app, binding, {
+    email: 'replay-again@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(replay.statusCode, 409);
+  assert.equal(replay.json().error.code, 'AUTH_CONTEXT_CHANGED');
+  assert.equal(store.users.length, 1);
+  assert.equal(store.sessions.length, 1);
 
   await app.close();
 });

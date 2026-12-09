@@ -128,6 +128,23 @@ export type SignupOutcome =
   | { outcome: 'email_conflict' }
   | { outcome: 'context_changed' };
 
+export interface SignInPasswordInput {
+  email: string;
+  passwordHash: string;
+  securityVersion: number;
+  contextDigest: string | null;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SignInOutcome =
+  | { outcome: 'signed_in'; user: User; session: UserSession }
+  | { outcome: 'context_changed' }
+  | { outcome: 'credentials_changed' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -219,7 +236,10 @@ export interface ServiceStore {
   listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
   createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
   findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
+  findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null>;
   consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
   hasGoogleIdentity(userId: string): Promise<boolean>;
   signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome>;
+  findUserByEmail(email: string): Promise<User | null>;
+  signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome>;
 }
