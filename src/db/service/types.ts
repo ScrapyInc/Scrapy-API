@@ -106,6 +106,11 @@ export interface NewSession {
 
 export type SessionRevokeResult = 'revoked' | 'already_revoked' | 'not_found';
 
+export interface PreAuthContext {
+  secretDigest: string;
+  expiresAt: Date;
+}
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -195,4 +200,7 @@ export interface ServiceStore {
   ): Promise<SessionRevokeResult>;
   revokeAllSessions(userId: string, reason: SessionRevocationReason, now: Date): Promise<void>;
   listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
+  createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
+  findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
+  consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
 }

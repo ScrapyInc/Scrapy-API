@@ -13,6 +13,7 @@ import {
   SessionService,
   sessionTimes,
 } from '../../src/auth/session.ts';
+import { PreAuthContextService } from '../../src/auth/pre-auth-context.ts';
 import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { User } from '../../src/db/service/types.ts';
@@ -290,4 +291,49 @@ test('session times stay fixed for direct inserts', () => {
   const times = sessionTimes(BASE);
   assert.equal(times.idleExpiresAt.getTime() - times.createdAt.getTime(), 7 * 24 * 60 * 60 * 1000);
   assert.equal(times.absoluteExpiresAt.getTime() - times.createdAt.getTime(), 30 * 24 * 60 * 60 * 1000);
+});
+
+test('a pre-auth context lives for 30 minutes and is consumed once', async () => {
+  now = BASE;
+  const contexts = new PreAuthContextService(store, () => now);
+  const created = await contexts.create();
+
+  const stored = await servicePool.query<{ secret_digest: string; expires_at: Date }>(
+    'SELECT secret_digest, expires_at FROM pre_auth_contexts WHERE secret_digest = $1',
+    [digestSessionSecret(created.secret)]
+  );
+  assert.equal(stored.rowCount, 1);
+  assert.equal(stored.rows[0]!.secret_digest, digestSessionSecret(created.secret));
+  assert.equal(
+    new Date(stored.rows[0]!.expires_at).getTime(),
+    BASE.getTime() + 30 * 60 * 1000
+  );
+
+  now = new Date(BASE.getTime() + 29 * 60 * 1000);
+  assert.equal(await contexts.isLive(created.secret), true);
+  assert.equal(await contexts.consume(created.secret), true);
+  assert.equal(await contexts.isLive(created.secret), false);
+  assert.equal(await contexts.consume(created.secret), false);
+
+  const remaining = await servicePool.query('SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1', [
+    digestSessionSecret(created.secret),
+  ]);
+  assert.equal(remaining.rowCount, 0);
+});
+
+test('an expired pre-auth context is neither live nor consumable', async () => {
+  now = BASE;
+  const contexts = new PreAuthContextService(store, () => now);
+  const expired = await contexts.create();
+
+  now = new Date(BASE.getTime() + 30 * 60 * 1000);
+  assert.equal(await contexts.isLive(expired.secret), false);
+  assert.equal(await contexts.consume(expired.secret), false);
+
+  const stored = await servicePool.query('SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1', [
+    digestSessionSecret(expired.secret),
+  ]);
+  assert.equal(stored.rowCount, 1);
+
+  now = BASE;
 });

@@ -16,6 +16,7 @@ import type {
   MockPaymentRequest,
   MockPaymentResult,
   NewSession,
+  PreAuthContext,
   ResolvedSession,
   SessionRevocationReason,
   SessionRevokeResult,
@@ -539,6 +540,50 @@ export class PgServiceStore implements ServiceStore {
         [userId, now]
       );
       return result.rows.map(asUserSession);
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
+    const started = Date.now();
+    try {
+      await this.pool.query(
+        `INSERT INTO pre_auth_contexts (secret_digest, expires_at)
+         VALUES ($1, $2)`,
+        [secretDigest, expiresAt]
+      );
+    } catch (error) {
+      this.fail(started, true, error);
+    }
+  }
+
+  async findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query<{ secret_digest: string; expires_at: string }>(
+        `SELECT secret_digest, expires_at
+         FROM pre_auth_contexts
+         WHERE secret_digest = $1 AND expires_at > $2`,
+        [secretDigest, now]
+      );
+      const row = result.rows[0];
+      return row ? { secretDigest: row.secret_digest, expiresAt: new Date(row.expires_at) } : null;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `DELETE FROM pre_auth_contexts
+         WHERE secret_digest = $1 AND expires_at > $2
+         RETURNING secret_digest`,
+        [secretDigest, now]
+      );
+      return (result.rowCount ?? 0) > 0;
     } catch (error) {
       return this.fail(started, true, error);
     }
