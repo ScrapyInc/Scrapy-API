@@ -6,6 +6,8 @@ import type {
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
   ClaimGoogleAttemptOutcome,
+  CompleteGoogleLinkInput,
+  CompleteGoogleLinkOutcome,
   CompleteGoogleSignInInput,
   CompleteGoogleSignInOutcome,
   ConsumeGoogleCompletionInput,
@@ -24,6 +26,8 @@ import type {
   SignInPasswordInput,
   SignupOutcome,
   SignupPasswordInput,
+  UnlinkGoogleInput,
+  UnlinkGoogleOutcome,
   User,
   UserSession,
 } from '../../../src/db/service/types.ts';
@@ -99,6 +103,7 @@ export class FakeAuthStore {
   onAddPassword: (() => void) | null = null;
   onChangePassword: (() => void) | null = null;
   onCompleteSignIn: (() => void) | null = null;
+  onUnlink: (() => void) | null = null;
   private userCounter = 0;
   private sessionCounter = 0;
 
@@ -511,6 +516,122 @@ export class FakeAuthStore {
     });
     this.contexts.delete(input.contextDigest);
     return { outcome, user, session };
+  }
+
+  async completeGoogleLink(
+    input: CompleteGoogleLinkInput
+  ): Promise<CompleteGoogleLinkOutcome> {
+    const user = this.users.find((candidate) => candidate.id === input.userId);
+    if (user === undefined || user.securityVersion !== input.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+    const sessionEntry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === input.sessionId &&
+        candidate.session.userId === input.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === user.securityVersion
+    );
+    if (sessionEntry === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+
+    let found: FakeGoogleAttempt | undefined;
+    for (const attempt of this.googleAttempts.values()) {
+      if (attempt.completionDigest === input.completionDigest) {
+        found = attempt;
+        break;
+      }
+    }
+    if (
+      found === undefined ||
+      found.sessionId !== input.sessionId ||
+      found.expiresAt <= input.now ||
+      found.completionProof === null
+    ) {
+      return { outcome: 'flow_invalid' };
+    }
+
+    const proof = found.completionProof;
+    this.googleAttempts.delete(found.stateDigest);
+
+    if (
+      found.linkRevision === null ||
+      found.linkRevision !== user.googleLinkRevision
+    ) {
+      return { outcome: 'flow_invalid' };
+    }
+
+    const existingForUser = this.googleIdentities.get(user.id);
+    if (existingForUser !== undefined) {
+      if (
+        existingForUser.issuer === proof.identity.issuer &&
+        existingForUser.subject === proof.identity.subject
+      ) {
+        return { outcome: 'linked' };
+      }
+      return { outcome: 'link_conflict' };
+    }
+
+    for (const [ownerId, identity] of this.googleIdentities.entries()) {
+      if (
+        ownerId !== user.id &&
+        identity.issuer === proof.identity.issuer &&
+        identity.subject === proof.identity.subject
+      ) {
+        return { outcome: 'link_conflict' };
+      }
+    }
+
+    this.addGoogleIdentity(user.id, proof.identity.subject);
+    user.googleLinkRevision += 1;
+    user.updatedAt = input.now;
+    return { outcome: 'linked' };
+  }
+
+  async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
+    this.onUnlink?.();
+    const user = this.users.find((candidate) => candidate.id === input.userId);
+    if (user === undefined || user.securityVersion !== input.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+    const sessionEntry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === input.sessionId &&
+        candidate.session.userId === input.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === user.securityVersion
+    );
+    if (sessionEntry === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    if (user.passwordHash === null) {
+      return { outcome: 'password_required' };
+    }
+
+    const deletedIdentity = this.googleIdentities.delete(user.id);
+    const deletedLinkFlag = this.googleLinked.delete(user.id);
+    if (deletedIdentity || deletedLinkFlag) {
+      user.googleLinkRevision += 1;
+      user.updatedAt = input.now;
+    }
+
+    for (const candidate of this.sessions) {
+      if (
+        candidate.session.userId === user.id &&
+        candidate.session.id !== input.sessionId &&
+        candidate.session.signInMethod === 'google' &&
+        candidate.session.revokedAt === null
+      ) {
+        candidate.session.revokedAt = input.now;
+        candidate.session.revocationReason = 'google_unlink';
+      }
+    }
+    return { outcome: 'unlinked' };
   }
 
   async findUserByEmail(email: string): Promise<User | null> {

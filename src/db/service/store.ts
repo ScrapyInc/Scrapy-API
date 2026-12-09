@@ -10,6 +10,8 @@ import type {
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
   ClaimGoogleAttemptOutcome,
+  CompleteGoogleLinkInput,
+  CompleteGoogleLinkOutcome,
   CompleteGoogleSignInInput,
   CompleteGoogleSignInOutcome,
   ConsumeGoogleCompletionInput,
@@ -21,6 +23,8 @@ import type {
   PublishGoogleCompletionOutcome,
   ServiceReader,
   ServiceStore,
+  UnlinkGoogleInput,
+  UnlinkGoogleOutcome,
   User,
   ApiKey,
   CreditBalance,
@@ -1571,6 +1575,189 @@ export class PgServiceStore implements ServiceStore {
         user,
         session: asUserSession(sessionRes.rows[0]!),
       };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Consume a link-bound Google completion and attach the identity to the live
+   * user inside one transaction. Idempotent when the same identity is already
+   * linked; increments `google_link_revision` only when a new link is inserted.
+   */
+  async completeGoogleLink(
+    input: CompleteGoogleLinkInput
+  ): Promise<CompleteGoogleLinkOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const userRes = await client.query<{
+        security_version: number;
+        google_link_revision: number;
+      }>(
+        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+        [input.userId]
+      );
+      if (
+        !userRes.rowCount ||
+        Number(userRes.rows[0]!.security_version) !== input.securityVersion
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const sessionRes = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [input.sessionId, input.userId, input.now, input.securityVersion]
+      );
+      if (!sessionRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const deleted = await client.query<{
+        link_revision: number | null;
+        completion_proof: GoogleCompletionProof;
+      }>(
+        `DELETE FROM google_attempts
+         WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
+         RETURNING link_revision, completion_proof`,
+        [input.completionDigest, input.sessionId, input.now]
+      );
+      if (!deleted.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'flow_invalid' };
+      }
+
+      const row = deleted.rows[0]!;
+      const userRevision = Number(userRes.rows[0]!.google_link_revision);
+      if (row.link_revision === null || Number(row.link_revision) !== userRevision) {
+        await client.query('COMMIT');
+        return { outcome: 'flow_invalid' };
+      }
+
+      const proof = row.completion_proof;
+      const existingForUser = await client.query<{ issuer: string; subject: string }>(
+        `SELECT issuer, subject FROM google_identities WHERE user_id = $1`,
+        [input.userId]
+      );
+      const current = existingForUser.rows[0];
+      if (current !== undefined) {
+        await client.query('COMMIT');
+        const sameIdentity =
+          current.issuer === proof.identity.issuer && current.subject === proof.identity.subject;
+        return sameIdentity ? { outcome: 'linked' } : { outcome: 'link_conflict' };
+      }
+
+      const inserted = await client.query(
+        `INSERT INTO google_identities (user_id, issuer, subject)
+         VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING
+         RETURNING user_id`,
+        [input.userId, proof.identity.issuer, proof.identity.subject]
+      );
+      if (!inserted.rowCount) {
+        await client.query('COMMIT');
+        return { outcome: 'link_conflict' };
+      }
+
+      await client.query(
+        `UPDATE users
+         SET google_link_revision = google_link_revision + 1, updated_at = $2
+         WHERE id = $1`,
+        [input.userId, input.now]
+      );
+      await client.query('COMMIT');
+      return { outcome: 'linked' };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Unlink Google from an account that already has a password. Increments
+   * `google_link_revision` if an identity row was deleted and revokes all
+   * other Google-origin sessions while keeping the current session and all
+   * password sessions alive.
+   */
+  async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const userRes = await client.query<{
+        password_hash: string | null;
+        security_version: number;
+      }>(
+        `SELECT password_hash, security_version FROM users WHERE id = $1 FOR UPDATE`,
+        [input.userId]
+      );
+      if (
+        !userRes.rowCount ||
+        Number(userRes.rows[0]!.security_version) !== input.securityVersion
+      ) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      const sessionRes = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [input.sessionId, input.userId, input.now, input.securityVersion]
+      );
+      if (!sessionRes.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+
+      if (userRes.rows[0]!.password_hash === null) {
+        await client.query('ROLLBACK');
+        return { outcome: 'password_required' };
+      }
+
+      const deleted = await client.query(
+        `DELETE FROM google_identities WHERE user_id = $1 RETURNING user_id`,
+        [input.userId]
+      );
+      if (deleted.rowCount) {
+        await client.query(
+          `UPDATE users
+           SET google_link_revision = google_link_revision + 1, updated_at = $2
+           WHERE id = $1`,
+          [input.userId, input.now]
+        );
+      }
+
+      await client.query(
+        `UPDATE user_sessions
+         SET revoked_at = $2, revocation_reason = 'google_unlink'
+         WHERE user_id = $1
+           AND id <> $3
+           AND sign_in_method = 'google'
+           AND revoked_at IS NULL`,
+        [input.userId, input.now, input.sessionId]
+      );
+
+      await client.query('COMMIT');
+      return { outcome: 'unlinked' };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);

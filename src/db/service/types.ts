@@ -288,6 +288,32 @@ export type CompleteGoogleSignInOutcome =
   | { outcome: 'email_required' }
   | { outcome: 'email_in_use' };
 
+export interface CompleteGoogleLinkInput {
+  completionDigest: string;
+  sessionId: string;
+  userId: string;
+  securityVersion: number;
+  now: Date;
+}
+
+export type CompleteGoogleLinkOutcome =
+  | { outcome: 'linked' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'flow_invalid' }
+  | { outcome: 'link_conflict' };
+
+export interface UnlinkGoogleInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  now: Date;
+}
+
+export type UnlinkGoogleOutcome =
+  | { outcome: 'unlinked' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'password_required' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -396,5 +422,7 @@ export interface ServiceStore {
     input: ConsumeGoogleCompletionInput
   ): Promise<ConsumeGoogleCompletionOutcome>;
   completeGoogleSignIn(input: CompleteGoogleSignInInput): Promise<CompleteGoogleSignInOutcome>;
+  completeGoogleLink(input: CompleteGoogleLinkInput): Promise<CompleteGoogleLinkOutcome>;
+  unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
 }

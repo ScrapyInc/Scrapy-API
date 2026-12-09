@@ -17,9 +17,15 @@ import { parseGoogleCompleteBody, parseGoogleStartBody } from '../../auth/valida
 import type { AuthConfig } from '../../config.ts';
 import type { GoogleAttemptBinding, GoogleClaimBinding } from '../../db/service/types.ts';
 import { CREDENTIAL_BODY_LIMIT_BYTES, assertCredentialRequest, setNoStore } from '../../http/credential-request.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
 import { assertAllowedOrigin } from '../../http/request-origin.ts';
-import { assertSessionId, hasRequestCookie } from '../../http/session-middleware.ts';
+import {
+  assertSessionId,
+  hasRequestCookie,
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
 import type { WriteLimiter } from './signup.ts';
 
@@ -28,6 +34,8 @@ export interface GoogleRouteDeps {
   sessions: SessionService;
   contexts: PreAuthContextService;
   flow: GoogleFlowService;
+  guard: SessionGuard;
+  csrf: CsrfGuard;
   writeLimiter: WriteLimiter;
 }
 
@@ -206,8 +214,20 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
         assertCsrfProof(session.secret, 'session', readCsrfProof(request));
         assertCredentialRequest(request);
         assertSessionId(request);
-        parseGoogleCompleteBody(request.body);
-        throw new HttpError(501, 'NOT_IMPLEMENTED', 'Google link completion is not implemented yet');
+        const input = parseGoogleCompleteBody(request.body);
+        try {
+          return await deps.flow.completeLink({
+            completionId: input.completionId,
+            userId: session.userId,
+            sessionId: session.sessionId,
+            securityVersion: session.securityVersion,
+          });
+        } catch (error) {
+          if (error instanceof HttpError && error.statusCode === 401) {
+            appendSetCookie(reply, clearSessionCookie(deps.config));
+          }
+          throw error;
+        }
       }
 
       if (session !== null) {
@@ -245,6 +265,36 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
       );
       appendSetCookie(reply, clearContextCookie(deps.config));
       return { outcome: completed.outcome, destination: completed.destination };
+    }
+  );
+
+  app.delete(
+    '/v1/auth/google/link',
+    {
+      preHandler: [
+        deps.guard.required,
+        async (request) => deps.csrf.sessionMutation(request),
+      ],
+    },
+    async (request, reply) => {
+      setNoStore(reply);
+      const auth = requireRequestAuth(request);
+      if (request.body !== undefined) {
+        throw new HttpError(400, 'VALIDATION_ERROR', 'Google unlink does not accept a request body');
+      }
+      try {
+        await deps.flow.unlink({
+          userId: auth.user.id,
+          sessionId: auth.session.id,
+          securityVersion: auth.user.securityVersion,
+        });
+      } catch (error) {
+        if (error instanceof HttpError && error.statusCode === 401) {
+          appendSetCookie(reply, clearSessionCookie(deps.config));
+        }
+        throw error;
+      }
+      return reply.code(204).send();
     }
   );
 }

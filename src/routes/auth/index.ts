@@ -122,6 +122,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     sessions,
     contexts,
     flow: googleFlow,
+    guard,
+    csrf,
     writeLimiter,
   });
 }

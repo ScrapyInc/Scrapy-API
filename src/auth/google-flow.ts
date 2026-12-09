@@ -36,6 +36,11 @@ export interface GoogleCompleteSignInResult {
   session: UserSession;
 }
 
+export interface GoogleCompleteLinkResult {
+  outcome: 'linked';
+  destination: '/account';
+}
+
 function failureLocation(purpose: GoogleFlowPurpose, notice: GoogleCallbackNotice): string {
   const basePath = purpose === 'link' ? '/account' : '/signin';
   return `${basePath}?google=${notice}`;
@@ -51,7 +56,10 @@ function successLocation(purpose: GoogleFlowPurpose, completionId: string): stri
 export interface GoogleFlowDeps {
   attempts: GoogleAttemptService;
   oidc: GoogleOidcClient;
-  store: Pick<ServiceStore, 'completeGoogleSignIn'>;
+  store: Pick<
+    ServiceStore,
+    'completeGoogleSignIn' | 'completeGoogleLink' | 'unlinkGoogle'
+  >;
   now: () => Date;
   logger: Logger;
 }
@@ -64,7 +72,10 @@ export interface GoogleFlowDeps {
 export class GoogleFlowService {
   private readonly attempts: GoogleAttemptService;
   private readonly oidc: GoogleOidcClient;
-  private readonly store: Pick<ServiceStore, 'completeGoogleSignIn'>;
+  private readonly store: Pick<
+    ServiceStore,
+    'completeGoogleSignIn' | 'completeGoogleLink' | 'unlinkGoogle'
+  >;
   private readonly now: () => Date;
   private readonly logger: Logger;
 
@@ -265,6 +276,94 @@ export class GoogleFlowService {
       sessionSecret,
       session: result.session,
     };
+  }
+
+  async completeLink(params: {
+    completionId: string;
+    userId: string;
+    sessionId: string;
+    securityVersion: number;
+  }): Promise<GoogleCompleteLinkResult> {
+    if (!isSessionSecret(params.completionId)) {
+      throw new HttpError(
+        400,
+        'GOOGLE_FLOW_INVALID',
+        'Google linking expired or your session changed.'
+      );
+    }
+
+    const result = await this.store.completeGoogleLink({
+      completionDigest: digestSessionSecret(params.completionId),
+      sessionId: params.sessionId,
+      userId: params.userId,
+      securityVersion: params.securityVersion,
+      now: this.now(),
+    });
+
+    if (result.outcome === 'session_invalid') {
+      throw new HttpError(401, 'UNAUTHORIZED', 'Session changed');
+    }
+    if (result.outcome === 'flow_invalid') {
+      throw new HttpError(
+        400,
+        'GOOGLE_FLOW_INVALID',
+        'Google linking expired or your session changed.'
+      );
+    }
+    if (result.outcome === 'link_conflict') {
+      throw new HttpError(
+        409,
+        'GOOGLE_LINK_CONFLICT',
+        'This Google account or user is already linked elsewhere.'
+      );
+    }
+
+    this.logger.info('auth.google_linked', {
+      userId: params.userId,
+      sessionId: params.sessionId,
+    });
+    return { outcome: 'linked', destination: '/account' };
+  }
+
+  async unlink(params: {
+    userId: string;
+    sessionId: string;
+    securityVersion: number;
+  }): Promise<void> {
+    let result;
+    try {
+      result = await this.store.unlinkGoogle({
+        userId: params.userId,
+        sessionId: params.sessionId,
+        securityVersion: params.securityVersion,
+        now: this.now(),
+      });
+    } catch (error) {
+      if (error instanceof HttpError && error.statusCode < 500) {
+        throw error;
+      }
+      throw new HttpError(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'Google sign-in is temporarily unavailable.'
+      );
+    }
+
+    if (result.outcome === 'session_invalid') {
+      throw new HttpError(401, 'UNAUTHORIZED', 'Session changed');
+    }
+    if (result.outcome === 'password_required') {
+      throw new HttpError(
+        409,
+        'PASSWORD_REQUIRED',
+        'Add a password before unlinking Google.'
+      );
+    }
+
+    this.logger.info('auth.google_unlinked', {
+      userId: params.userId,
+      sessionId: params.sessionId,
+    });
   }
 }
 
