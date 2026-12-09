@@ -1,7 +1,13 @@
 import type pg from 'pg';
 
-import type { ServiceReader, User, ApiKey, Tier, CreditBalance, CreditTransaction } from './types.ts';
+import type { ServiceReader, User, ApiKey, Tier, CreditBalance, CreditTransaction, UserSession, ResolvedSession } from './types.ts';
 import { camelizeRow } from '../rows.ts';
+import {
+  asResolvedSession,
+  asUserSession,
+  RESOLVED_SESSION_USER_COLUMNS,
+  SESSION_COLUMNS_QUALIFIED,
+} from './session-row.ts';
 
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
@@ -150,5 +156,47 @@ export class PgReader implements ServiceReader {
       [userId, limit, offset]
     );
     return result.rows.map(asCreditTransaction);
+  }
+
+  async findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+    const result = await this.client.query(
+      `SELECT ${SESSION_COLUMNS_QUALIFIED}, ${RESOLVED_SESSION_USER_COLUMNS}
+       FROM user_sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.secret_digest = $1
+         AND s.revoked_at IS NULL
+         AND s.idle_expires_at > $2
+         AND s.absolute_expires_at > $2
+         AND s.security_version = u.security_version
+       LIMIT 1`,
+      [secretDigest, now]
+    );
+    return result.rows[0] ? asResolvedSession(result.rows[0]) : null;
+  }
+
+  async findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null> {
+    const result = await this.client.query(
+      `SELECT ${SESSION_COLUMNS_QUALIFIED}
+       FROM user_sessions s
+       WHERE s.id = $1 AND s.user_id = $2`,
+      [id, userId]
+    );
+    return result.rows[0] ? asUserSession(result.rows[0]) : null;
+  }
+
+  async findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]> {
+    const result = await this.client.query(
+      `SELECT ${SESSION_COLUMNS_QUALIFIED}
+       FROM user_sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.user_id = $1
+         AND s.revoked_at IS NULL
+         AND s.idle_expires_at > $2
+         AND s.absolute_expires_at > $2
+         AND s.security_version = u.security_version
+       ORDER BY s.last_activity_at DESC, s.id DESC`,
+      [userId, now]
+    );
+    return result.rows.map(asUserSession);
   }
 }

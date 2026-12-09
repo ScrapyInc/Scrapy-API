@@ -65,6 +65,47 @@ export interface CreditDeductionResult {
   duplicate: boolean;
 }
 
+export type SignInMethod = 'password' | 'google';
+
+export type SessionRevocationReason =
+  | 'sign_out'
+  | 'sign_out_all'
+  | 'password_change'
+  | 'google_unlink';
+
+export interface UserSession {
+  id: string;
+  userId: string;
+  securityVersion: number;
+  signInMethod: SignInMethod;
+  createdAt: Date;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  revokedAt: Date | null;
+  revocationReason: string | null;
+  deviceLabel: string | null;
+}
+
+export interface ResolvedSession {
+  session: UserSession;
+  user: User;
+}
+
+export interface NewSession {
+  userId: string;
+  secretDigest: string;
+  securityVersion: number;
+  signInMethod: SignInMethod;
+  deviceLabel: string | null;
+  createdAt: Date;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SessionRevokeResult = 'revoked' | 'already_revoked' | 'not_found';
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -107,6 +148,9 @@ export interface ServiceReader {
     limit: number,
     offset: number
   ): Promise<CreditTransaction[]>;
+  findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
+  findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
+  findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
 }
 
 export interface ServiceStore {
@@ -140,4 +184,15 @@ export interface ServiceStore {
     referenceId: string
   ): Promise<CreditDeductionResult>;
   applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
+  createSession(input: NewSession): Promise<UserSession>;
+  resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
+  renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null>;
+  revokeSession(
+    id: string,
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<SessionRevokeResult>;
+  revokeAllSessions(userId: string, reason: SessionRevocationReason, now: Date): Promise<void>;
+  listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
 }

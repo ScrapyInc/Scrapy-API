@@ -15,9 +15,21 @@ import type {
   MockPaymentOutcome,
   MockPaymentRequest,
   MockPaymentResult,
+  NewSession,
+  ResolvedSession,
+  SessionRevocationReason,
+  SessionRevokeResult,
+  UserSession,
 } from './types.ts';
 import { PgReader } from './reader.ts';
 import { camelizeRow } from '../rows.ts';
+import {
+  asResolvedSession,
+  asUserSession,
+  RESOLVED_SESSION_USER_COLUMNS,
+  SESSION_COLUMNS,
+  SESSION_COLUMNS_QUALIFIED,
+} from './session-row.ts';
 
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
@@ -384,6 +396,151 @@ export class PgServiceStore implements ServiceStore {
       return this.fail(started, client !== undefined, error);
     } finally {
       client?.release();
+    }
+  }
+
+  async createSession(input: NewSession): Promise<UserSession> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO user_sessions
+           (user_id, secret_digest, security_version, sign_in_method, created_at,
+            last_activity_at, idle_expires_at, absolute_expires_at, device_label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING ${SESSION_COLUMNS}`,
+        [
+          input.userId,
+          input.secretDigest,
+          input.securityVersion,
+          input.signInMethod,
+          input.createdAt,
+          input.lastActivityAt,
+          input.idleExpiresAt,
+          input.absoluteExpiresAt,
+          input.deviceLabel,
+        ]
+      );
+      return asUserSession(result.rows[0]);
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `SELECT ${SESSION_COLUMNS_QUALIFIED}, ${RESOLVED_SESSION_USER_COLUMNS}
+         FROM user_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.secret_digest = $1
+           AND s.revoked_at IS NULL
+           AND s.idle_expires_at > $2
+           AND s.absolute_expires_at > $2
+           AND s.security_version = u.security_version
+         LIMIT 1`,
+        [secretDigest, now]
+      );
+      return result.rows[0] ? asResolvedSession(result.rows[0]) : null;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `UPDATE user_sessions s
+         SET last_activity_at = $2, idle_expires_at = $3
+         WHERE s.id = $1
+           AND s.revoked_at IS NULL
+           AND s.idle_expires_at > $2
+           AND s.absolute_expires_at > $2
+           AND s.security_version = (SELECT security_version FROM users WHERE id = s.user_id)
+         RETURNING ${SESSION_COLUMNS}`,
+        [id, now, idleExpiresAt]
+      );
+      return result.rows[0] ? asUserSession(result.rows[0]) : null;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async revokeSession(
+    id: string,
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<SessionRevokeResult> {
+    const started = Date.now();
+    try {
+      const updated = await this.pool.query(
+        `UPDATE user_sessions
+         SET revoked_at = $3, revocation_reason = $4
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+         RETURNING id`,
+        [id, userId, now, reason]
+      );
+      if (updated.rowCount) return 'revoked';
+
+      const existing = await this.pool.query(
+        `SELECT 1 FROM user_sessions WHERE id = $1 AND user_id = $2`,
+        [id, userId]
+      );
+      return existing.rowCount ? 'already_revoked' : 'not_found';
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  async revokeAllSessions(
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<void> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE users SET security_version = security_version + 1, updated_at = $2 WHERE id = $1`,
+        [userId, now]
+      );
+      await client.query(
+        `UPDATE user_sessions
+         SET revoked_at = $2, revocation_reason = $3
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId, now, reason]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  async listLiveSessions(userId: string, now: Date): Promise<UserSession[]> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `SELECT ${SESSION_COLUMNS_QUALIFIED}
+         FROM user_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.user_id = $1
+           AND s.revoked_at IS NULL
+           AND s.idle_expires_at > $2
+           AND s.absolute_expires_at > $2
+           AND s.security_version = u.security_version
+         ORDER BY s.last_activity_at DESC, s.id DESC`,
+        [userId, now]
+      );
+      return result.rows.map(asUserSession);
+    } catch (error) {
+      return this.fail(started, true, error);
     }
   }
 
