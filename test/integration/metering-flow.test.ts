@@ -114,7 +114,6 @@ const catalog: CatalogStore = {
 };
 
 before(async () => {
-  process.env.JWT_SECRET ??= 'test-jwt-secret-32-characters-minimum';
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
 
   const catalogUrl = await localTestDatabase();

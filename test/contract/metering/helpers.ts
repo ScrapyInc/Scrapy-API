@@ -100,7 +100,6 @@ let userCounter = 0;
 let tierCounter = 0;
 
 export async function createHarness(): Promise<MeteringHarness> {
-  process.env.JWT_SECRET ??= 'test-jwt-secret-32-characters-minimum';
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
   loadEnvFile();
 
@@ -131,7 +130,7 @@ export async function createHarness(): Promise<MeteringHarness> {
     config,
     async createUser() {
       userCounter += 1;
-      return createDeveloper(app, `${EMAIL_PREFIX}${process.pid}-${userCounter}@example.com`);
+      return createDeveloper(servicePool, `${EMAIL_PREFIX}${process.pid}-${userCounter}@example.com`);
     },
     async createTier(options) {
       tierCounter += 1;

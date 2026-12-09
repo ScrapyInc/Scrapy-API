@@ -6,7 +6,7 @@ import { createTestConfig } from '../fixtures/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 
-test('OpenAPI lists search and refresh and includes auth endpoints with bearer auth', async () => {
+test('OpenAPI lists search and refresh with API-key security and no console auth', async () => {
   const app = buildApp({
     config: createTestConfig(),
     logger: createLoggerFactory({
@@ -34,15 +34,17 @@ test('OpenAPI lists search and refresh and includes auth endpoints with bearer a
   }>();
   assert.equal(typeof document.paths['/v1/search'], 'object');
   assert.equal(typeof document.paths['/v1/refreshes'], 'object');
-  assert.equal(typeof document.paths['/v1/auth/signup'], 'object');
-  assert.equal(typeof document.paths['/v1/auth/login'], 'object');
-  assert.equal(typeof document.paths['/v1/auth/keys'], 'object');
+  assert.equal(document.paths['/v1/auth/signup'], undefined);
+  assert.equal(document.paths['/v1/auth/login'], undefined);
+  assert.equal(document.paths['/v1/auth/refresh'], undefined);
+  assert.equal(document.paths['/v1/auth/keys'], undefined);
   assert.equal(typeof document.paths['/v1/billing/tiers'], 'object');
   assert.equal(typeof document.paths['/v1/billing/credits/topup'], 'object');
   assert.equal(typeof document.paths['/v1/billing/credits/mock-payment'], 'object');
   assert.ok(document.components.securitySchemes);
-  assert.equal(document.components.securitySchemes?.bearerAuth?.type, 'http');
-  assert.equal(document.components.securitySchemes?.bearerAuth?.scheme, 'bearer');
+  assert.equal(document.components.securitySchemes?.bearerAuth, undefined);
+  assert.equal(document.components.securitySchemes?.apiKeyAuth?.type, 'http');
+  assert.equal(document.components.securitySchemes?.apiKeyAuth?.scheme, 'bearer');
   assert.ok(document.components.headers?.['x-payment-mode']);
   assert.ok(document.components.schemas?.MockPaymentResponse);
   assert.equal(

@@ -161,7 +161,10 @@ async function verifyScopedSearch(
     SERVICE_DATABASE_URL: databaseUrl,
     REDIS_URL: 'redis://localhost:6379',
     API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
-    JWT_SECRET: 'test-jwt-secret-32-characters-minimum',
+    AUTH_RATE_LIMIT_KEY_SECRET: 'test-rate-limit-key-32-characters-minimum',
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
   });
   const app = buildApp({ config, logger, catalog, searchConfig: { markets, chainShortlistCap: 1 } });
   try {

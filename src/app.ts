@@ -168,7 +168,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   if (options.servicePool) {
-    registerAuthRoutes(app, options.servicePool, logger);
+    registerAuthRoutes();
     registerBillingRoutes(app, options.servicePool, logger);
   }
 

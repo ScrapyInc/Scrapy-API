@@ -5,7 +5,7 @@ export function openApiDocument(): Record<string, unknown> {
       title: 'Supermarket API',
       version: '0.1.0',
       description:
-        'Sampled retail price estimates for ten Israeli chains. Public health, auth, and billing catalog endpoints need no HTTP credential. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
+        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
     },
     paths: {
       '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
@@ -57,213 +57,6 @@ export function openApiDocument(): Record<string, unknown> {
           responses: meteredResponses('Chain publication status'),
         },
       },
-      '/v1/auth/signup': {
-        post: {
-          operationId: 'signup',
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': {
-                schema: {
-                  type: 'object',
-                  required: ['email', 'password'],
-                  properties: {
-                    email: { type: 'string', format: 'email' },
-                    password: { type: 'string', minLength: 8 },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            '201': {
-              description: 'User created (no API key issued at signup)',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    required: ['user', 'token', 'refreshToken'],
-                    properties: {
-                      user: { $ref: '#/components/schemas/User' },
-                      token: { type: 'string' },
-                      refreshToken: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            },
-            '400': { $ref: '#/components/responses/Error' },
-            '409': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
-      '/v1/auth/login': {
-        post: {
-          operationId: 'login',
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': {
-                schema: {
-                  type: 'object',
-                  required: ['email', 'password'],
-                  properties: {
-                    email: { type: 'string', format: 'email' },
-                    password: { type: 'string' },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            '200': {
-              description: 'Access token + refresh token',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    required: ['token', 'refreshToken', 'user'],
-                    properties: {
-                      token: { type: 'string' },
-                      refreshToken: { type: 'string' },
-                      user: { $ref: '#/components/schemas/User' },
-                    },
-                  },
-                },
-              },
-            },
-            '400': { $ref: '#/components/responses/Error' },
-            '401': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
-      '/v1/auth/refresh': {
-        post: {
-          operationId: 'refreshToken',
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': {
-                schema: {
-                  type: 'object',
-                  required: ['refresh_token'],
-                  properties: {
-                    refresh_token: { type: 'string' },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            '200': {
-              description: 'New access token + new refresh token',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    required: ['token', 'refreshToken', 'user'],
-                    properties: {
-                      token: { type: 'string' },
-                      refreshToken: { type: 'string' },
-                      user: { $ref: '#/components/schemas/User' },
-                    },
-                  },
-                },
-              },
-            },
-            '400': { $ref: '#/components/responses/Error' },
-            '401': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
-      '/v1/auth/keys': {
-        post: {
-          operationId: 'createApiKey',
-          security: [{ bearerAuth: [] }],
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': {
-                schema: {
-                  type: 'object',
-                  required: ['key_type'],
-                  properties: {
-                    key_type: { type: 'string', enum: ['live', 'test'] },
-                    expires_at: { type: 'string', format: 'date-time' },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            '201': {
-              description: 'API key created (plaintext shown once)',
-              content: {
-                'application/json': {
-                  schema: { $ref: '#/components/schemas/ApiKeyResponse' },
-                },
-              },
-            },
-            '400': { $ref: '#/components/responses/Error' },
-            '401': { $ref: '#/components/responses/Error' },
-          },
-        },
-        get: {
-          operationId: 'listApiKeys',
-          security: [{ bearerAuth: [] }],
-          responses: {
-            '200': {
-              description: 'List of API keys (metadata only)',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    required: ['keys', 'total', 'limit', 'offset'],
-                    properties: {
-                      keys: { type: 'array', items: { $ref: '#/components/schemas/ApiKeyMetadata' } },
-                      total: { type: 'integer' },
-                      limit: { type: 'integer' },
-                      offset: { type: 'integer' },
-                    },
-                  },
-                },
-              },
-            },
-            '401': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
-      '/v1/auth/keys/{id}/revoke': {
-        post: {
-          operationId: 'revokeApiKey',
-          security: [{ bearerAuth: [] }],
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: {
-            '204': { description: 'API key revoked' },
-            '401': { $ref: '#/components/responses/Error' },
-            '404': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
-      '/v1/auth/keys/{id}/rotate': {
-        post: {
-          operationId: 'rotateApiKey',
-          security: [{ bearerAuth: [] }],
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: {
-            '200': {
-              description: 'New API key (plaintext shown once)',
-              content: {
-                'application/json': {
-                  schema: { $ref: '#/components/schemas/ApiKeyResponse' },
-                },
-              },
-            },
-            '401': { $ref: '#/components/responses/Error' },
-            '404': { $ref: '#/components/responses/Error' },
-          },
-        },
-      },
       '/v1/billing/tiers': {
         get: {
           operationId: 'listBillingTiers',
@@ -289,7 +82,7 @@ export function openApiDocument(): Record<string, unknown> {
       '/v1/billing/credits/topup': {
         post: {
           operationId: 'topUpCredits',
-          security: [{ bearerAuth: [] }],
+          security: [{ apiKeyAuth: [] }],
           requestBody: {
             required: true,
             content: {
@@ -333,7 +126,7 @@ export function openApiDocument(): Record<string, unknown> {
           summary: 'Sandbox-only mock payment top-up',
           description:
             'Simulates a payment locally and grants Stage 2 credits in the dedicated sandbox service database. Registered only when PAYMENT_SANDBOX_ENABLED=true outside production and SANDBOX_SERVICE_DATABASE_URL points to a separate database. Production never registers this route and never emits x-payment-mode. Requires a valid Bearer test API key; no wallet, chain, RPC, or real payment credential is used. Reference prefixes decline_ and fail_ produce deterministic declined and unavailable fixtures.',
-          security: [{ bearerAuth: [] }],
+          security: [{ apiKeyAuth: [] }],
           requestBody: {
             required: true,
             content: {
@@ -503,11 +296,6 @@ export function openApiDocument(): Record<string, unknown> {
         },
       },
       securitySchemes: {
-        bearerAuth: {
-          type: 'http',
-          scheme: 'bearer',
-          bearerFormat: 'JWT',
-        },
         apiKeyAuth: {
           type: 'http',
           scheme: 'bearer',
