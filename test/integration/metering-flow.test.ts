@@ -9,6 +9,7 @@ import pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
@@ -164,27 +165,10 @@ before(async () => {
     transports: [createMemoryTransport()],
   }).create();
 
-  const config: AppConfig = {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
+  const config: AppConfig = createTestConfig({
     databaseUrl: catalogUrl,
     serviceDatabaseUrl: serviceUrl,
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  });
 
   app = buildApp({
     config,

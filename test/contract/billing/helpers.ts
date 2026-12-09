@@ -9,6 +9,7 @@ import type { AppConfig } from '../../../src/config.ts';
 import { createServicePool } from '../../../src/db/service/index.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+export { createTestConfig } from '../../fixtures/config.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -31,32 +32,6 @@ export function loadEnvFile(): void {
   } catch {
     // Fall back to the ambient environment.
   }
-}
-
-export function createTestConfig(): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: process.env.DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl:
-      process.env.SERVICE_DATABASE_URL ??
-      'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-    apiKeyPepper: process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
 }
 
 export function createTestApp(servicePool: pg.Pool, config: AppConfig): FastifyInstance {

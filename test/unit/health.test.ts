@@ -4,31 +4,18 @@ import { test } from 'node:test';
 import type { AppConfig } from '../../src/config.ts';
 import { buildApp } from '../../src/app.ts';
 import { BODY_LIMIT_BYTES } from '../../src/http/errors.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 
 function testConfig(): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
+  return createTestConfig({
     logLevel: 'info',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
     githubRepository: 'osherz80/Scrapy-API',
     githubWorkflowId: 'refresh.yml',
     githubRef: 'refs/heads/main',
     githubToken: 't'.repeat(24),
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  });
 }
 
 function appWithLog() {

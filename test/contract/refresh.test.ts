@@ -5,33 +5,19 @@ import { buildApp } from '../../src/app.ts';
 import { CHAIN_IDS } from '../../src/contracts/chains.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { DispatchOutcome } from '../../src/refresh/dispatch.ts';
 import type { RefreshStore } from '../../src/refresh/store.ts';
 
 function config(github = false): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
+  return createTestConfig({
     githubRepository: github ? 'osherz80/Scrapy-API' : '',
     githubWorkflowId: github ? 'refresh.yml' : '',
     githubRef: github ? 'refs/heads/main' : '',
     githubToken: github ? 't'.repeat(24) : '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  });
 }
 
 function store(overrides: Partial<RefreshStore> = {}): RefreshStore & { calls: string[] } {
