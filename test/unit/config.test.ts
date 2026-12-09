@@ -10,7 +10,12 @@ function baseEnv(): Record<string, string> {
     SERVICE_DATABASE_URL: 'postgresql://app:app-password@db.example:5432/service_db?sslmode=require',
     REDIS_URL: 'rediss://:password@db.example:6379',
     API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
-    JWT_SECRET: 'test-secret-key-that-is-at-least-32-characters-long',
+    APP_ORIGIN: 'https://scrapy-dev.pages.dev',
+    TRUST_PROXY: '1',
+    AUTH_RATE_LIMIT_KEY_SECRET: 'test-rate-limit-key-32-characters-minimum',
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
   };
 }
 
@@ -166,7 +171,16 @@ test('loadConfig names a missing DATABASE_URL and no secret', () => {
     () => loadConfig({}),
     (error: unknown) => {
       assert.ok(error instanceof ConfigError);
-      assert.deepEqual(error.missing, ['DATABASE_URL', 'SERVICE_DATABASE_URL', 'REDIS_URL', 'API_KEY_PEPPER', 'JWT_SECRET']);
+      assert.deepEqual(error.missing, [
+        'DATABASE_URL',
+        'SERVICE_DATABASE_URL',
+        'REDIS_URL',
+        'API_KEY_PEPPER',
+        'AUTH_RATE_LIMIT_KEY_SECRET',
+        'GOOGLE_CLIENT_ID',
+        'GOOGLE_CLIENT_SECRET',
+        'GOOGLE_OAUTH_FLOW_KEY',
+      ]);
       assert.equal(error.message.includes('postgresql://'), false);
       assert.equal(error.message.includes('password'), false);
       return true;
@@ -392,4 +406,86 @@ test('sandbox payments reject an invalid enable flag and an invalid sandbox URL'
       return true;
     },
   );
+});
+
+test('auth config parses origin, proxy, secrets, and a hex flow key', () => {
+  const config = loadConfig(baseEnv());
+  assert.equal(config.auth?.appOrigin, 'https://scrapy-dev.pages.dev');
+  assert.equal(config.auth?.trustProxy, 1);
+  assert.equal(config.auth?.authRateLimitKeySecret, 'test-rate-limit-key-32-characters-minimum');
+  assert.equal(config.auth?.googleClientId, 'test-google-client-id');
+  assert.equal(config.auth?.googleClientSecret, 'test-google-client-secret');
+  assert.equal(config.auth?.googleOAuthFlowKey.length, 32);
+});
+
+test('development defaults APP_ORIGIN to the local console origin', () => {
+  const config = loadConfig({ ...baseEnv(), APP_ORIGIN: undefined as unknown as string });
+  assert.equal(config.auth?.appOrigin, 'http://localhost:5173');
+  assert.equal(config.auth?.trustProxy, 1);
+});
+
+test('production requires an HTTPS APP_ORIGIN', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), APP_ORIGIN: undefined as unknown as string, LOG_ENV: 'production' }),
+    (error: unknown) => error instanceof ConfigError && error.missing.includes('APP_ORIGIN'),
+  );
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), APP_ORIGIN: 'http://localhost:5173', LOG_ENV: 'production' }),
+    (error: unknown) => error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
+  );
+});
+
+test('APP_ORIGIN rejects paths, credentials, query strings, and trailing slashes', () => {
+  for (const origin of [
+    'https://example.com/',
+    'https://example.com/path',
+    'https://example.com?x=1',
+    'https://example.com#fragment',
+    'https://user:pass@example.com',
+    'ftp://example.com',
+  ]) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), APP_ORIGIN: origin }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
+      origin,
+    );
+  }
+});
+
+test('TRUST_PROXY accepts only false, true, 0, or 1', () => {
+  for (const [value, expected] of [['false', false], ['0', false], ['true', true], ['1', 1]] as const) {
+    assert.equal(loadConfig({ ...baseEnv(), TRUST_PROXY: value }).auth?.trustProxy, expected);
+  }
+  for (const value of ['2', 'yes', 'localhost']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), TRUST_PROXY: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('TRUST_PROXY'),
+    );
+  }
+});
+
+test('GOOGLE_OAUTH_FLOW_KEY accepts canonical 32-byte hex and base64url', () => {
+  const base64url = Buffer.alloc(32, 7).toString('base64url');
+  assert.equal(base64url.length, 43);
+  assert.equal(loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: 'AB'.repeat(32) }).auth?.googleOAuthFlowKey.length, 32);
+  assert.equal(loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: base64url }).auth?.googleOAuthFlowKey.length, 32);
+});
+
+test('GOOGLE_OAUTH_FLOW_KEY rejects wrong lengths and malformed values', () => {
+  for (const value of ['a'.repeat(63), 'z'.repeat(64), `${'a'.repeat(42)}!`, 'short']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('GOOGLE_OAUTH_FLOW_KEY'),
+      value,
+    );
+  }
+});
+
+test('AUTH_RATE_LIMIT_KEY_SECRET rejects short values and whitespace', () => {
+  for (const value of ['short', `${'a'.repeat(32)} `, `a b${'a'.repeat(32)}`]) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), AUTH_RATE_LIMIT_KEY_SECRET: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('AUTH_RATE_LIMIT_KEY_SECRET'),
+    );
+  }
 });
