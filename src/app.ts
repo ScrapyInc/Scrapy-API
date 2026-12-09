@@ -203,6 +203,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       config: options.config,
       store: options.serviceStore,
       now,
+      ...(options.redis ? { redis: options.redis } : {}),
     });
   }
 

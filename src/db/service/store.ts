@@ -20,6 +20,8 @@ import type {
   ResolvedSession,
   SessionRevocationReason,
   SessionRevokeResult,
+  SignupOutcome,
+  SignupPasswordInput,
   UserSession,
 } from './types.ts';
 import { PgReader } from './reader.ts';
@@ -95,6 +97,83 @@ export class PgServiceStore implements ServiceStore {
       [email, passwordHash]
     );
     return asUser(result.rows[0]);
+  }
+
+  /**
+   * Signup is one transaction: lock and consume the browser context, insert
+   * the user (or detect a duplicate), and insert the first session. A failure
+   * at any step leaves no user, session, or context change behind.
+   */
+  async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      if (input.contextDigest !== null) {
+        const context = await client.query(
+          `SELECT 1 FROM pre_auth_contexts
+           WHERE secret_digest = $1 AND expires_at > $2
+           FOR UPDATE`,
+          [input.contextDigest, input.now]
+        );
+        if (!context.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'context_changed' };
+        }
+      }
+
+      const inserted = await client.query(
+        `INSERT INTO users (email, password_hash, full_name)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (email) DO NOTHING
+         RETURNING ${USER_COLUMNS}`,
+        [input.email, input.passwordHash, input.fullName]
+      );
+      if (!inserted.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'email_conflict' };
+      }
+      const user = asUser(inserted.rows[0]);
+
+      if (input.contextDigest !== null) {
+        const consumed = await client.query(
+          `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
+          [input.contextDigest]
+        );
+        if (!consumed.rowCount) {
+          await client.query('ROLLBACK');
+          return { outcome: 'context_changed' };
+        }
+      }
+
+      const session = await client.query(
+        `INSERT INTO user_sessions
+           (user_id, secret_digest, security_version, sign_in_method, created_at,
+            last_activity_at, idle_expires_at, absolute_expires_at, device_label)
+         VALUES ($1, $2, $3, 'password', $4, $5, $6, $7, $8)
+         RETURNING ${SESSION_COLUMNS}`,
+        [
+          user.id,
+          input.secretDigest,
+          user.securityVersion,
+          input.now,
+          input.now,
+          input.idleExpiresAt,
+          input.absoluteExpiresAt,
+          input.deviceLabel,
+        ]
+      );
+
+      await client.query('COMMIT');
+      return { outcome: 'created', user, session: asUserSession(session.rows[0]) };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
   }
 
   async createApiKey(

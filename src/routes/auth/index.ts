@@ -1,17 +1,21 @@
 import type { FastifyInstance } from 'fastify';
 
+import { CredentialWriteLimiter } from '../../auth/credential-write-limiter.ts';
 import { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import { SessionService } from '../../auth/session.ts';
 import type { AppConfig } from '../../config.ts';
+import type { RedisInstance } from '../../db/redis.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import { registerCsrfRoute } from './csrf.ts';
 import { registerSessionRoute } from './session.ts';
+import { registerSignupRoute, unavailableWriteLimiter } from './signup.ts';
 
 export interface AuthRouteDeps {
   config: AppConfig;
   store: ServiceStore;
   now: () => Date;
+  redis?: RedisInstance;
 }
 
 /**
@@ -22,7 +26,18 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   const sessions = new SessionService(deps.store, deps.now);
   const contexts = new PreAuthContextService(deps.store, deps.now);
   const guard = createSessionGuard({ resolver: sessions, config: deps.config.auth });
+  const writeLimiter = deps.redis
+    ? new CredentialWriteLimiter(deps.redis)
+    : unavailableWriteLimiter;
 
   registerCsrfRoute(app, { config: deps.config.auth, sessions, contexts });
   registerSessionRoute(app, { store: deps.store, guard });
+  registerSignupRoute(app, {
+    config: deps.config.auth,
+    store: deps.store,
+    sessions,
+    contexts,
+    now: deps.now,
+    writeLimiter,
+  });
 }

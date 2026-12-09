@@ -1,0 +1,73 @@
+import { HttpError } from '../http/errors.ts';
+
+const EMAIL_PATTERN =
+  /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+.-]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+const EMAIL_MAX = 254;
+const FULL_NAME_MAX = 120;
+const PASSWORD_MIN = 10;
+const PASSWORD_MAX = 128;
+
+export interface SignupInput {
+  email: string;
+  password: string;
+  fullName: string | null;
+}
+
+function invalid(path: string, message: string): HttpError {
+  return new HttpError(400, 'VALIDATION_ERROR', message, [{ path }]);
+}
+
+/** Trim + lowercase + a pragmatic `.email()` equivalent. */
+export function parseEmail(value: unknown): string {
+  if (typeof value !== 'string') throw invalid('email', 'Invalid email');
+  const email = value.trim().toLowerCase();
+  if (email.length === 0 || email.length > EMAIL_MAX || !EMAIL_PATTERN.test(email)) {
+    throw invalid('email', 'Invalid email');
+  }
+  return email;
+}
+
+/** Length is checked on the exact string; bytes are hashed without trimming. */
+export function parsePassword(
+  value: unknown,
+  min: number = PASSWORD_MIN,
+  max: number = PASSWORD_MAX
+): string {
+  if (typeof value !== 'string' || value.length < min || value.length > max) {
+    throw invalid('password', `Password must be ${min} to ${max} characters`);
+  }
+  return value;
+}
+
+export function parseFullName(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw invalid('fullName', 'Invalid full name');
+  const fullName = value.trim();
+  if (fullName.length < 1 || fullName.length > FULL_NAME_MAX || /[<>]/.test(fullName)) {
+    throw invalid('fullName', 'Invalid full name');
+  }
+  return fullName;
+}
+
+export function parseSignupBody(body: unknown): SignupInput {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  return {
+    email: parseEmail(record.email),
+    password: parsePassword(record.password),
+    fullName: parseFullName(record.fullName),
+  };
+}
+
+export function parseSigninBody(body: unknown): { email: string; password: string } {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  return {
+    email: parseEmail(record.email),
+    password: parsePassword(record.password, 1, PASSWORD_MAX),
+  };
+}

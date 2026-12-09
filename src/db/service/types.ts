@@ -111,6 +111,23 @@ export interface PreAuthContext {
   expiresAt: Date;
 }
 
+export interface SignupPasswordInput {
+  email: string;
+  passwordHash: string;
+  fullName: string | null;
+  contextDigest: string | null;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SignupOutcome =
+  | { outcome: 'created'; user: User; session: UserSession }
+  | { outcome: 'email_conflict' }
+  | { outcome: 'context_changed' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -204,4 +221,5 @@ export interface ServiceStore {
   findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
   consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
   hasGoogleIdentity(userId: string): Promise<boolean>;
+  signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome>;
 }
