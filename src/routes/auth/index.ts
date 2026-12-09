@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
 import { CredentialWriteLimiter } from '../../auth/credential-write-limiter.ts';
+import { GoogleAttemptService } from '../../auth/google-attempts.ts';
+import { GoogleFlowService } from '../../auth/google-flow.ts';
+import { GoogleOidcClient, type GoogleOidcClientOptions } from '../../auth/google-oidc.ts';
 import { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import { SessionService } from '../../auth/session.ts';
 import type { AppConfig } from '../../config.ts';
@@ -8,7 +11,9 @@ import type { RedisInstance } from '../../db/redis.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
+import type { Logger } from '../../logger/types.ts';
 import { registerCsrfRoute } from './csrf.ts';
+import { registerGoogleRoutes } from './google.ts';
 import { registerLogoutRoute } from './logout.ts';
 import { registerPasswordAddRoute } from './password-add.ts';
 import { registerPasswordChangeRoute } from './password-change.ts';
@@ -21,8 +26,10 @@ import { registerSignupRoute, unavailableWriteLimiter } from './signup.ts';
 export interface AuthRouteDeps {
   config: AppConfig;
   store: ServiceStore;
+  logger: Logger;
   now: () => Date;
   redis?: RedisInstance;
+  googleOidc?: GoogleOidcClientOptions;
 }
 
 /**
@@ -32,6 +39,20 @@ export interface AuthRouteDeps {
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
   const sessions = new SessionService(deps.store, deps.now);
   const contexts = new PreAuthContextService(deps.store, deps.now);
+  const googleAttempts = new GoogleAttemptService(
+    deps.store,
+    deps.config.auth.googleOAuthFlowKey,
+    deps.now
+  );
+  const googleOidc = new GoogleOidcClient(deps.config.auth, {
+    now: deps.now,
+    ...deps.googleOidc,
+  });
+  const googleFlow = new GoogleFlowService({
+    attempts: googleAttempts,
+    oidc: googleOidc,
+    logger: deps.logger,
+  });
   const guard = createSessionGuard({ resolver: sessions, config: deps.config.auth });
   const csrf = createCsrfGuard(deps.config.auth);
   const writeLimiter = deps.redis
@@ -92,6 +113,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     now: deps.now,
     guard,
     csrf,
+    writeLimiter,
+  });
+  registerGoogleRoutes(app, {
+    config: deps.config.auth,
+    sessions,
+    contexts,
+    flow: googleFlow,
     writeLimiter,
   });
 }

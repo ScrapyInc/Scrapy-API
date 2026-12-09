@@ -5,6 +5,7 @@ import helmet from '@fastify/helmet';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
+import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
@@ -43,6 +44,7 @@ interface CommonAppOptions {
   metering?: MeteringDeps;
   rateLimit?: RateLimiter;
   now?: () => Date;
+  googleOidc?: GoogleOidcClientOptions;
 }
 
 export type BuildAppOptions = CommonAppOptions & (
@@ -202,8 +204,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     registerAuthRoutes(app, {
       config: options.config,
       store: options.serviceStore,
+      logger,
       now,
       ...(options.redis ? { redis: options.redis } : {}),
+      ...(options.googleOidc ? { googleOidc: options.googleOidc } : {}),
     });
   }
 

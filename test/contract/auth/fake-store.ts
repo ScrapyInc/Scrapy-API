@@ -3,7 +3,16 @@ import type {
   AddPasswordOutcome,
   ChangePasswordInput,
   ChangePasswordOutcome,
+  ClaimGoogleAttemptInput,
+  ClaimGoogleAttemptOutcome,
+  ConsumeGoogleCompletionInput,
+  ConsumeGoogleCompletionOutcome,
+  CreateGoogleAttemptInput,
+  CreateGoogleAttemptOutcome,
+  GoogleCompletionProof,
   PreAuthContext,
+  PublishGoogleCompletionInput,
+  PublishGoogleCompletionOutcome,
   ResolvedSession,
   ServiceStore,
   SessionRevocationReason,
@@ -51,6 +60,18 @@ export function makeSession(overrides: Partial<UserSession> = {}): UserSession {
   };
 }
 
+export interface FakeGoogleAttempt {
+  stateDigest: string;
+  contextDigest: string | null;
+  sessionId: string | null;
+  linkRevision: number | null;
+  nonce: string | null;
+  encryptedVerifier: string | null;
+  completionDigest: string | null;
+  completionProof: GoogleCompletionProof | null;
+  expiresAt: Date;
+}
+
 /**
  * In-memory `ServiceStore` for HTTP contract tests. It mirrors the observable
  * transaction outcomes: one context can be consumed exactly once, and an
@@ -61,6 +82,11 @@ export class FakeAuthStore {
   readonly sessions: Array<{ session: UserSession; digest: string }> = [];
   readonly contexts = new Map<string, Date>();
   readonly googleLinked = new Set<string>();
+  readonly googleIdentities = new Map<
+    string,
+    { issuer: 'https://accounts.google.com'; subject: string }
+  >();
+  readonly googleAttempts = new Map<string, FakeGoogleAttempt>();
   signupCalls = 0;
   signinCalls = 0;
   addPasswordCalls = 0;
@@ -117,7 +143,280 @@ export class FakeAuthStore {
   }
 
   async hasGoogleIdentity(userId: string): Promise<boolean> {
-    return this.googleLinked.has(userId);
+    return this.googleLinked.has(userId) || this.googleIdentities.has(userId);
+  }
+
+  addGoogleIdentity(userId: string, subject: string): void {
+    this.googleLinked.add(userId);
+    this.googleIdentities.set(userId, {
+      issuer: 'https://accounts.google.com',
+      subject,
+    });
+  }
+
+  async createGoogleAttempt(
+    input: CreateGoogleAttemptInput
+  ): Promise<CreateGoogleAttemptOutcome> {
+    if (input.binding.kind === 'sign_in') {
+      const ctxExpiry = this.contexts.get(input.binding.contextDigest);
+      if (ctxExpiry === undefined || ctxExpiry <= input.now) {
+        return { outcome: 'context_invalid' };
+      }
+      let active = 0;
+      for (const attempt of this.googleAttempts.values()) {
+        if (
+          attempt.contextDigest === input.binding.contextDigest &&
+          attempt.expiresAt > input.now
+        ) {
+          active += 1;
+        }
+      }
+      if (active >= 3) {
+        return { outcome: 'limit_exceeded' };
+      }
+      const expiresAt = new Date(
+        Math.min(input.expiresAt.getTime(), ctxExpiry.getTime())
+      );
+      this.googleAttempts.set(input.stateDigest, {
+        stateDigest: input.stateDigest,
+        contextDigest: input.binding.contextDigest,
+        sessionId: null,
+        linkRevision: null,
+        nonce: input.nonce,
+        encryptedVerifier: input.encryptedVerifier,
+        completionDigest: null,
+        completionProof: null,
+        expiresAt,
+      });
+      return { outcome: 'created', expiresAt };
+    }
+
+    const link = input.binding;
+    const user = this.users.find((candidate) => candidate.id === link.userId);
+    if (user === undefined || user.securityVersion !== link.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+    const sessionEntry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === link.sessionId &&
+        candidate.session.userId === link.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === user.securityVersion
+    );
+    if (sessionEntry === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    if (user.googleLinkRevision !== link.linkRevision) {
+      return { outcome: 'revision_changed' };
+    }
+    let active = 0;
+    for (const attempt of this.googleAttempts.values()) {
+      if (attempt.sessionId === link.sessionId && attempt.expiresAt > input.now) {
+        active += 1;
+      }
+    }
+    if (active >= 3) {
+      return { outcome: 'limit_exceeded' };
+    }
+    const expiresAt = new Date(
+      Math.min(
+        input.expiresAt.getTime(),
+        sessionEntry.session.idleExpiresAt.getTime(),
+        sessionEntry.session.absoluteExpiresAt.getTime()
+      )
+    );
+    this.googleAttempts.set(input.stateDigest, {
+      stateDigest: input.stateDigest,
+      contextDigest: null,
+      sessionId: link.sessionId,
+      linkRevision: link.linkRevision,
+      nonce: input.nonce,
+      encryptedVerifier: input.encryptedVerifier,
+      completionDigest: null,
+      completionProof: null,
+      expiresAt,
+    });
+    return { outcome: 'created', expiresAt };
+  }
+
+  async claimGoogleAttempt(
+    input: ClaimGoogleAttemptInput
+  ): Promise<ClaimGoogleAttemptOutcome> {
+    const attempt = this.googleAttempts.get(input.stateDigest);
+    if (input.binding.kind === 'sign_in') {
+      const ctxExpiry = this.contexts.get(input.binding.contextDigest);
+      if (ctxExpiry === undefined || ctxExpiry <= input.now) {
+        return { outcome: 'invalid' };
+      }
+      if (
+        attempt === undefined ||
+        attempt.contextDigest !== input.binding.contextDigest ||
+        attempt.expiresAt <= input.now ||
+        attempt.nonce === null ||
+        attempt.encryptedVerifier === null
+      ) {
+        return { outcome: 'invalid' };
+      }
+      const nonce = attempt.nonce;
+      const encryptedVerifier = attempt.encryptedVerifier;
+      attempt.nonce = null;
+      attempt.encryptedVerifier = null;
+      return {
+        outcome: 'claimed',
+        nonce,
+        encryptedVerifier,
+        linkRevision: null,
+        expiresAt: attempt.expiresAt,
+      };
+    }
+
+    const link = input.binding;
+    const user = this.users.find((candidate) => candidate.id === link.userId);
+    if (user === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    const sessionEntry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === link.sessionId &&
+        candidate.session.userId === link.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === user.securityVersion
+    );
+    if (sessionEntry === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    if (
+      attempt === undefined ||
+      attempt.sessionId !== link.sessionId ||
+      attempt.expiresAt <= input.now ||
+      attempt.nonce === null ||
+      attempt.encryptedVerifier === null ||
+      attempt.linkRevision === null
+    ) {
+      return { outcome: 'invalid' };
+    }
+    if (attempt.linkRevision !== user.googleLinkRevision) {
+      return { outcome: 'revision_changed' };
+    }
+    const nonce = attempt.nonce;
+    const encryptedVerifier = attempt.encryptedVerifier;
+    attempt.nonce = null;
+    attempt.encryptedVerifier = null;
+    return {
+      outcome: 'claimed',
+      nonce,
+      encryptedVerifier,
+      linkRevision: attempt.linkRevision,
+      expiresAt: attempt.expiresAt,
+    };
+  }
+
+  async publishGoogleCompletion(
+    input: PublishGoogleCompletionInput
+  ): Promise<PublishGoogleCompletionOutcome> {
+    const attempt = this.googleAttempts.get(input.stateDigest);
+    if (
+      attempt === undefined ||
+      attempt.expiresAt <= input.now ||
+      attempt.nonce !== null ||
+      attempt.encryptedVerifier !== null ||
+      attempt.completionDigest !== null
+    ) {
+      return { outcome: 'invalid' };
+    }
+
+    let observedLink: GoogleCompletionProof['observedLink'] = null;
+    if (input.observeLink) {
+      for (const [userId, identity] of this.googleIdentities.entries()) {
+        if (
+          identity.issuer === input.identity.issuer &&
+          identity.subject === input.identity.subject
+        ) {
+          const owner = this.users.find((candidate) => candidate.id === userId);
+          if (owner !== undefined) {
+            observedLink = { userId, revision: owner.googleLinkRevision };
+          }
+          break;
+        }
+      }
+    }
+
+    attempt.completionDigest = input.completionDigest;
+    attempt.completionProof = { identity: input.identity, observedLink };
+    attempt.expiresAt = new Date(
+      Math.min(attempt.expiresAt.getTime(), input.completionExpiresAt.getTime())
+    );
+    return { outcome: 'published', expiresAt: attempt.expiresAt };
+  }
+
+  async consumeGoogleCompletion(
+    input: ConsumeGoogleCompletionInput
+  ): Promise<ConsumeGoogleCompletionOutcome> {
+    let found: FakeGoogleAttempt | undefined;
+    for (const attempt of this.googleAttempts.values()) {
+      if (attempt.completionDigest === input.completionDigest) {
+        found = attempt;
+        break;
+      }
+    }
+    if (input.binding.kind === 'sign_in') {
+      const ctxExpiry = this.contexts.get(input.binding.contextDigest);
+      if (ctxExpiry === undefined || ctxExpiry <= input.now) {
+        return { outcome: 'invalid' };
+      }
+      if (
+        found === undefined ||
+        found.contextDigest !== input.binding.contextDigest ||
+        found.expiresAt <= input.now ||
+        found.completionProof === null
+      ) {
+        return { outcome: 'invalid' };
+      }
+      this.googleAttempts.delete(found.stateDigest);
+      return { outcome: 'consumed', proof: found.completionProof };
+    }
+
+    const link = input.binding;
+    const user = this.users.find((candidate) => candidate.id === link.userId);
+    if (user === undefined || user.securityVersion !== link.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+    const sessionEntry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === link.sessionId &&
+        candidate.session.userId === link.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === user.securityVersion
+    );
+    if (sessionEntry === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    if (
+      found === undefined ||
+      found.sessionId !== link.sessionId ||
+      found.expiresAt <= input.now ||
+      found.completionProof === null
+    ) {
+      return { outcome: 'invalid' };
+    }
+    if (
+      found.linkRevision !== link.linkRevision ||
+      user.googleLinkRevision !== link.linkRevision
+    ) {
+      return { outcome: 'revision_changed' };
+    }
+    this.googleAttempts.delete(found.stateDigest);
+    return { outcome: 'consumed', proof: found.completionProof };
+  }
+
+  async deleteGoogleAttempt(stateDigest: string): Promise<void> {
+    this.googleAttempts.delete(stateDigest);
   }
 
   async findUserByEmail(email: string): Promise<User | null> {

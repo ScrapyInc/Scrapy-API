@@ -103,3 +103,37 @@ export function parsePasswordChangeBody(body: unknown): {
     newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
   };
 }
+
+export type GoogleFlowPurpose = 'sign_in' | 'link';
+
+export function parseGoogleStartBody(body: unknown): { purpose: GoogleFlowPurpose } {
+  const record = strictBody(body, ['purpose']);
+  if (record.purpose !== 'sign_in' && record.purpose !== 'link') {
+    throw invalid('purpose', 'Purpose must be sign_in or link');
+  }
+  return { purpose: record.purpose };
+}
+
+export interface GoogleCallbackQuery {
+  state: string;
+  code?: string;
+  error?: string;
+}
+
+export function parseGoogleCallbackQuery(query: unknown): GoogleCallbackQuery | null {
+  if (query === null || typeof query !== 'object' || Array.isArray(query)) {
+    return null;
+  }
+  const record = query as Record<string, unknown>;
+  if (typeof record.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(record.state)) {
+    return null;
+  }
+  const parsed: GoogleCallbackQuery = { state: record.state };
+  if (typeof record.code === 'string' && record.code.length >= 1 && record.code.length <= 2048) {
+    parsed.code = record.code;
+  }
+  if (typeof record.error === 'string' && record.error.length >= 1 && record.error.length <= 128) {
+    parsed.error = record.error;
+  }
+  return parsed;
+}
