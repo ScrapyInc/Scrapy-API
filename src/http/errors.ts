@@ -85,9 +85,16 @@ export function mapError(error: unknown): MappedError {
   const thrown = isRecord(error) ? (error as ThrownHttpError) : {};
   if (thrown.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || thrown.statusCode === 413) {
     return {
-      statusCode: 400,
-      code: 'VALIDATION_ERROR',
-      message: 'request body exceeds 64 KiB',
+      statusCode: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: 'Request body too large',
+    };
+  }
+  if (thrown.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || thrown.statusCode === 415) {
+    return {
+      statusCode: 415,
+      code: 'UNSUPPORTED_MEDIA_TYPE',
+      message: 'Expected uncompressed UTF-8 JSON',
     };
   }
   if (thrown.code === 'FST_ERR_CTP_INVALID_JSON' || thrown.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {

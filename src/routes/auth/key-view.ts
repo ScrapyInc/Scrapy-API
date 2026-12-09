@@ -1,0 +1,49 @@
+import type { ApiKey, ServiceStore } from '../../db/service/types.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
+import { HttpError } from '../../http/errors.ts';
+import type { SessionGuard } from '../../http/session-middleware.ts';
+
+export interface KeyRouteDeps {
+  store: ServiceStore;
+  now: () => Date;
+  guard: SessionGuard;
+  csrf: CsrfGuard;
+}
+
+export interface PublicApiKey {
+  id: string;
+  key_id: string;
+  key_type: 'live' | 'test';
+  key_last4: string;
+  is_active: boolean;
+  revoked_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export function toPublicKey(key: ApiKey): PublicApiKey {
+  let revokedAt: string | null = null;
+  if (key.revokedAt !== null) revokedAt = key.revokedAt.toISOString();
+  let expiresAt: string | null = null;
+  if (key.expiresAt !== null) expiresAt = key.expiresAt.toISOString();
+  return {
+    id: key.id,
+    key_id: key.keyId,
+    key_type: key.keyType,
+    key_last4: key.keyLast4,
+    is_active: key.isActive,
+    revoked_at: revokedAt,
+    expires_at: expiresAt,
+    created_at: key.createdAt.toISOString(),
+  };
+}
+
+export function keyNotFound(): HttpError {
+  return new HttpError(404, 'KEY_NOT_FOUND', 'API key not found');
+}
+
+export function readKeyRecordId(params: unknown): string {
+  if (params === null || typeof params !== 'object') return '';
+  const id = (params as { id?: unknown }).id;
+  return typeof id === 'string' ? id : '';
+}

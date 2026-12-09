@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
+import cookie from '@fastify/cookie';
+import helmet from '@fastify/helmet';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
+import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
@@ -41,6 +44,7 @@ interface CommonAppOptions {
   metering?: MeteringDeps;
   rateLimit?: RateLimiter;
   now?: () => Date;
+  googleOidc?: GoogleOidcClientOptions;
 }
 
 export type BuildAppOptions = CommonAppOptions & (
@@ -82,6 +86,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
+    // TRUST_PROXY is only false/0/1 today; Fastify wants a boolean, not a hop count.
+    trustProxy: Boolean(options.config.auth.trustProxy),
     requestTimeout: options.config.requestTimeoutMs,
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -94,6 +100,25 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       },
     },
   });
+
+  app.register(cookie);
+  app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    referrerPolicy: { policy: 'no-referrer' },
+  });
+
+  app.decorateRequest('auth', null);
 
   app.decorateRequest('observation', {
     getter(this: object) {
@@ -110,6 +135,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
+    const path = request.url.split('?')[0] ?? request.url;
+    if (path === '/v1/session' || path.startsWith('/v1/auth/')) {
+      reply.header('cache-control', 'no-store');
+    }
   });
 
   app.addHook('onResponse', async (request, reply) => {
@@ -168,8 +197,18 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   if (options.servicePool) {
-    registerAuthRoutes(app, options.servicePool, logger);
     registerBillingRoutes(app, options.servicePool, logger);
+  }
+
+  if (options.serviceStore) {
+    registerAuthRoutes(app, {
+      config: options.config,
+      store: options.serviceStore,
+      logger,
+      now,
+      ...(options.redis ? { redis: options.redis } : {}),
+      ...(options.googleOidc ? { googleOidc: options.googleOidc } : {}),
+    });
   }
 
   if (options.config.sandboxPayments && options.sandboxServicePool) {

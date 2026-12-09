@@ -3,33 +3,13 @@ import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 
 function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-    ...overrides,
-  };
+  return createTestConfig(overrides);
 }
 
 function createMockCatalogStore(healthy = true) {
@@ -50,7 +30,6 @@ function createMockServiceStore(healthy = true) {
     async createUser() { throw new Error('Not implemented'); },
     async createApiKey() { throw new Error('Not implemented'); },
     async revokeApiKey() { throw new Error('Not implemented'); },
-    async updateRefreshToken() { throw new Error('Not implemented'); },
     async createCreditTransaction() { throw new Error('Not implemented'); },
     async updateCreditBalance() { throw new Error('Not implemented'); },
   } as any; // eslint-disable-line @typescript-eslint/no-explicit-any

@@ -49,7 +49,7 @@ async function topUp(apiKey: string, payload: Record<string, unknown>) {
 
 test('POST /v1/billing/credits/topup adds credits and records a ledger entry', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(app, uniqueEmail('success'));
+  const developer = await createDeveloper(servicePool, uniqueEmail('success'));
 
   const response = await topUp(developer.apiKey, { pack_id: 'pack_10usd' });
 
@@ -88,7 +88,7 @@ test('POST /v1/billing/credits/topup requires an API key', async () => {
 
 test('POST /v1/billing/credits/topup rejects an unknown pack without changing the balance', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(app, uniqueEmail('bad-pack'));
+  const developer = await createDeveloper(servicePool, uniqueEmail('bad-pack'));
 
   const response = await topUp(developer.apiKey, { pack_id: 'pack_999usd' });
 
@@ -100,7 +100,7 @@ test('POST /v1/billing/credits/topup rejects an unknown pack without changing th
 
 test('POST /v1/billing/credits/topup rejects credits that do not match the pack', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(app, uniqueEmail('bad-credits'));
+  const developer = await createDeveloper(servicePool, uniqueEmail('bad-credits'));
 
   const response = await topUp(developer.apiKey, { pack_id: 'pack_10usd', credits: 99 });
 
@@ -112,8 +112,8 @@ test('POST /v1/billing/credits/topup rejects credits that do not match the pack'
 
 test('POST /v1/billing/credits/topup credits only the API key owner', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const owner = await createDeveloper(app, uniqueEmail('owner'));
-  const other = await createDeveloper(app, uniqueEmail('other'));
+  const owner = await createDeveloper(servicePool, uniqueEmail('owner'));
+  const other = await createDeveloper(servicePool, uniqueEmail('other'));
 
   const response = await topUp(owner.apiKey, { pack_id: 'pack_10usd' });
 
@@ -126,7 +126,7 @@ test('POST /v1/billing/credits/topup credits only the API key owner', async () =
 
 test('POST /v1/billing/credits/topup applies a replayed reference only once', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(app, uniqueEmail('idempotent'));
+  const developer = await createDeveloper(servicePool, uniqueEmail('idempotent'));
   const payload = { pack_id: 'pack_10usd', reference_id: 'invoice-1001' };
 
   const first = await topUp(developer.apiKey, payload);
@@ -144,7 +144,7 @@ test('POST /v1/billing/credits/topup applies a replayed reference only once', as
 
 test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(app, uniqueEmail('accumulate'));
+  const developer = await createDeveloper(servicePool, uniqueEmail('accumulate'));
 
   const first = await topUp(developer.apiKey, { pack_id: 'pack_10usd' });
   const second = await topUp(developer.apiKey, { pack_id: 'pack_50usd' });

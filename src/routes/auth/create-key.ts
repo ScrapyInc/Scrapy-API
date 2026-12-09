@@ -1,49 +1,67 @@
 import type { FastifyInstance } from 'fastify';
-import { HttpError } from '../../http/errors.ts';
+
 import { generateApiKey } from '../../auth/api-keys.ts';
-import { createServiceStore } from '../../db/service/index.ts';
-import type pg from 'pg';
-import type { Logger } from '../../logger/types.ts';
-import { requireLogin } from '../../http/auth-middleware.ts';
+import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import { HttpError } from '../../http/errors.ts';
+import { requireRequestAuth } from '../../http/session-middleware.ts';
+import { type KeyRouteDeps, toPublicKey } from './key-view.ts';
 
-export function registerCreateKey(app: FastifyInstance, servicePool: pg.Pool, logger: Logger): void {
-  app.post<{
-    Body: { key_type: 'live' | 'test'; expires_at?: string };
-  }>('/v1/auth/keys', { preHandler: requireLogin() }, async (request, reply) => {
-    const { key_type, expires_at } = request.body;
-    const user = request.user!;
+export function registerCreateKey(app: FastifyInstance, deps: KeyRouteDeps): void {
+  app.post(
+    '/v1/auth/keys',
+    {
+      bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES,
+      preHandler: [
+        deps.guard.required,
+        async (request) => deps.csrf.sessionMutation(request),
+      ],
+    },
+    async (request, reply) => {
+      setNoStore(reply);
+      const auth = requireRequestAuth(request);
+      const input = parseCreateKeyBody(request.body, deps.now());
+      const generated = generateApiKey(input.keyType);
+      const apiKey = await deps.store.createApiKey(
+        auth.user.id,
+        generated.keyId,
+        generated.keyType,
+        generated.keyLast4,
+        generated.keyHash,
+        input.expiresAt
+      );
 
-    if (!key_type || !['live', 'test'].includes(key_type)) {
-      throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
+      return reply.code(201).send({
+        ...toPublicKey(apiKey),
+        plaintext: generated.plaintext,
+      });
     }
+  );
+}
 
-    const store = createServiceStore(servicePool, logger);
+function parseCreateKeyBody(
+  body: unknown,
+  now: Date
+): { keyType: 'live' | 'test'; expiresAt: Date | null } {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
+  }
+  const record = body as Record<string, unknown>;
+  if (record.key_type !== 'live' && record.key_type !== 'test') {
+    throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
+  }
 
-    const generated = generateApiKey(key_type);
-    const expiresAt = expires_at ? new Date(expires_at) : null;
+  const expiresAt = parseExpiresAt(record.expires_at, now);
+  return { keyType: record.key_type, expiresAt };
+}
 
-    if (expiresAt && expiresAt <= new Date()) {
-      throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
-    }
-
-    const apiKey = await store.createApiKey(
-      user.id,
-      generated.keyId,
-      generated.keyType,
-      generated.keyLast4,
-      generated.keyHash,
-      expiresAt
-    );
-
-    return reply.status(201).send({
-      id: apiKey.id,
-      key_id: apiKey.keyId,
-      key_type: apiKey.keyType,
-      key_last4: apiKey.keyLast4,
-      is_active: apiKey.isActive,
-      expires_at: apiKey.expiresAt?.toISOString() ?? null,
-      created_at: apiKey.createdAt.toISOString(),
-      plaintext: generated.plaintext,
-    });
-  });
+function parseExpiresAt(value: unknown, now: Date): Date | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  const expiresAt = new Date(value);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  return expiresAt;
 }

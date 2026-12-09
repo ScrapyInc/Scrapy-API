@@ -1,10 +1,14 @@
+import type { GoogleIdentity } from '../../auth/google-oidc.ts';
+
 export interface User {
   id: string;
   email: string;
   tierId: string;
-  passwordHash: string;
-  refreshTokenHash: string | null;
-  refreshTokenExpiresAt: Date | null;
+  passwordHash: string | null;
+  securityVersion: number;
+  googleLinkRevision: number;
+  fullName: string | null;
+  avatarUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -24,6 +28,17 @@ export interface ApiKey {
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
 }
+
+/** Material for a newly issued key. The plaintext never enters the store. */
+export interface IssuedApiKeyMaterial {
+  keyId: string;
+  keyLast4: string;
+  keyHash: string;
+}
+
+export type RotateOwnedApiKeyResult =
+  | { outcome: 'rotated'; key: ApiKey }
+  | { outcome: 'not_found' };
 
 export interface Tier {
   id: string;
@@ -63,6 +78,253 @@ export interface CreditDeductionResult {
   duplicate: boolean;
 }
 
+export type SignInMethod = 'password' | 'google';
+
+export type SessionRevocationReason =
+  | 'sign_out'
+  | 'sign_out_all'
+  | 'password_change'
+  | 'google_unlink';
+
+export interface UserSession {
+  id: string;
+  userId: string;
+  securityVersion: number;
+  signInMethod: SignInMethod;
+  createdAt: Date;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  revokedAt: Date | null;
+  revocationReason: string | null;
+  deviceLabel: string | null;
+}
+
+export interface ResolvedSession {
+  session: UserSession;
+  user: User;
+}
+
+export interface NewSession {
+  userId: string;
+  secretDigest: string;
+  securityVersion: number;
+  signInMethod: SignInMethod;
+  deviceLabel: string | null;
+  createdAt: Date;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SessionRevokeResult = 'revoked' | 'already_revoked' | 'not_found';
+
+export interface PreAuthContext {
+  secretDigest: string;
+  expiresAt: Date;
+}
+
+export interface SignupPasswordInput {
+  email: string;
+  passwordHash: string;
+  fullName: string | null;
+  contextDigest: string | null;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SignupOutcome =
+  | { outcome: 'created'; user: User; session: UserSession }
+  | { outcome: 'email_conflict' }
+  | { outcome: 'context_changed' };
+
+export interface SignInPasswordInput {
+  email: string;
+  passwordHash: string;
+  securityVersion: number;
+  contextDigest: string | null;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type SignInOutcome =
+  | { outcome: 'signed_in'; user: User; session: UserSession }
+  | { outcome: 'context_changed' }
+  | { outcome: 'credentials_changed' };
+
+export interface AddPasswordInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  passwordHash: string;
+  now: Date;
+}
+
+export type AddPasswordOutcome =
+  | { outcome: 'added' }
+  | { outcome: 'password_already_set' }
+  | { outcome: 'session_changed' };
+
+export interface ChangePasswordInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  observedPasswordHash: string;
+  passwordHash: string;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type ChangePasswordOutcome =
+  | { outcome: 'changed'; session: UserSession }
+  | { outcome: 'password_changed' }
+  | { outcome: 'session_changed' };
+
+export interface GoogleObservedLink {
+  userId: string;
+  revision: number;
+}
+
+export interface GoogleCompletionProof {
+  identity: GoogleIdentity;
+  observedLink: GoogleObservedLink | null;
+}
+
+export type GoogleAttemptBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | {
+      kind: 'link';
+      sessionId: string;
+      userId: string;
+      securityVersion: number;
+      linkRevision: number;
+    };
+
+export interface CreateGoogleAttemptInput {
+  binding: GoogleAttemptBinding;
+  stateDigest: string;
+  nonce: string;
+  encryptedVerifier: string;
+  now: Date;
+  expiresAt: Date;
+}
+
+export type CreateGoogleAttemptOutcome =
+  | { outcome: 'created'; expiresAt: Date }
+  | { outcome: 'limit_exceeded' }
+  | { outcome: 'context_invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
+export type GoogleClaimBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | { kind: 'link'; sessionId: string; userId: string };
+
+export interface ClaimGoogleAttemptInput {
+  stateDigest: string;
+  binding: GoogleClaimBinding;
+  now: Date;
+}
+
+export type ClaimGoogleAttemptOutcome =
+  | {
+      outcome: 'claimed';
+      nonce: string;
+      encryptedVerifier: string;
+      linkRevision: number | null;
+      expiresAt: Date;
+    }
+  | { outcome: 'invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
+export interface PublishGoogleCompletionInput {
+  stateDigest: string;
+  completionDigest: string;
+  identity: GoogleIdentity;
+  observeLink: boolean;
+  now: Date;
+  completionExpiresAt: Date;
+}
+
+export type PublishGoogleCompletionOutcome =
+  | { outcome: 'published'; expiresAt: Date }
+  | { outcome: 'invalid' };
+
+export type GoogleConsumeBinding =
+  | { kind: 'sign_in'; contextDigest: string }
+  | {
+      kind: 'link';
+      sessionId: string;
+      userId: string;
+      securityVersion: number;
+      linkRevision: number;
+    };
+
+export interface ConsumeGoogleCompletionInput {
+  completionDigest: string;
+  binding: GoogleConsumeBinding;
+  now: Date;
+}
+
+export type ConsumeGoogleCompletionOutcome =
+  | { outcome: 'consumed'; proof: GoogleCompletionProof }
+  | { outcome: 'invalid' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'revision_changed' };
+
+export interface CompleteGoogleSignInInput {
+  completionDigest: string;
+  contextDigest: string;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type CompleteGoogleSignInOutcome =
+  | { outcome: 'signed_in' | 'signed_up'; user: User; session: UserSession }
+  | { outcome: 'context_expired' }
+  | { outcome: 'flow_invalid' }
+  | { outcome: 'email_required' }
+  | { outcome: 'email_in_use' };
+
+export interface CompleteGoogleLinkInput {
+  completionDigest: string;
+  sessionId: string;
+  userId: string;
+  securityVersion: number;
+  now: Date;
+}
+
+export type CompleteGoogleLinkOutcome =
+  | { outcome: 'linked' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'flow_invalid' }
+  | { outcome: 'link_conflict' };
+
+export interface UnlinkGoogleInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  now: Date;
+}
+
+export type UnlinkGoogleOutcome =
+  | { outcome: 'unlinked' }
+  | { outcome: 'session_invalid' }
+  | { outcome: 'password_required' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -86,7 +348,6 @@ export interface MockPaymentResult {
 export interface ServiceReader {
   findUserById(id: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
-  findUserByRefreshTokenHash(refreshTokenHash: string): Promise<User | null>;
   findApiKeyByKeyId(keyId: string): Promise<ApiKey | null>;
   findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
   findAllTiers(): Promise<Tier[]>;
@@ -106,11 +367,14 @@ export interface ServiceReader {
     limit: number,
     offset: number
   ): Promise<CreditTransaction[]>;
+  findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
+  findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
+  findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
 }
 
 export interface ServiceStore {
   withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T>;
-  createUser(email: string, passwordHash: string): Promise<User>;
+  createUser(email: string, passwordHash: string | null): Promise<User>;
   createApiKey(
     userId: string,
     keyId: string,
@@ -120,7 +384,12 @@ export interface ServiceStore {
     expiresAt: Date | null
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
-  updateRefreshToken(userId: string, refreshTokenHash: string, expiresAt: Date): Promise<void>;
+  revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;
+  rotateOwnedApiKey(
+    userId: string,
+    id: string,
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+  ): Promise<RotateOwnedApiKeyResult>;
   createCreditTransaction(
     userId: string,
     amount: number,
@@ -140,4 +409,37 @@ export interface ServiceStore {
     referenceId: string
   ): Promise<CreditDeductionResult>;
   applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
+  createSession(input: NewSession): Promise<UserSession>;
+  resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
+  renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null>;
+  revokeSession(
+    id: string,
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date
+  ): Promise<SessionRevokeResult>;
+  revokeAllSessions(userId: string, reason: SessionRevocationReason, now: Date): Promise<void>;
+  listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
+  createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
+  findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
+  findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null>;
+  consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
+  hasGoogleIdentity(userId: string): Promise<boolean>;
+  signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome>;
+  findUserByEmail(email: string): Promise<User | null>;
+  signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome>;
+  addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome>;
+  changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome>;
+  createGoogleAttempt(input: CreateGoogleAttemptInput): Promise<CreateGoogleAttemptOutcome>;
+  claimGoogleAttempt(input: ClaimGoogleAttemptInput): Promise<ClaimGoogleAttemptOutcome>;
+  publishGoogleCompletion(
+    input: PublishGoogleCompletionInput
+  ): Promise<PublishGoogleCompletionOutcome>;
+  consumeGoogleCompletion(
+    input: ConsumeGoogleCompletionInput
+  ): Promise<ConsumeGoogleCompletionOutcome>;
+  completeGoogleSignIn(input: CompleteGoogleSignInInput): Promise<CompleteGoogleSignInOutcome>;
+  completeGoogleLink(input: CompleteGoogleLinkInput): Promise<CompleteGoogleLinkOutcome>;
+  unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
+  deleteGoogleAttempt(stateDigest: string): Promise<void>;
 }

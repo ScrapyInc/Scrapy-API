@@ -4,31 +4,18 @@ import { test } from 'node:test';
 import type { AppConfig } from '../../src/config.ts';
 import { buildApp } from '../../src/app.ts';
 import { BODY_LIMIT_BYTES } from '../../src/http/errors.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 
 function testConfig(): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
+  return createTestConfig({
     logLevel: 'info',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
     githubRepository: 'osherz80/Scrapy-API',
     githubWorkflowId: 'refresh.yml',
     githubRef: 'refs/heads/main',
     githubToken: 't'.repeat(24),
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  });
 }
 
 function appWithLog() {
@@ -71,7 +58,7 @@ test('unknown routes use the stable error body', async () => {
   await app.close();
 });
 
-test('malformed JSON and oversize bodies are validation errors', async () => {
+test('malformed JSON is a validation error and oversize bodies are 413', async () => {
   const { app } = appWithLog();
   app.post('/__test/body', {
     schema: {
@@ -110,7 +97,10 @@ test('malformed JSON and oversize bodies are validation errors', async () => {
     headers: { 'content-type': 'application/json' },
     payload: `{"ok":true,"blob":"${'x'.repeat(BODY_LIMIT_BYTES)}"}`,
   });
-  assert.equal(oversized.statusCode, 400);
-  assert.equal(oversized.json<{ error: { message: string } }>().error.message, 'request body exceeds 64 KiB');
+  assert.equal(oversized.statusCode, 413);
+  assert.deepEqual(oversized.json<{ error: { code: string; message: string } }>().error, {
+    code: 'PAYLOAD_TOO_LARGE',
+    message: 'Request body too large',
+  });
   await app.close();
 });

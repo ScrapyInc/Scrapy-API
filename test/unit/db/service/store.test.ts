@@ -19,9 +19,11 @@ function createMockLogger(): Logger {
 interface MockUser {
   id: string;
   email: string;
-  passwordHash: string;
-  refreshTokenHash: string | null;
-  refreshTokenExpiresAt: Date | null;
+  passwordHash: string | null;
+  securityVersion: number;
+  googleLinkRevision: number;
+  fullName: string | null;
+  avatarUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -93,8 +95,10 @@ function createMockPool() {
       id: user.id,
       email: user.email,
       password_hash: user.passwordHash,
-      refresh_token_hash: user.refreshTokenHash,
-      refresh_token_expires_at: user.refreshTokenExpiresAt,
+      security_version: user.securityVersion,
+      google_link_revision: user.googleLinkRevision,
+      full_name: user.fullName,
+      avatar_url: user.avatarUrl,
       created_at: user.createdAt,
       updated_at: user.updatedAt,
     };
@@ -185,8 +189,10 @@ query(sql: string, params?: any[]) {
           id,
           email,
           passwordHash,
-          refreshTokenHash: null,
-          refreshTokenExpiresAt: null,
+          securityVersion: 0,
+          googleLinkRevision: 0,
+          fullName: null,
+          avatarUrl: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -231,20 +237,6 @@ query(sql: string, params?: any[]) {
         if (apiKey) {
           apiKey.isActive = false;
           apiKey.revokedAt = new Date();
-        }
-        return { rows: [] };
-      }
-
-      // UPDATE users SET refresh_token_hash
-      if (normalizedSql.includes('update users set refresh_token_hash')) {
-        const refreshTokenHash = params?.[0];
-        const expiresAt = params?.[1];
-        const userId = params?.[2];
-        const user = users.get(userId);
-        if (user) {
-          user.refreshTokenHash = refreshTokenHash;
-          user.refreshTokenExpiresAt = expiresAt;
-          user.updatedAt = new Date();
         }
         return { rows: [] };
       }
@@ -338,16 +330,6 @@ query(sql: string, params?: any[]) {
         return { rows: user ? [toDbUser(user)] : [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from users') && normalizedSql.includes('where refresh_token_hash =')) {
-        const hash = params?.[0];
-        for (const user of users.values()) {
-          if (user.refreshTokenHash === hash) {
-            return { rows: [toDbUser(user)] };
-          }
-        }
-        return { rows: [] };
-      }
-
       if (normalizedSql.includes('select') && normalizedSql.includes('from api_keys') && normalizedSql.includes('where key_id =')) {
         const keyId = params?.[0];
         const apiKey = apiKeysByKeyId.get(keyId);
@@ -423,7 +405,17 @@ test('PgServiceStore.createUser creates user with password hash', async () => {
   assert.ok(user.id);
   assert.equal(user.email, 'test@example.com');
   assert.equal(user.passwordHash, 'hashed-password');
-  assert.equal(user.refreshTokenHash, null);
+  assert.equal(user.securityVersion, 0);
+  assert.equal(user.googleLinkRevision, 0);
+});
+
+test('PgServiceStore.createUser accepts a password-less Google account', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+
+  const user = await store.createUser('google@example.com', null);
+
+  assert.equal(user.passwordHash, null);
 });
 
 test('PgServiceStore.createUser gives new users the free tier', async () => {
@@ -501,22 +493,6 @@ test('PgServiceStore.revokeApiKey marks key as revoked', async () => {
   assert.ok(revoked);
   assert.equal(revoked?.isActive, false);
   assert.ok(revoked?.revokedAt);
-});
-
-test('PgServiceStore.updateRefreshToken updates user refresh token', async () => {
-  const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
-
-  const user = await store.createUser('test@example.com', 'hashed-password');
-  assert.equal(user.refreshTokenHash, null);
-
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await store.updateRefreshToken(user.id, 'newhash', expiresAt);
-
-  const updated = await store.withSnapshot(async (reader) => reader.findUserById(user.id));
-  assert.ok(updated);
-  assert.equal(updated?.refreshTokenHash, 'newhash');
-  assert.ok(updated?.refreshTokenExpiresAt);
 });
 
 test('PgServiceStore.createCreditTransaction creates transaction record', async () => {

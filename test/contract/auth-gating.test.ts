@@ -4,6 +4,7 @@ import type pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -11,27 +12,7 @@ import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { RefreshStore } from '../../src/refresh/store.ts';
 
 function config(): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  return createTestConfig();
 }
 
 function fakeServicePool(): pg.Pool {
@@ -113,8 +94,22 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
   const openApi = await app.inject({ method: 'GET', url: '/openapi.json' });
   assert.equal(openApi.statusCode, 200);
 
-  const signup = await app.inject({ method: 'POST', url: '/v1/auth/signup', payload: {} });
-  assert.equal(signup.statusCode, 400);
+  // Key routes are mounted only with a service store. This app has none,
+  // so they 404 here; session behavior is covered in auth/keys.test.ts.
+  const removed = [
+    { method: 'POST', url: '/v1/auth/signup' },
+    { method: 'POST', url: '/v1/auth/login' },
+    { method: 'POST', url: '/v1/auth/refresh' },
+    { method: 'POST', url: '/v1/auth/keys' },
+    { method: 'GET', url: '/v1/auth/keys' },
+    { method: 'POST', url: '/v1/auth/keys/abc/revoke' },
+    { method: 'POST', url: '/v1/auth/keys/abc/rotate' },
+  ] as const;
+  for (const request of removed) {
+    const response = await app.inject(request);
+    assert.equal(response.statusCode, 404, `${request.method} ${request.url} is removed`);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'NOT_FOUND');
+  }
 
   const tiers = await app.inject({ method: 'GET', url: '/v1/billing/tiers' });
   assert.equal(tiers.statusCode, 200);

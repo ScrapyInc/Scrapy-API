@@ -11,6 +11,7 @@ import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { hashPassword } from '../../src/auth/password.ts';
 import { buildApp } from '../../src/app.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
@@ -56,7 +57,6 @@ function fakeRedis(): RedisInstance {
 }
 
 before(async () => {
-  process.env.JWT_SECRET ??= 'test-jwt-secret-32-characters-minimum';
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
 
   const catalogUrl = await localTestDatabase();
@@ -82,21 +82,7 @@ before(async () => {
       path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
       'utf-8'
     );
-    const sandboxMigration = readFileSync(
-      path.join(
-        __dirname,
-        '..',
-        '..',
-        'src',
-        'db',
-        'service',
-        'migrations',
-        '001_sandbox_payments.sql'
-      ),
-      'utf-8'
-    );
     await schemaPool.query(schema);
-    await schemaPool.query(sandboxMigration);
   } finally {
     await schemaPool.end();
   }
@@ -128,28 +114,12 @@ before(async () => {
     null
   );
 
-  const config: AppConfig = {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
+  const config: AppConfig = createTestConfig({
     databaseUrl: catalogUrl,
     serviceDatabaseUrl: productionServiceUrl,
-    redisUrl: 'redis://localhost:6379',
     apiKeyPepper: process.env.API_KEY_PEPPER!,
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
     sandboxPayments: { enabled: true, serviceDatabaseUrl: sandboxUrl },
-  };
+  });
 
   const metering: MeteringDeps = {
     servicePool: sandboxPool,

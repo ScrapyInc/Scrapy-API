@@ -4,11 +4,15 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { generateApiKey } from '../../../src/auth/api-keys.ts';
+import { hashPassword } from '../../../src/auth/password.ts';
 import { buildApp } from '../../../src/app.ts';
 import type { AppConfig } from '../../../src/config.ts';
 import { createServicePool } from '../../../src/db/service/index.ts';
+import { PgServiceStore } from '../../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+export { createTestConfig } from '../../fixtures/config.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -24,39 +28,13 @@ export function loadEnvFile(): void {
       if (trimmed && !trimmed.startsWith('#')) {
         const [key, ...valueParts] = trimmed.split('=');
         if (key && valueParts.length > 0) {
-          process.env[key.trim()] = valueParts.join('=').trim();
+          process.env[key.trim()] ??= valueParts.join('=').trim();
         }
       }
     }
   } catch {
     // Fall back to the ambient environment.
   }
-}
-
-export function createTestConfig(): AppConfig {
-  return {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: process.env.DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl:
-      process.env.SERVICE_DATABASE_URL ??
-      'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-    apiKeyPepper: process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
 }
 
 export function createTestApp(servicePool: pg.Pool, config: AppConfig): FastifyInstance {
@@ -85,48 +63,35 @@ export async function cleanupBillingTestData(pool: pg.Pool, prefix: string): Pro
 export interface TestDeveloper {
   userId: string;
   email: string;
-  token: string;
   apiKey: string;
 }
 
 export async function createDeveloper(
-  app: FastifyInstance,
+  pool: pg.Pool,
   email: string
 ): Promise<TestDeveloper> {
-  const signup = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email, password: TEST_PASSWORD },
-  });
-  if (signup.statusCode !== 201) {
-    throw new Error(`signup failed: ${signup.statusCode} ${signup.body}`);
-  }
-
-  const login = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/login',
-    payload: { email, password: TEST_PASSWORD },
-  });
-  if (login.statusCode !== 200) {
-    throw new Error(`login failed: ${login.statusCode} ${login.body}`);
-  }
-  const loginBody = login.json<{ token: string; user: { id: string } }>();
-
-  const keyResponse = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys',
-    headers: { authorization: `Bearer ${loginBody.token}` },
-    payload: { key_type: 'live' },
-  });
-  if (keyResponse.statusCode !== 201) {
-    throw new Error(`create key failed: ${keyResponse.statusCode} ${keyResponse.body}`);
-  }
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+  const store = new PgServiceStore(pool, logger);
+  const user = await store.createUser(email, await hashPassword(TEST_PASSWORD));
+  const generated = generateApiKey('live');
+  await store.createApiKey(
+    user.id,
+    generated.keyId,
+    generated.keyType,
+    generated.keyLast4,
+    generated.keyHash,
+    null
+  );
 
   return {
-    userId: loginBody.user.id,
+    userId: user.id,
     email,
-    token: loginBody.token,
-    apiKey: keyResponse.json<{ plaintext: string }>().plaintext,
+    apiKey: generated.plaintext,
   };
 }
 

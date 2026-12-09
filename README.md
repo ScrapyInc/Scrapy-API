@@ -25,7 +25,7 @@ This service owns no schema and has no migration command. It reads the scraper-o
 
 ## Configuration
 
-Copy `.env.example` only as a name checklist. The only value required to boot is `DATABASE_URL`. This version has no `SEARCH_API_KEY`, no `ADMIN_API_KEY`, and no separate database roles. A non-local database URL must not use `sslmode=disable`.
+Copy `.env.example` only as a name checklist. Boot requires `DATABASE_URL`, `SERVICE_DATABASE_URL`, `REDIS_URL`, and `API_KEY_PEPPER`, plus the console auth variables below. This version has no `SEARCH_API_KEY`, no `ADMIN_API_KEY`, and no separate database roles. A non-local database URL must not use `sslmode=disable`.
 
 If the database uses a CA outside Node's default trust store, provision its CA certificate and set `DATABASE_SSLROOTCERT=certs/supabase-ca.crt` in `.env`. Use the same certificate as the scraper. Relative paths resolve from the process working directory; absolute paths also work. The API enforces certificate and hostname verification for remote databases, including when the URL contains `sslmode=require`. It also supports a URL `sslrootcert` when the environment setting is absent. Certificate files under `certs/` are ignored by Git.
 
@@ -52,9 +52,29 @@ These four are required together only for dispatch:
 
 Optional values default to a 48-hour stale window, 60 search requests per minute, 5 refresh triggers per minute, a 15-second database statement timeout, a 30-second request budget, and database concurrency of 2. `LOG_ENV=production` forces the log level to at least `info`.
 
+## Console authentication
+
+The console uses an opaque session cookie. There is no JWT and no `/v1/auth/login` or `/v1/auth/refresh` route. Search, refresh, and billing top-up still require a bearer API key. A session cookie cannot call those routes, and an API key cannot call console routes.
+
+| Name | Purpose |
+| --- | --- |
+| `REDIS_URL` | Sign-in and credential-write limits. The process refuses to start when Redis is unreachable. |
+| `APP_ORIGIN` | Exact console origin, with no path or trailing slash. Local development uses `http://localhost:5173`. Production uses `https://scrapy-dev.pages.dev`. |
+| `TRUST_PROXY` | Set to `1` on Render so the first `X-Forwarded-For` hop is the client. Leave it unset or `false` locally. |
+| `AUTH_RATE_LIMIT_KEY_SECRET` | At least 32 characters. HMAC key for the per-account limiter. The raw email is never stored in Redis. |
+| `GOOGLE_CLIENT_ID` | Google OAuth client id. |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret. |
+| `GOOGLE_OAUTH_FLOW_KEY` | 32 bytes, as 64 hex characters or 43 unpadded base64url characters. Encrypts the PKCE verifier. |
+
+The Google redirect URI is `${APP_ORIGIN}/v1/auth/google/callback`. Register that exact URI for production and for local development.
+
+Reset the service database by dropping it and applying `src/db/service/schema.sql`. Do not migrate, backfill, or restore old accounts, sessions, API keys, or credit rows. Users sign up again and issue new keys.
+
+A timer every 60 seconds deletes expired pre-auth contexts, expired Google attempts, and sessions whose effective expiry is more than 30 days old. A cleanup failure is logged as `session_cleanup_failed` and does not stop the process.
+
 ## HTTP
 
-There is no bearer token. `GET /openapi.json` lists the routes.
+Search and refresh use a developer API key. Console routes use the session cookie. `GET /openapi.json` lists both.
 
 | Method | Path | Result |
 | --- | --- | --- |

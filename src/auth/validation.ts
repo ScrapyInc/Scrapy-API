@@ -1,0 +1,168 @@
+import { HttpError } from '../http/errors.ts';
+
+const EMAIL_PATTERN =
+  /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+.-]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+const EMAIL_MAX = 254;
+const FULL_NAME_MAX = 120;
+const PASSWORD_MIN = 10;
+const PASSWORD_MAX = 128;
+
+export interface SignupInput {
+  email: string;
+  password: string;
+  fullName: string | null;
+}
+
+function invalid(path: string, message: string): HttpError {
+  return new HttpError(400, 'VALIDATION_ERROR', message, [{ path }]);
+}
+
+/** Trim + lowercase + a pragmatic `.email()` equivalent. */
+export function tryParseEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  if (email.length === 0 || email.length > EMAIL_MAX || !EMAIL_PATTERN.test(email)) {
+    return null;
+  }
+  return email;
+}
+
+export function parseEmail(value: unknown): string {
+  const email = tryParseEmail(value);
+  if (email === null) {
+    throw invalid('email', 'Invalid email');
+  }
+  return email;
+}
+
+/** Length is checked on the exact string; bytes are hashed without trimming. */
+export function parsePassword(
+  value: unknown,
+  min: number = PASSWORD_MIN,
+  max: number = PASSWORD_MAX,
+  path: string = 'password'
+): string {
+  if (typeof value !== 'string' || value.length < min || value.length > max) {
+    throw invalid(path, `Password must be ${min} to ${max} characters`);
+  }
+  return value;
+}
+
+export function parseFullName(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw invalid('fullName', 'Invalid full name');
+  const fullName = value.trim();
+  if (fullName.length < 1 || fullName.length > FULL_NAME_MAX || /[<>]/.test(fullName)) {
+    throw invalid('fullName', 'Invalid full name');
+  }
+  return fullName;
+}
+
+export function parseSignupBody(body: unknown): SignupInput {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  return {
+    email: parseEmail(record.email),
+    password: parsePassword(record.password),
+    fullName: parseFullName(record.fullName),
+  };
+}
+
+export function parseSigninBody(body: unknown): { email: string; password: string } {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  return {
+    email: parseEmail(record.email),
+    password: parsePassword(record.password, 1, PASSWORD_MAX),
+  };
+}
+
+function strictBody(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) {
+      throw invalid(key, 'Unknown field');
+    }
+  }
+  return record;
+}
+
+export function parsePasswordAddBody(body: unknown): { newPassword: string } {
+  const record = strictBody(body, ['newPassword']);
+  return {
+    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
+  };
+}
+
+export function parsePasswordChangeBody(body: unknown): {
+  currentPassword: string;
+  newPassword: string;
+} {
+  const record = strictBody(body, ['currentPassword', 'newPassword']);
+  return {
+    currentPassword: parsePassword(record.currentPassword, 1, PASSWORD_MAX, 'currentPassword'),
+    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
+  };
+}
+
+export type GoogleFlowPurpose = 'sign_in' | 'link';
+
+export function parseGoogleStartBody(body: unknown): { purpose: GoogleFlowPurpose } {
+  const record = strictBody(body, ['purpose']);
+  if (record.purpose !== 'sign_in' && record.purpose !== 'link') {
+    throw invalid('purpose', 'Purpose must be sign_in or link');
+  }
+  return { purpose: record.purpose };
+}
+
+export function parseGoogleCompleteBody(body: unknown): {
+  completionId: string;
+  purpose: GoogleFlowPurpose;
+} {
+  const record = strictBody(body, ['completionId', 'purpose']);
+  if (
+    typeof record.completionId !== 'string' ||
+    !/^[A-Za-z0-9_-]{43}$/.test(record.completionId)
+  ) {
+    throw invalid('completionId', 'Invalid completion id');
+  }
+  let purpose: GoogleFlowPurpose = 'sign_in';
+  if (record.purpose !== undefined) {
+    if (record.purpose !== 'sign_in' && record.purpose !== 'link') {
+      throw invalid('purpose', 'Purpose must be sign_in or link');
+    }
+    purpose = record.purpose;
+  }
+  return { completionId: record.completionId, purpose };
+}
+
+export interface GoogleCallbackQuery {
+  state: string;
+  code?: string;
+  error?: string;
+}
+
+export function parseGoogleCallbackQuery(query: unknown): GoogleCallbackQuery | null {
+  if (query === null || typeof query !== 'object' || Array.isArray(query)) {
+    return null;
+  }
+  const record = query as Record<string, unknown>;
+  if (typeof record.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(record.state)) {
+    return null;
+  }
+  const parsed: GoogleCallbackQuery = { state: record.state };
+  if (typeof record.code === 'string' && record.code.length >= 1 && record.code.length <= 2048) {
+    parsed.code = record.code;
+  }
+  if (typeof record.error === 'string' && record.error.length >= 1 && record.error.length <= 128) {
+    parsed.error = record.error;
+  }
+  return parsed;
+}

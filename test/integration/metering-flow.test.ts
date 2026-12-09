@@ -7,17 +7,19 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 
+import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { buildApp } from '../../src/app.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
 import { createServicePool } from '../../src/db/pool.ts';
+import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
-const PASSWORD = 'password123';
 const TIER_ID = `integration_metering_${process.pid}`;
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,6 +27,7 @@ const __dirname = path.dirname(__filename);
 
 let app: FastifyInstance;
 let servicePool: pg.Pool;
+let store: PgServiceStore;
 let redis: CountingRedis;
 
 interface CountingRedis extends RedisInstance {
@@ -113,7 +116,6 @@ const catalog: CatalogStore = {
 };
 
 before(async () => {
-  process.env.JWT_SECRET ??= 'test-jwt-secret-32-characters-minimum';
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
 
   const catalogUrl = await localTestDatabase();
@@ -163,28 +165,12 @@ before(async () => {
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
+  store = new PgServiceStore(servicePool, logger);
 
-  const config: AppConfig = {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
+  const config: AppConfig = createTestConfig({
     databaseUrl: catalogUrl,
     serviceDatabaseUrl: serviceUrl,
-    redisUrl: 'redis://localhost:6379',
-    apiKeyPepper: 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  };
+  });
 
   app = buildApp({
     config,
@@ -203,33 +189,21 @@ after(async () => {
   await stopLocalTestDatabase();
 });
 
-test('signup → login → key → top-up → capped searches settle credits and ledger entries', async () => {
+test('tier caps and credits settle through search', async () => {
   const email = `metering-flow-${process.pid}@example.com`;
+  const user = await store.createUser(email, null);
+  const userId = user.id;
 
-  const signup = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email, password: PASSWORD },
-  });
-  assert.equal(signup.statusCode, 201);
-  const userId = signup.json<{ user: { id: string } }>().user.id;
-
-  const login = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  assert.equal(login.statusCode, 200);
-  const token = login.json<{ token: string }>().token;
-
-  const keyResponse = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys',
-    headers: { authorization: `Bearer ${token}` },
-    payload: { key_type: 'live' },
-  });
-  assert.equal(keyResponse.statusCode, 201);
-  const apiKey = keyResponse.json<{ plaintext: string }>().plaintext;
+  const generated = generateApiKey('live');
+  await store.createApiKey(
+    userId,
+    generated.keyId,
+    generated.keyType,
+    generated.keyLast4,
+    generated.keyHash,
+    null
+  );
+  const apiKey = generated.plaintext;
   const headers = { authorization: `Bearer ${apiKey}` };
 
   await servicePool.query('UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2', [TIER_ID, userId]);

@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 
+import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { PgCatalog } from './db/catalog.ts';
@@ -75,10 +76,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     metering: meteringDeps,
   });
 
+  const stopCleanup = startSessionCleanup(activeServicePool, logger);
+
   let closing = false;
   const shutdown = async (): Promise<void> => {
     if (closing) return;
     closing = true;
+    stopCleanup();
     await app.close();
     await catalogPool.end();
     await servicePool.end();

@@ -1,56 +1,88 @@
-import type { FastifyInstance } from 'fastify';
-import { HttpError } from '../../http/errors.ts';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+
+import {
+  deviceLabelForUserAgent,
+  digestSessionSecret,
+  generateSessionSecret,
+  sessionTimes,
+} from '../../auth/session.ts';
 import { hashPassword } from '../../auth/password.ts';
-import { signAccessToken, signRefreshToken } from '../../auth/tokens.ts';
-import { createServiceStore } from '../../db/service/index.ts';
-import type pg from 'pg';
-import type { Logger } from '../../logger/types.ts';
+import {
+  clearContextCookie,
+  sessionCookie,
+} from '../../auth/session-http.ts';
+import { parseSignupBody } from '../../auth/validation.ts';
+import type { ServiceStore } from '../../db/service/types.ts';
+import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import { HttpError } from '../../http/errors.ts';
+import { appendSetCookie } from '../../http/set-cookie.ts';
+import { requireCredentialBinding, type CredentialBindingDeps } from './binding.ts';
+import { toSessionUser } from './session-view.ts';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MIN_PASSWORD_LENGTH = 8;
-
-export function registerSignup(app: FastifyInstance, servicePool: pg.Pool, logger: Logger): void {
-  app.post<{
-    Body: { email: string; password: string };
-  }>('/v1/auth/signup', async (request, reply) => {
-    const { email, password } = request.body;
-
-    if (!email || !EMAIL_REGEX.test(email)) {
-      throw new HttpError(400, 'INVALID_EMAIL', 'Invalid email format');
-    }
-
-    if (!password || password.length < MIN_PASSWORD_LENGTH) {
-      throw new HttpError(400, 'WEAK_PASSWORD', `Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
-    }
-
-    const store = createServiceStore(servicePool, logger);
-
-    // Check if user already exists
-    const existingUser = await store.withSnapshot(async (reader) => reader.findUserByEmail(email));
-    if (existingUser) {
-      throw new HttpError(409, 'EMAIL_EXISTS', 'Email already registered');
-    }
-
-    // Hash password and create user
-    const passwordHash = await hashPassword(password);
-    let user;
-    try {
-      console.log('Attempting to create user:', email);
-      user = await store.createUser(email, passwordHash);
-      console.log('User created:', user.id);
-    } catch (err) {
-      console.error('Failed to create user:', err);
-      throw err;
-    }
-
-    // Issue tokens
-    const token = await signAccessToken(user.id, user.email, 'free');
-    const refreshToken = await signRefreshToken(user.id);
-
-    return reply.status(201).send({
-      user: { id: user.id, email: user.email, tier: 'free' },
-      token,
-      refreshToken,
-    });
-  });
+export interface WriteLimiter {
+  take(ip: string): Promise<void>;
 }
+
+export interface SignupRouteDeps extends CredentialBindingDeps {
+  store: ServiceStore;
+  now: () => Date;
+  writeLimiter: WriteLimiter;
+}
+
+export function registerSignupRoute(app: FastifyInstance, deps: SignupRouteDeps): void {
+  app.post(
+    '/v1/auth/signup',
+    { bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest, reply) => {
+      setNoStore(reply);
+      await deps.writeLimiter.take(request.ip);
+
+      const binding = await requireCredentialBinding(request, reply, deps);
+      const input = parseSignupBody(request.body);
+
+      const passwordHash = await hashPassword(input.password);
+      const now = deps.now();
+      const times = sessionTimes(now);
+      const secret = generateSessionSecret();
+
+      const result = await deps.store.signupWithPassword({
+        email: input.email,
+        passwordHash,
+        fullName: input.fullName,
+        contextDigest: binding.kind === 'context' ? digestSessionSecret(binding.secret) : null,
+        secretDigest: digestSessionSecret(secret),
+        deviceLabel: deviceLabelForUserAgent(request.headers['user-agent']),
+        now,
+        idleExpiresAt: times.idleExpiresAt,
+        absoluteExpiresAt: times.absoluteExpiresAt,
+      });
+
+      if (result.outcome === 'email_conflict') {
+        throw new HttpError(409, 'CONFLICT', 'Email is already registered');
+      }
+      if (result.outcome === 'context_changed') {
+        throw new HttpError(
+          409,
+          'AUTH_CONTEXT_CHANGED',
+          'Browser context changed. Try again.'
+        );
+      }
+
+      appendSetCookie(reply, sessionCookie(deps.config, secret, result.session));
+      appendSetCookie(reply, clearContextCookie(deps.config));
+      reply.code(201);
+      return { user: toSessionUser(result.user) };
+    }
+  );
+}
+
+/** Fail closed when Redis is not wired: credential writes are unavailable. */
+export const unavailableWriteLimiter: WriteLimiter = {
+  async take(): Promise<void> {
+    throw new HttpError(
+      503,
+      'SERVICE_UNAVAILABLE',
+      'Credential changes are temporarily unavailable.'
+    );
+  },
+};

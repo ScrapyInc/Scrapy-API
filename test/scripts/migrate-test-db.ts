@@ -2,34 +2,49 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { loadConfig } from '../../src/config.ts';
 
 const { Pool } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+const RESET_SQL = `DROP TABLE IF EXISTS
+  google_attempts,
+  user_sessions,
+  pre_auth_contexts,
+  google_identities,
+  sandbox_payments,
+  credit_transactions,
+  credit_balances,
+  api_keys,
+  users,
+  tiers
+CASCADE;`;
+
 async function migrateTestDatabases(): Promise<void> {
-  // Load .env file if it exists
   loadEnvFile();
 
-  const config = loadConfig(process.env);
+  const serviceDatabaseUrl = process.env.SERVICE_DATABASE_URL;
+  if (!serviceDatabaseUrl) {
+    throw new Error('SERVICE_DATABASE_URL is required');
+  }
 
-  // Apply schema to service database
   const schemaPath = join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql');
   const schema = readFileSync(schemaPath, 'utf-8');
 
   const servicePool = new Pool({
-    connectionString: config.serviceDatabaseUrl,
+    connectionString: serviceDatabaseUrl,
     max: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
-    ssl: config.serviceDatabaseUrl.includes('localhost') ? undefined : { rejectUnauthorized: true },
+    ssl: /(?:localhost|127\.0\.0\.1|\[::1\])/.test(serviceDatabaseUrl) ? undefined : { rejectUnauthorized: true },
   });
 
-  console.log('Applying service database schema...');
+  console.log('Dropping the disposable service schema...');
   const client = await servicePool.connect();
   try {
+    await client.query(RESET_SQL);
+    console.log('Applying the fresh service schema...');
     await client.query(schema);
     console.log('Service database schema applied successfully.');
   } catch (error) {
@@ -42,7 +57,7 @@ async function migrateTestDatabases(): Promise<void> {
 }
 
 function loadEnvFile(): void {
-  const envPath = join(__dirname, '..', '.env');
+  const envPath = join(__dirname, '..', '..', '.env');
   try {
     const envContent = readFileSync(envPath, 'utf-8');
     for (const line of envContent.split('\n')) {
@@ -50,7 +65,7 @@ function loadEnvFile(): void {
       if (trimmed && !trimmed.startsWith('#')) {
         const [key, ...valueParts] = trimmed.split('=');
         if (key && valueParts.length > 0) {
-          process.env[key.trim()] = valueParts.join('=').trim();
+          process.env[key.trim()] ??= valueParts.join('=').trim();
         }
       }
     }

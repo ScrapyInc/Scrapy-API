@@ -18,6 +18,16 @@ export interface SandboxPaymentConfig {
   serviceDatabaseUrl: string;
 }
 
+/** Cookie-session auth settings; every runtime config has them. */
+export interface AuthConfig {
+  appOrigin: string;
+  trustProxy: boolean | number;
+  authRateLimitKeySecret: string;
+  googleClientId: string;
+  googleClientSecret: string;
+  googleOAuthFlowKey: Buffer;
+}
+
 export interface AppConfig {
   port: number;
   host: '0.0.0.0';
@@ -40,6 +50,7 @@ export interface AppConfig {
   refreshRateLimitPerMinute: number;
   dbConcurrency: number;
   sandboxPayments?: SandboxPaymentConfig;
+  auth: AuthConfig;
 }
 
 export class ConfigError extends Error {
@@ -59,7 +70,7 @@ export class ConfigError extends Error {
   }
 }
 
-const REQUIRED = ['DATABASE_URL', 'SERVICE_DATABASE_URL', 'REDIS_URL', 'API_KEY_PEPPER', 'JWT_SECRET'] as const;
+const REQUIRED = ['DATABASE_URL', 'SERVICE_DATABASE_URL', 'REDIS_URL', 'API_KEY_PEPPER'] as const;
 
 const GITHUB_SETTINGS = [
   'GITHUB_REPOSITORY',
@@ -121,6 +132,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const github = readGithubSettings(env, missing, invalid);
   const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
   const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
+  const auth = readAuthConfig(env, production, missing, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -143,6 +155,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
+    auth,
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
@@ -376,6 +389,100 @@ function readNumber<Fallback extends number | undefined>(
     return fallback;
   }
   return parsed;
+}
+
+function readAuthConfig(
+  env: Env,
+  production: boolean,
+  missing: string[],
+  invalid: string[],
+): AuthConfig {
+  const appOrigin = readAppOrigin(env.APP_ORIGIN, production, missing, invalid);
+  const trustProxy = readTrustProxy(env.TRUST_PROXY, invalid);
+
+  if (!present(env.AUTH_RATE_LIMIT_KEY_SECRET)) missing.push('AUTH_RATE_LIMIT_KEY_SECRET');
+  const authRateLimitKeySecret =
+    readSecret(env.AUTH_RATE_LIMIT_KEY_SECRET, 'AUTH_RATE_LIMIT_KEY_SECRET', 32, invalid) ?? '';
+
+  if (!present(env.GOOGLE_CLIENT_ID)) missing.push('GOOGLE_CLIENT_ID');
+  const googleClientId = present(env.GOOGLE_CLIENT_ID) ? env.GOOGLE_CLIENT_ID : '';
+  if (!present(env.GOOGLE_CLIENT_SECRET)) missing.push('GOOGLE_CLIENT_SECRET');
+  const googleClientSecret = present(env.GOOGLE_CLIENT_SECRET) ? env.GOOGLE_CLIENT_SECRET : '';
+  const googleOAuthFlowKey = readGoogleFlowKey(env.GOOGLE_OAUTH_FLOW_KEY, missing, invalid);
+
+  return {
+    appOrigin,
+    trustProxy,
+    authRateLimitKeySecret,
+    googleClientId,
+    googleClientSecret,
+    googleOAuthFlowKey,
+  };
+}
+
+function readAppOrigin(
+  value: string | undefined,
+  production: boolean,
+  missing: string[],
+  invalid: string[],
+): string {
+  if (!present(value)) {
+    if (!production) return 'http://localhost:5173';
+    missing.push('APP_ORIGIN');
+    return '';
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    invalid.push('APP_ORIGIN');
+    return '';
+  }
+  const protocolAllowed = url.protocol === 'https:' || (!production && url.protocol === 'http:');
+  if (
+    !protocolAllowed ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.pathname !== '/' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.origin !== value
+  ) {
+    invalid.push('APP_ORIGIN');
+    return '';
+  }
+  return url.origin;
+}
+
+function readTrustProxy(value: string | undefined, invalid: string[]): boolean | number {
+  if (value === undefined || value === '') return false;
+  if (value === 'false' || value === '0') return false;
+  if (value === 'true') return true;
+  if (value === '1') return 1;
+  invalid.push('TRUST_PROXY');
+  return false;
+}
+
+function readGoogleFlowKey(
+  value: string | undefined,
+  missing: string[],
+  invalid: string[],
+): Buffer {
+  if (!present(value)) {
+    missing.push('GOOGLE_OAUTH_FLOW_KEY');
+    return Buffer.alloc(0);
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(value)) {
+    return Buffer.from(value, 'hex');
+  }
+  if (/^[A-Za-z0-9_-]{43}$/.test(value)) {
+    const decoded = Buffer.from(value, 'base64url');
+    if (decoded.length === 32 && decoded.toString('base64url') === value) {
+      return decoded;
+    }
+  }
+  invalid.push('GOOGLE_OAUTH_FLOW_KEY');
+  return Buffer.alloc(0);
 }
 
 function readSecret(

@@ -1,290 +1,430 @@
 import assert from 'node:assert/strict';
-import { test, before, after } from 'node:test';
-import pg from 'pg';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import type { FastifyInstance } from 'fastify';
 
 import { buildApp } from '../../../src/app.ts';
-import type { AppConfig } from '../../../src/config.ts';
+import { verifyPassword } from '../../../src/auth/password.ts';
+import { digestSessionSecret } from '../../../src/auth/session.ts';
+import type { RedisInstance } from '../../../src/db/redis.ts';
+import type { ServiceStore } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createRedisClient, validateRedisConnection } from '../../../src/db/redis.ts';
+import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import { FakeAuthStore } from './fake-store.ts';
 
-// Load .env file
-function loadEnvFile(): void {
-  const __filename = fileURLToPath(import.meta.url);
-  const __dirname = dirname(__filename);
-  const envPath = join(__dirname, '..', '..', '..', '.env');
-  try {
-    const envContent = readFileSync(envPath, 'utf-8');
-    for (const line of envContent.split('\n')) {
-      const trimmed = line.trim();
-      if (trimmed && !trimmed.startsWith('#')) {
-        const [key, ...valueParts] = trimmed.split('=');
-        if (key && valueParts.length > 0) {
-          process.env[key.trim()] = valueParts.join('=').trim();
-        }
-      }
-    }
-    console.log('Loaded .env file');
-  } catch {
-    console.log('No .env file found, using process.env');
-  }
+const NOW = new Date('2026-12-09T10:00:00.000Z');
+const LOCAL_ORIGIN = 'http://localhost:5173';
+const PROD_ORIGIN = 'https://scrapy-dev.pages.dev';
+const PASSWORD = 'correct horse battery';
+
+const OK_REDIS = {
+  async eval() {
+    return 1;
+  },
+} as unknown as RedisInstance;
+
+const DENYING_REDIS = {
+  async eval() {
+    return 0;
+  },
+} as unknown as RedisInstance;
+
+const BROKEN_REDIS = {
+  async eval(): Promise<never> {
+    throw new Error('redis is down');
+  },
+} as unknown as RedisInstance;
+
+interface Harness {
+  app: FastifyInstance;
+  store: FakeAuthStore;
 }
 
-loadEnvFile();
-
-let config: AppConfig;
-let servicePool: pg.Pool;
-let redisClient: ReturnType<typeof createRedisClient>;
-
-before(async () => {
-  config = {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: process.env.DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: process.env.SERVICE_DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-    apiKeyPepper: process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  } satisfies AppConfig;
-
-  // Parse connection string manually to avoid pg parsing issues with query params
-  const serviceUrl = new URL(config.serviceDatabaseUrl);
-  console.log('Parsed URL:', {
-    hostname: serviceUrl.hostname,
-    port: serviceUrl.port,
-    pathname: serviceUrl.pathname,
-    username: serviceUrl.username,
-    password: serviceUrl.password ? '***' : 'EMPTY',
-    search: serviceUrl.search,
+async function harness(options: {
+  origin?: string;
+  redis?: RedisInstance;
+  store?: FakeAuthStore;
+} = {}): Promise<Harness> {
+  const origin = options.origin ?? LOCAL_ORIGIN;
+  const store = options.store ?? new FakeAuthStore();
+  const app = buildApp({
+    config: createTestConfig({
+      auth: createTestAuthConfig({ appOrigin: origin }),
+    }),
+    logger: createLoggerFactory({
+      level: 'error',
+      environment: 'test',
+      version: 'test',
+      transports: [createMemoryTransport()],
+    }).create(),
+    serviceStore: store as unknown as ServiceStore,
+    redis: options.redis ?? OK_REDIS,
+    now: () => NOW,
   });
-  servicePool = new pg.Pool({
-    host: serviceUrl.hostname,
-    port: parseInt(serviceUrl.port || '5432'),
-    database: serviceUrl.pathname.slice(1),
-    user: serviceUrl.username,
-    password: serviceUrl.password,
-    max: 4,
-    connectionTimeoutMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    statement_timeout: config.dbQueryTimeoutMs,
-    ssl: { rejectUnauthorized: true },
-  });
-  redisClient = createRedisClient(config.redisUrl);
-
-  // Debug: test raw connection
-  console.log('Testing service database connection...');
-  try {
-    const client = await servicePool.connect();
-    const result = await client.query('SELECT 1 as test');
-    console.log('Connection test result:', result.rows);
-    client.release();
-  } catch (err) {
-    console.error('Connection failed:', err);
-    throw err;
-  }
-
-  // Validate connections
-  const serviceOk = await validateDatabase(servicePool);
-  if (!serviceOk) throw new Error('Service database unavailable');
-
-  const redisOk = await validateRedisConnection(redisClient);
-  if (!redisOk) throw new Error('Redis unavailable');
-
-  console.log('Database connections verified');
-});
-
-after(async () => {
-  await servicePool.end();
-  await redisClient.quit();
-});
-
-async function validateDatabase(pool: pg.Pool): Promise<boolean> {
-  try {
-    const client = await pool.connect();
-    await client.query('SELECT 1');
-    client.release();
-    return true;
-  } catch {
-    return false;
-  }
+  await app.ready();
+  return { app, store };
 }
 
-async function cleanupTestData(servicePool: pg.Pool): Promise<void> {
-  const client = await servicePool.connect();
-  try {
-    await client.query(`DELETE FROM api_keys WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM credit_transactions WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM credit_balances WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM users WHERE email LIKE '%test%' OR email LIKE '%example%'`);
-  } finally {
-    client.release();
-  }
+interface Binding {
+  cookie: string;
+  token: string;
 }
 
-test('POST /v1/auth/signup creates user and returns tokens', async () => {
-  await cleanupTestData(servicePool);
-
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'debug',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
+async function bootstrap(app: FastifyInstance, origin = LOCAL_ORIGIN): Promise<Binding> {
   const response = await app.inject({
     method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email: 'test-real-db@example.com', password: 'password123' },
+    url: '/v1/auth/csrf',
+    headers: { origin },
   });
+  assert.equal(response.statusCode, 200);
+  const cookie = String(response.headers['set-cookie']).split(';')[0]!;
+  return { cookie, token: response.json().token };
+}
 
-  console.log('Signup response:', response.statusCode, response.payload);
-  
-  assert.equal(response.statusCode, 201);
-  const body = response.json();
-  assert.ok(body.user);
-  assert.ok(body.user.id);
-  assert.equal(body.user.email, 'test-real-db@example.com');
-  assert.equal(body.user.tier, 'free');
-  assert.ok(body.token);
-  assert.ok(body.refreshToken);
-  assert.ok(typeof body.token === 'string');
-  assert.ok(typeof body.refreshToken === 'string');
-
-  await app.close();
-});
-
-test('POST /v1/auth/signup rejects invalid email', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
+function signup(
+  app: FastifyInstance,
+  binding: Binding,
+  body: unknown,
+  options: { origin?: string; headers?: Record<string, string> } = {}
+) {
+  return app.inject({
     method: 'POST',
     url: '/v1/auth/signup',
-    payload: { email: 'invalid-email', password: 'password123' },
+    headers: {
+      origin: options.origin ?? LOCAL_ORIGIN,
+      cookie: binding.cookie,
+      'content-type': 'application/json',
+      'x-csrf-token': binding.token,
+      ...options.headers,
+    },
+    payload: body as Record<string, unknown>,
   });
+}
 
-  assert.equal(response.statusCode, 400);
-  const body = response.json();
-  assert.equal(body.error.code, 'INVALID_EMAIL');
+function sessionCookieValue(response: { headers: Record<string, unknown> }): string {
+  const raw = String(response.headers['set-cookie']);
+  const match = /(?:__Host-)?scrapy-session(?:-local)?=([A-Za-z0-9_-]{43})/.exec(raw);
+  assert.ok(match, raw);
+  return match[1]!;
+}
 
-  await app.close();
-});
+test('signup normalizes email, hashes Argon2id, and issues a password session', async () => {
+  const { app, store } = await harness({ origin: PROD_ORIGIN });
+  const binding = await bootstrap(app, PROD_ORIGIN);
 
-test('POST /v1/auth/signup rejects weak password', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email: 'test@example.com', password: 'short' },
-  });
-
-  assert.equal(response.statusCode, 400);
-  const body = response.json();
-  assert.equal(body.error.code, 'WEAK_PASSWORD');
-
-  await app.close();
-});
-
-test('POST /v1/auth/signup rejects duplicate email', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email: 'duplicate-real@example.com', password: 'password123' },
-  });
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email: 'duplicate-real@example.com', password: 'password123' },
-  });
-
-  assert.equal(response.statusCode, 409);
-  const body = response.json();
-  assert.equal(body.error.code, 'EMAIL_EXISTS');
-
-  await app.close();
-});
-
-test('POST /v1/auth/signup does not return API key', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email: 'no-key-real@example.com', password: 'password123' },
-  });
+  const response = await signup(
+    app,
+    binding,
+    {
+      email: '  User@Example.COM  ',
+      password: PASSWORD,
+      fullName: '  Ada Lovelace  ',
+    },
+    { origin: PROD_ORIGIN }
+  );
 
   assert.equal(response.statusCode, 201);
-  const body = response.json();
-  assert.ok(!body.apiKey);
-  assert.ok(!body.plaintext);
+  assert.deepEqual(response.json(), {
+    user: {
+      id: 'user-1',
+      email: 'user@example.com',
+      tier: 'free',
+      fullName: 'Ada Lovelace',
+      avatarUrl: null,
+    },
+  });
+  assert.equal(store.users.length, 1);
+  assert.equal(store.users[0]?.email, 'user@example.com');
+  assert.match(store.users[0]?.passwordHash ?? '', /^\$argon2id\$v=19\$m=19456,t=3,p=1\$/);
+  assert.equal(await verifyPassword(PASSWORD, store.users[0]?.passwordHash), true);
+  assert.equal(await verifyPassword(`${PASSWORD}!`, store.users[0]?.passwordHash), false);
+  assert.equal(store.sessions.length, 1);
+  assert.equal(store.sessions[0]?.session.signInMethod, 'password');
+  assert.equal(store.contexts.size, 0);
+
+  const cookies = String(response.headers['set-cookie']);
+  assert.match(cookies, /__Host-scrapy-session=[A-Za-z0-9_-]{43}/);
+  assert.match(cookies, /__Host-scrapy-context=;/);
+  assert.match(cookies, /HttpOnly/);
+  assert.match(cookies, /SameSite=Lax/);
+  assert.match(cookies, /Path=\//);
+  assert.match(cookies, /Secure/);
+  assert.equal(response.headers['cache-control'], 'no-store');
+
+  const enrolled = await app.inject({
+    method: 'GET',
+    url: '/v1/session',
+    headers: { cookie: `__Host-scrapy-session=${sessionCookieValue(response)}` },
+  });
+  assert.equal(enrolled.statusCode, 200);
+  assert.equal(enrolled.json().user.email, 'user@example.com');
+
+  await app.close();
+});
+
+test('a duplicate email is 409 CONFLICT and creates no second session', async () => {
+  const { app, store } = await harness();
+
+  const first = await bootstrap(app);
+  const created = await signup(app, first, {
+    email: 'taken@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(created.statusCode, 201);
+
+  const second = await bootstrap(app);
+  const duplicate = await signup(app, second, {
+    email: 'TAKEN@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(duplicate.statusCode, 409);
+  assert.equal(duplicate.json().error.code, 'CONFLICT');
+  assert.equal(duplicate.json().error.message, 'Email is already registered');
+  assert.equal(duplicate.headers['set-cookie'], undefined);
+  assert.equal(store.users.length, 1);
+  assert.equal(store.sessions.length, 1);
+  // The loser's browser context is left untouched.
+  assert.equal(store.contexts.size, 1);
+
+  await app.close();
+});
+
+test('signup validation rejects bad fields before the store is touched', async () => {
+  const { app, store } = await harness();
+  const binding = await bootstrap(app);
+
+  const invalidBodies: Array<Record<string, unknown>> = [
+    { email: 'not-an-email', password: PASSWORD },
+    { email: 'dev@example.com', password: 'short1234' },
+    { email: 'dev@example.com', password: 'a'.repeat(129) },
+    { email: 'dev@example.com', password: PASSWORD, fullName: '<script>' },
+    { email: 'dev@example.com', password: PASSWORD, fullName: ' '.repeat(3) },
+    { email: 'dev@example.com', password: PASSWORD, fullName: 'a'.repeat(121) },
+  ];
+  for (const body of invalidBodies) {
+    const response = await signup(app, binding, body);
+    assert.equal(response.statusCode, 400, JSON.stringify(body));
+    assert.equal(response.json().error.code, 'VALIDATION_ERROR');
+    assert.ok(Array.isArray(response.json().error.details));
+  }
+
+  const plainText = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    headers: {
+      origin: LOCAL_ORIGIN,
+      cookie: binding.cookie,
+      'content-type': 'text/plain',
+      'x-csrf-token': binding.token,
+    },
+    payload: JSON.stringify({ email: 'dev@example.com', password: PASSWORD }),
+  });
+  assert.equal(plainText.statusCode, 415);
+  assert.equal(plainText.json().error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+  const latin1 = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    headers: {
+      origin: LOCAL_ORIGIN,
+      cookie: binding.cookie,
+      'content-type': 'application/json; charset=iso-8859-1',
+      'x-csrf-token': binding.token,
+    },
+    payload: JSON.stringify({ email: 'dev@example.com', password: PASSWORD }),
+  });
+  assert.equal(latin1.statusCode, 415);
+  assert.equal(latin1.json().error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+  const compressed = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    headers: {
+      origin: LOCAL_ORIGIN,
+      cookie: binding.cookie,
+      'content-type': 'application/json',
+      'content-encoding': 'gzip',
+      'x-csrf-token': binding.token,
+    },
+    payload: JSON.stringify({ email: 'dev@example.com', password: PASSWORD }),
+  });
+  assert.equal(compressed.statusCode, 415);
+  assert.equal(compressed.json().error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+  const huge = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    headers: {
+      origin: LOCAL_ORIGIN,
+      cookie: binding.cookie,
+      'content-type': 'application/json',
+      'x-csrf-token': binding.token,
+    },
+    payload: JSON.stringify({ email: 'dev@example.com', password: 'a'.repeat(40_000) }),
+  });
+  assert.equal(huge.statusCode, 413);
+  assert.equal(huge.json().error.code, 'PAYLOAD_TOO_LARGE');
+
+  assert.equal(store.signupCalls, 0);
+
+  for (const [index, password] of ['a'.repeat(10), 'b'.repeat(128)].entries()) {
+    const fresh = await bootstrap(app);
+    const accepted = await signup(app, fresh, {
+      email: `dev-${index}@example.com`,
+      password,
+    });
+    assert.equal(accepted.statusCode, 201, `password length ${password.length}`);
+  }
+
+  await app.close();
+});
+
+test('a missing, forged, or expired browser context is rejected before hashing', async () => {
+  const { app, store } = await harness();
+  const binding = await bootstrap(app);
+
+  const noContext = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    headers: {
+      origin: LOCAL_ORIGIN,
+      'content-type': 'application/json',
+      'x-csrf-token': binding.token,
+    },
+    payload: { email: 'dev@example.com', password: PASSWORD },
+  });
+  assert.equal(noContext.statusCode, 403);
+  assert.equal(noContext.json().error.message, 'Browser context expired');
+
+  const wrongProof = await signup(app, { ...binding, token: 'z'.repeat(43) }, {
+    email: 'dev@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(wrongProof.statusCode, 403);
+  assert.equal(wrongProof.json().error.message, 'Invalid CSRF proof');
+
+  const foreignOrigin = await signup(
+    app,
+    binding,
+    { email: 'dev@example.com', password: PASSWORD },
+    { origin: 'https://evil.example' }
+  );
+  assert.equal(foreignOrigin.statusCode, 403);
+  assert.equal(foreignOrigin.json().error.message, 'Origin not allowed');
+
+  const secret = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(binding.cookie)?.[1];
+  assert.ok(secret);
+  store.contexts.set(
+    digestSessionSecret(secret),
+    new Date(NOW.getTime() - 1)
+  );
+  const expired = await signup(app, binding, {
+    email: 'dev@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(expired.statusCode, 403);
+  assert.equal(expired.json().error.message, 'Browser context expired');
+
+  assert.equal(store.signupCalls, 0);
+
+  await app.close();
+});
+
+test('replaying a consumed context is 409 AUTH_CONTEXT_CHANGED', async () => {
+  const { app, store } = await harness();
+  const binding = await bootstrap(app);
+
+  const created = await signup(app, binding, {
+    email: 'replay@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(created.statusCode, 201);
+
+  const replay = await signup(app, binding, {
+    email: 'replay-again@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(replay.statusCode, 409);
+  assert.equal(replay.json().error.code, 'AUTH_CONTEXT_CHANGED');
+  assert.equal(store.users.length, 1);
+  assert.equal(store.sessions.length, 1);
+
+  await app.close();
+});
+
+test('credential writes fail closed when Redis is unavailable or over budget', async () => {
+  for (const [redis, status, code] of [
+    [BROKEN_REDIS, 503, 'SERVICE_UNAVAILABLE'],
+    [DENYING_REDIS, 429, 'RATE_LIMIT_EXCEEDED'],
+  ] as const) {
+    const { app, store } = await harness({ redis });
+    const binding = await bootstrap(app);
+    const response = await signup(app, binding, {
+      email: 'dev@example.com',
+      password: PASSWORD,
+    });
+    assert.equal(response.statusCode, status);
+    assert.equal(response.json().error.code, code);
+    assert.equal(store.signupCalls, 0);
+    assert.equal(store.users.length, 0);
+    await app.close();
+  }
+});
+
+test('two concurrent signups with one context have one winner', async () => {
+  const { app, store } = await harness();
+  const binding = await bootstrap(app);
+
+  const body = { email: 'race@example.com', password: PASSWORD };
+  const responses = await Promise.all([signup(app, binding, body), signup(app, binding, body)]);
+  const statuses = responses.map((response) => response.statusCode).sort();
+  assert.deepEqual(statuses, [201, 409]);
+  assert.equal(store.users.length, 1);
+  assert.equal(store.sessions.length, 1);
+  assert.equal(store.contexts.size, 0);
+
+  const loser = responses.find((response) => response.statusCode === 409);
+  assert.ok(loser);
+  assert.ok(['CONFLICT', 'AUTH_CONTEXT_CHANGED'].includes(loser.json().error.code));
+
+  await app.close();
+});
+
+test('signup while authenticated uses the session proof and keeps the old session', async () => {
+  const { app, store } = await harness();
+
+  const first = await bootstrap(app);
+  const created = await signup(app, first, {
+    email: 'first@example.com',
+    password: PASSWORD,
+  });
+  assert.equal(created.statusCode, 201);
+  const sessionCookie = `scrapy-session-local=${sessionCookieValue(created)}`;
+
+  const proofResponse = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/csrf',
+    headers: { origin: LOCAL_ORIGIN, cookie: sessionCookie },
+  });
+  assert.equal(proofResponse.statusCode, 200);
+
+  const second = await signup(
+    app,
+    { cookie: sessionCookie, token: proofResponse.json().token },
+    { email: 'second@example.com', password: PASSWORD }
+  );
+  assert.equal(second.statusCode, 201);
+  assert.equal(second.json().user.email, 'second@example.com');
+  assert.equal(store.users.length, 2);
+  assert.equal(store.sessions.length, 2);
+
+  const oldSession = await app.inject({
+    method: 'GET',
+    url: '/v1/session',
+    headers: { cookie: sessionCookie },
+  });
+  assert.equal(oldSession.statusCode, 200);
+  assert.equal(oldSession.json().user.email, 'first@example.com');
 
   await app.close();
 });

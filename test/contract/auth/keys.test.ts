@@ -1,586 +1,332 @@
 import assert from 'node:assert/strict';
-import { test, before, after } from 'node:test';
-import pg from 'pg';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
-import type { AppConfig } from '../../../src/config.ts';
+import { csrfProof } from '../../../src/auth/csrf.ts';
+import { digestSessionSecret, generateSessionSecret } from '../../../src/auth/session.ts';
+import type { CatalogStore } from '../../../src/db/catalog.ts';
+import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createRedisClient, validateRedisConnection } from '../../../src/db/redis.ts';
+import type { RefreshStore } from '../../../src/refresh/store.ts';
+import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import { testSearchConfig } from '../../fixtures/search-config.ts';
+import { FakeAuthStore } from './fake-store.ts';
 
-// Load .env file
-function loadEnvFile(): void {
-  const __filename = fileURLToPath(import.meta.url);
-  const __dirname = dirname(__filename);
-  const envPath = join(__dirname, '..', '..', '..', '.env');
-  try {
-    const envContent = readFileSync(envPath, 'utf-8');
-    for (const line of envContent.split('\n')) {
-      const trimmed = line.trim();
-      if (trimmed && !trimmed.startsWith('#')) {
-        const [key, ...valueParts] = trimmed.split('=');
-        if (key && valueParts.length > 0) {
-          process.env[key.trim()] = valueParts.join('=').trim();
-        }
-      }
-    }
-    console.log('Loaded .env file');
-  } catch {
-    console.log('No .env file found, using process.env');
-  }
+process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
+
+const NOW = new Date('2026-12-09T10:00:00.000Z');
+const LOCAL_ORIGIN = 'http://localhost:5173';
+const DAY = 24 * 60 * 60 * 1000;
+
+interface Harness {
+  app: FastifyInstance;
+  store: FakeAuthStore;
 }
 
-loadEnvFile();
-
-let config: AppConfig;
-let servicePool: pg.Pool;
-let redisClient: ReturnType<typeof createRedisClient>;
-
-before(async () => {
-  config = {
-    port: 3000,
-    host: '0.0.0.0',
-    logLevel: 'error',
-    logEnv: 'test',
-    appVersion: 'test',
-    staleAfterHours: 48,
-    databaseUrl: process.env.DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    serviceDatabaseUrl: process.env.SERVICE_DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
-    redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-    apiKeyPepper: process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
-    githubRepository: '',
-    githubWorkflowId: '',
-    githubRef: '',
-    githubToken: '',
-    dbQueryTimeoutMs: 15_000,
-    requestTimeoutMs: 30_000,
-    searchRateLimitPerMinute: 60,
-    refreshRateLimitPerMinute: 5,
-    dbConcurrency: 2,
-  } satisfies AppConfig;
-
-  // Parse connection string manually to avoid pg parsing issues with query params
-  const serviceUrl = new URL(config.serviceDatabaseUrl);
-  console.log('Parsed URL:', {
-    hostname: serviceUrl.hostname,
-    port: serviceUrl.port,
-    pathname: serviceUrl.pathname,
-    username: serviceUrl.username,
-    password: serviceUrl.password ? '***' : 'EMPTY',
-    search: serviceUrl.search,
-  });
-  servicePool = new pg.Pool({
-    host: serviceUrl.hostname,
-    port: parseInt(serviceUrl.port || '5432'),
-    database: serviceUrl.pathname.slice(1),
-    user: serviceUrl.username,
-    password: serviceUrl.password,
-    max: 4,
-    connectionTimeoutMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    statement_timeout: config.dbQueryTimeoutMs,
-    ssl: { rejectUnauthorized: true },
-  });
-  redisClient = createRedisClient(config.redisUrl);
-
-  // Debug: test raw connection
-  console.log('Testing service database connection...');
-  try {
-    const client = await servicePool.connect();
-    const result = await client.query('SELECT 1 as test');
-    console.log('Connection test result:', result.rows);
-    client.release();
-  } catch (err) {
-    console.error('Connection failed:', err);
-    throw err;
-  }
-
-  // Validate connections
-  const serviceOk = await validateDatabase(servicePool);
-  if (!serviceOk) throw new Error('Service database unavailable');
-
-  const redisOk = await validateRedisConnection(redisClient);
-  if (!redisOk) throw new Error('Redis unavailable');
-
-  console.log('Database connections verified');
-});
-
-after(async () => {
-  await servicePool.end();
-  await redisClient.quit();
-});
-
-async function validateDatabase(pool: pg.Pool): Promise<boolean> {
-  try {
-    const client = await pool.connect();
-    await client.query('SELECT 1');
-    client.release();
-    return true;
-  } catch {
-    return false;
-  }
+function logger() {
+  return createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
 }
 
-async function cleanupTestData(servicePool: pg.Pool): Promise<void> {
-  const client = await servicePool.connect();
-  try {
-    await client.query(`DELETE FROM api_keys WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM credit_transactions WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM credit_balances WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%test%' OR email LIKE '%example%')`);
-    await client.query(`DELETE FROM users WHERE email LIKE '%test%' OR email LIKE '%example%'`);
-  } finally {
-    client.release();
-  }
-}
-
-function authHeaders(token: string) {
-  return { authorization: `Bearer ${token}` };
-}
-
-async function createTestUserAndLogin(app: ReturnType<typeof buildApp>, email: string, password: string): Promise<string> {
-  await app.inject({
-    method: 'POST',
-    url: '/v1/auth/signup',
-    payload: { email, password },
-  });
-  
-  const loginResponse = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/login',
-    payload: { email, password },
-  });
-  
-  return loginResponse.json().token;
-}
-
-test('POST /v1/auth/keys creates live API key', async () => {
-  await cleanupTestData(servicePool);
-
+async function harness(store = new FakeAuthStore()): Promise<Harness> {
   const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
+    config: createTestConfig({
+      auth: createTestAuthConfig({ appOrigin: LOCAL_ORIGIN }),
+    }),
+    logger: logger(),
+    serviceStore: store as unknown as ServiceStore,
+    now: () => NOW,
   });
+  await app.ready();
+  return { app, store };
+}
 
-  const token = await createTestUserAndLogin(app, 'keys-live-test@example.com', 'password123');
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys',
-    headers: authHeaders(token),
-    payload: { key_type: 'live' },
+function seedSession(store: FakeAuthStore, user: User, secret: string): UserSession {
+  return store.addSession(user.id, digestSessionSecret(secret), {
+    id: '00000000-0000-4000-8000-000000000010',
+    createdAt: NOW,
+    lastActivityAt: NOW,
+    idleExpiresAt: new Date(NOW.getTime() + 7 * DAY),
+    absoluteExpiresAt: new Date(NOW.getTime() + 30 * DAY),
   });
+}
 
-  assert.equal(response.statusCode, 201);
-  const body = response.json();
-  assert.ok(body.id);
-  assert.ok(body.key_id);
-  assert.equal(body.key_type, 'live');
-  assert.ok(body.key_last4);
-  assert.equal(body.is_active, true);
-  assert.ok(body.plaintext);
-  assert.ok(body.plaintext.startsWith('sk_live_'));
-  assert.ok(body.plaintext.includes(body.key_id));
+function sessionHeaders(secret: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    origin: LOCAL_ORIGIN,
+    cookie: `scrapy-session-local=${secret}`,
+    'x-csrf-token': csrfProof(secret, 'session'),
+    ...extra,
+  };
+}
 
-  await app.close();
-});
+function fakeServicePool(): pg.Pool {
+  const client = {
+    async query() {
+      return { rows: [] };
+    },
+    release() {},
+  };
+  return {
+    async connect() {
+      return client;
+    },
+    async query() {
+      return { rows: [] };
+    },
+  } as unknown as pg.Pool;
+}
 
-test('POST /v1/auth/keys creates test API key', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'debug',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
+const refreshStore: RefreshStore = {
+  async admit() {
+    return { runId: '00000000-0000-4000-8000-000000000001' };
+  },
+  async recordDispatch() {},
+  async getRun() {
+    return null;
+  },
+  async listChains() {
+    return [];
+  },
+};
 
-  const token = await createTestUserAndLogin(app, 'keys-test-test@example.com', 'password123');
-
-  let response;
-  let attempts = 5;
-  while (attempts > 0) {
-    response = await app.inject({
-      method: 'POST',
-      url: '/v1/auth/keys',
-      headers: authHeaders(token),
-      payload: { key_type: 'test' },
+const catalog: CatalogStore = {
+  async withSnapshot(fn) {
+    return fn({
+      async findBySku() {
+        return [];
+      },
+      async findNameCandidates() {
+        return [];
+      },
     });
-    
-    if (response.statusCode === 201) break;
-    if (response.statusCode === 500) {
-      console.log('Retrying test API key creation...', attempts - 1, 'attempts left');
-      attempts--;
-      await new Promise(r => setTimeout(r, 2000));
-      continue;
-    }
-    break;
+  },
+};
+
+test('B31 a session cookie cannot call the data plane and an API key cannot call the console', async () => {
+  const store = new FakeAuthStore();
+  const user = store.addUser();
+  const secret = generateSessionSecret();
+  seedSession(store, user, secret);
+  const app = buildApp({
+    config: createTestConfig({
+      auth: createTestAuthConfig({ appOrigin: LOCAL_ORIGIN }),
+    }),
+    logger: logger(),
+    serviceStore: store as unknown as ServiceStore,
+    servicePool: fakeServicePool(),
+    catalog,
+    searchConfig: testSearchConfig,
+    refresh: { store: refreshStore },
+    now: () => NOW,
+  });
+
+  const cookie = { cookie: `scrapy-session-local=${secret}` };
+  const search = await app.inject({
+    method: 'GET',
+    url: '/v1/search?country=IL&queryType=name&q=milk',
+    headers: cookie,
+  });
+  assert.equal(search.statusCode, 401);
+  assert.equal(search.json().error.code, 'UNAUTHORIZED');
+
+  const refresh = await app.inject({
+    method: 'POST',
+    url: '/v1/refreshes',
+    headers: cookie,
+    payload: { chains: ['carrefour'] },
+  });
+  assert.equal(refresh.statusCode, 401);
+  assert.equal(refresh.json().error.code, 'UNAUTHORIZED');
+
+  const bearer = { authorization: 'Bearer sk_live_abcd1234_not-a-real-secret' };
+  for (const url of ['/v1/auth/keys', '/v1/auth/sessions', '/v1/session']) {
+    const response = await app.inject({ method: 'GET', url, headers: bearer });
+    assert.equal(response.statusCode, 401, url);
+    assert.equal(response.json().error.code, 'UNAUTHORIZED');
   }
-  
-  console.log('Create test API key response:', response?.statusCode, response?.payload);
-  
-  assert.equal(response!.statusCode, 201);
-  const body = response!.json();
-  assert.equal(body.key_type, 'test');
-  assert.ok(body.plaintext.startsWith('sk_test_'));
 
   await app.close();
 });
 
-test('POST /v1/auth/keys rejects invalid key_type', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
+test('key create, list, revoke, and rotate stay on the owning session', async () => {
+  const { app, store } = await harness();
+  const owner = store.addUser();
+  const other = store.addUser();
+  const ownerSecret = generateSessionSecret();
+  const otherSecret = generateSessionSecret();
+  const ownerSession = seedSession(store, owner, ownerSecret);
+  store.addSession(other.id, digestSessionSecret(otherSecret), {
+    id: '00000000-0000-4000-8000-000000000011',
+    createdAt: NOW,
+    lastActivityAt: NOW,
+    idleExpiresAt: new Date(NOW.getTime() + 7 * DAY),
+    absoluteExpiresAt: new Date(NOW.getTime() + 30 * DAY),
   });
+  const expiresAt = new Date(NOW.getTime() + DAY).toISOString();
 
-  const token = await createTestUserAndLogin(app, 'keys-invalid-test@example.com', 'password123');
+  const missing = await app.inject({ method: 'GET', url: '/v1/auth/keys' });
+  assert.equal(missing.statusCode, 401);
+  assert.equal(missing.json().error.code, 'UNAUTHORIZED');
 
-  const response = await app.inject({
+  const bearer = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: authHeaders(token),
-    payload: { key_type: 'invalid' },
-  });
-
-  assert.equal(response.statusCode, 400);
-  const body = response.json();
-  assert.equal(body.error.code, 'INVALID_KEY_TYPE');
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys requires authentication', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys',
+    headers: {
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      'content-type': 'application/json',
+      origin: LOCAL_ORIGIN,
+    },
     payload: { key_type: 'live' },
   });
+  assert.equal(bearer.statusCode, 401);
+  assert.equal(bearer.json().error.code, 'UNAUTHORIZED');
 
-  assert.equal(response.statusCode, 401);
-
-  await app.close();
-});
-
-test('GET /v1/auth/keys lists user keys', async () => {
-  await cleanupTestData(servicePool);
-
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const token = await createTestUserAndLogin(app, 'keys-list-test@example.com', 'password123');
-
-  // Create a key first
-  await app.inject({
+  const noProof = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: authHeaders(token),
+    headers: {
+      origin: LOCAL_ORIGIN,
+      cookie: `scrapy-session-local=${ownerSecret}`,
+      'content-type': 'application/json',
+    },
     payload: { key_type: 'live' },
   });
+  assert.equal(noProof.statusCode, 403);
+  assert.equal(noProof.json().error.code, 'FORBIDDEN');
 
-  const response = await app.inject({
-    method: 'GET',
-    url: '/v1/auth/keys',
-    headers: authHeaders(token),
-  });
-
-  assert.equal(response.statusCode, 200);
-  const body = response.json();
-  assert.ok(body.keys);
-  assert.ok(Array.isArray(body.keys));
-  assert.ok(body.keys.length >= 1);
-  assert.ok(body.total >= 1);
-  assert.ok(body.limit);
-  assert.ok(body.offset === 0);
-  
-  const key = body.keys[0];
-  assert.ok(key.id);
-  assert.ok(key.key_id);
-  assert.ok(key.key_type);
-  assert.ok(key.key_last4);
-  assert.ok(typeof key.is_active === 'boolean');
-  assert.ok(key.created_at);
-  // No plaintext in list response
-  assert.ok(!key.plaintext);
-
-  await app.close();
-});
-
-test('GET /v1/auth/keys requires authentication', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
-    method: 'GET',
-    url: '/v1/auth/keys',
-  });
-
-  assert.equal(response.statusCode, 401);
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/revoke revokes key', async () => {
-  await cleanupTestData(servicePool);
-
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const token = await createTestUserAndLogin(app, 'keys-revoke-test@example.com', 'password123');
-
-  // Create a key
-  const createResponse = await app.inject({
+  const badType = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: authHeaders(token),
+    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
+    payload: { key_type: 'admin' },
+  });
+  assert.equal(badType.statusCode, 400);
+  assert.equal(badType.json().error.code, 'INVALID_KEY_TYPE');
+
+  const past = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
+    payload: { key_type: 'live', expires_at: new Date(NOW.getTime() - DAY).toISOString() },
+  });
+  assert.equal(past.statusCode, 400);
+  assert.equal(past.json().error.code, 'INVALID_EXPIRES_AT');
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers: {
+      ...sessionHeaders(ownerSecret, { 'x-session-id': ownerSession.id }),
+      'content-type': 'application/json',
+    },
+    payload: { key_type: 'test', expires_at: expiresAt },
+  });
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.headers['cache-control'], 'no-store');
+  assert.equal(created.headers['set-cookie'], undefined);
+  const createdBody = created.json();
+  assert.equal(createdBody.key_type, 'test');
+  assert.equal(createdBody.is_active, true);
+  assert.equal(createdBody.expires_at, expiresAt);
+  assert.match(createdBody.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
+  assert.equal(createdBody.plaintext.endsWith(createdBody.key_last4), true);
+  assert.equal(JSON.stringify(store.apiKeys).includes(createdBody.plaintext), false);
+  assert.equal(store.apiKeys[0]?.userId, owner.id);
+
+  const second = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
     payload: { key_type: 'live' },
   });
-  const keyId = createResponse.json().id;
-
-  // Revoke it
-  const revokeResponse = await app.inject({
-    method: 'POST',
-    url: `/v1/auth/keys/${keyId}/revoke`,
-    headers: authHeaders(token),
-  });
-
-  assert.equal(revokeResponse.statusCode, 204);
-
-  // Verify it's revoked (not in list)
-  const listResponse = await app.inject({
-    method: 'GET',
-    url: '/v1/auth/keys',
-    headers: authHeaders(token),
-  });
-  const revokedKey = listResponse.json().keys.find((k: { id: string }) => k.id === keyId);
-  assert.ok(!revokedKey || revokedKey.is_active === false);
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/revoke requires authentication', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys/some-id/revoke',
-  });
-
-  assert.equal(response.statusCode, 401);
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/revoke returns 404 for non-existent key', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const token = await createTestUserAndLogin(app, 'keys-revoke-404-test@example.com', 'password123');
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/keys/non-existent-id/revoke',
-    headers: authHeaders(token),
-  });
-
-  assert.equal(response.statusCode, 404);
-  const body = response.json();
-  assert.equal(body.error.code, 'KEY_NOT_FOUND');
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/rotate rotates key', async () => {
-  await cleanupTestData(servicePool);
-
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const token = await createTestUserAndLogin(app, 'keys-rotate-test@example.com', 'password123');
-
-  // Create a key
-  const createResponse = await app.inject({
+  assert.equal(second.statusCode, 201);
+  const third = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: authHeaders(token),
+    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
     payload: { key_type: 'live' },
   });
-  const oldKeyId = createResponse.json().id;
-  const oldPlaintext = createResponse.json().plaintext;
+  assert.equal(third.statusCode, 201);
 
-  // Rotate it
-  const rotateResponse = await app.inject({
-    method: 'POST',
-    url: `/v1/auth/keys/${oldKeyId}/rotate`,
-    headers: authHeaders(token),
+  const page = await app.inject({
+    method: 'GET',
+    url: '/v1/auth/keys?limit=1&offset=1',
+    headers: { cookie: `scrapy-session-local=${ownerSecret}` },
   });
+  assert.equal(page.statusCode, 200);
+  assert.equal(page.headers['cache-control'], 'no-store');
+  const pageBody = page.json();
+  assert.equal(pageBody.total, 3);
+  assert.equal(pageBody.limit, 1);
+  assert.equal(pageBody.offset, 1);
+  assert.equal(pageBody.keys.length, 1);
+  assert.equal(pageBody.keys[0].key_id, second.json().key_id);
+  assert.equal(Object.hasOwn(pageBody.keys[0], 'plaintext'), false);
+  assert.equal(Object.hasOwn(pageBody.keys[0], 'key_hash'), false);
 
-  assert.equal(rotateResponse.statusCode, 200);
-  const body = rotateResponse.json();
-  assert.ok(body.id);
-  assert.ok(body.key_id);
-  assert.equal(body.key_type, 'live');
-  assert.ok(body.plaintext);
-  assert.notEqual(body.plaintext, oldPlaintext);
-  assert.ok(body.is_active);
-
-  // Old key should be revoked
-  const listResponse = await app.inject({
+  const otherList = await app.inject({
     method: 'GET',
     url: '/v1/auth/keys',
-    headers: authHeaders(token),
+    headers: { cookie: `scrapy-session-local=${otherSecret}` },
   });
-  const oldKey = listResponse.json().keys.find((k: { id: string }) => k.id === oldKeyId);
-  assert.ok(oldKey);
-  assert.equal(oldKey.is_active, false);
+  assert.equal(otherList.statusCode, 200);
+  assert.deepEqual(otherList.json().keys, []);
 
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/rotate requires authentication', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const response = await app.inject({
+  const foreign = await app.inject({
     method: 'POST',
-    url: '/v1/auth/keys/some-id/rotate',
+    url: `/v1/auth/keys/${createdBody.id}/revoke`,
+    headers: sessionHeaders(otherSecret),
   });
+  assert.equal(foreign.statusCode, 404);
+  assert.equal(foreign.json().error.code, 'KEY_NOT_FOUND');
+  assert.equal(store.apiKeys.find((key) => key.id === createdBody.id)?.isActive, true);
 
-  assert.equal(response.statusCode, 401);
-
-  await app.close();
-});
-
-test('POST /v1/auth/keys/:id/rotate returns 404 for non-existent key', async () => {
-  const app = buildApp({
-    config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
-    catalog: undefined,
-    servicePool,
-    redis: redisClient,
-  });
-
-  const token = await createTestUserAndLogin(app, 'keys-rotate-404-test@example.com', 'password123');
-
-  const response = await app.inject({
+  const revoked = await app.inject({
     method: 'POST',
-    url: '/v1/auth/keys/non-existent-id/rotate',
-    headers: authHeaders(token),
+    url: `/v1/auth/keys/${createdBody.id}/revoke`,
+    headers: sessionHeaders(ownerSecret),
   });
+  assert.equal(revoked.statusCode, 204);
+  assert.equal(revoked.body, '');
+  assert.equal(store.apiKeys.find((key) => key.id === createdBody.id)?.isActive, false);
 
-  assert.equal(response.statusCode, 404);
-  const body = response.json();
-  assert.equal(body.error.code, 'KEY_NOT_FOUND');
+  const again = await app.inject({
+    method: 'POST',
+    url: `/v1/auth/keys/${createdBody.id}/revoke`,
+    headers: sessionHeaders(ownerSecret),
+  });
+  assert.equal(again.statusCode, 204);
+
+  const rotatedForeign = await app.inject({
+    method: 'POST',
+    url: `/v1/auth/keys/${second.json().id}/rotate`,
+    headers: sessionHeaders(otherSecret),
+  });
+  assert.equal(rotatedForeign.statusCode, 404);
+  assert.equal(store.apiKeys.find((key) => key.id === second.json().id)?.isActive, true);
+
+  const rotated = await app.inject({
+    method: 'POST',
+    url: `/v1/auth/keys/${second.json().id}/rotate`,
+    headers: sessionHeaders(ownerSecret),
+  });
+  assert.equal(rotated.statusCode, 201);
+  const rotatedBody = rotated.json();
+  assert.equal(rotatedBody.key_type, 'live');
+  assert.equal(rotatedBody.expires_at, null);
+  assert.notEqual(rotatedBody.key_id, second.json().key_id);
+  assert.match(rotatedBody.plaintext, /^sk_live_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
+  assert.equal(store.apiKeys.find((key) => key.id === second.json().id)?.isActive, false);
+  assert.equal(store.apiKeys.find((key) => key.id === rotatedBody.id)?.isActive, true);
+  assert.equal(JSON.stringify(store.apiKeys).includes(rotatedBody.plaintext), false);
 
   await app.close();
 });

@@ -5,9 +5,11 @@ import { PgReader } from '../../../../src/db/service/reader.ts';
 interface MockUser {
   id: string;
   email: string;
-  passwordHash: string;
-  refreshTokenHash: string | null;
-  refreshTokenExpiresAt: Date | null;
+  passwordHash: string | null;
+  securityVersion: number;
+  googleLinkRevision: number;
+  fullName: string | null;
+  avatarUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -77,8 +79,10 @@ function createMockClient() {
       id: user.id,
       email: user.email,
       password_hash: user.passwordHash,
-      refresh_token_hash: user.refreshTokenHash,
-      refresh_token_expires_at: user.refreshTokenExpiresAt,
+      security_version: user.securityVersion,
+      google_link_revision: user.googleLinkRevision,
+      full_name: user.fullName,
+      avatar_url: user.avatarUrl,
       created_at: user.createdAt,
       updated_at: user.updatedAt,
     };
@@ -162,17 +166,6 @@ query(sql: string, params?: any[]) {
         return { rows: user ? [toDbUser(user)] : [] };
       }
 
-      // SELECT users by refresh_token_hash
-      if (normalizedSql.includes('select') && normalizedSql.includes('from users') && normalizedSql.includes('where refresh_token_hash =')) {
-        const hash = params?.[0];
-        for (const user of users.values()) {
-          if (user.refreshTokenHash === hash) {
-            return { rows: [toDbUser(user)] };
-          }
-        }
-        return { rows: [] };
-      }
-
       // SELECT api_keys by key_id
       if (normalizedSql.includes('select') && normalizedSql.includes('from api_keys') && normalizedSql.includes('where key_id =')) {
         const keyId = params?.[0];
@@ -230,8 +223,10 @@ test('PgReader.findUserByEmail finds user by email', async () => {
     id: userId,
     email: 'test@example.com',
     passwordHash: 'hashed',
-    refreshTokenHash: null,
-    refreshTokenExpiresAt: null,
+    securityVersion: 0,
+    googleLinkRevision: 0,
+    fullName: null,
+    avatarUrl: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   });
@@ -244,7 +239,7 @@ const reader = new PgReader(mockClient as any);
   assert.equal(user?.id, userId);
   assert.equal(user?.email, 'test@example.com');
   assert.ok(user?.passwordHash);
-  assert.equal(user?.refreshTokenHash, null);
+  assert.equal(user?.securityVersion, 0);
 });
 
 test('PgReader.findUserByEmail returns null for non-existent email', async () => {
@@ -262,8 +257,10 @@ test('PgReader.findUserById finds user by id', async () => {
     id: userId,
     email: 'test@example.com',
     passwordHash: 'hashed',
-    refreshTokenHash: null,
-    refreshTokenExpiresAt: null,
+    securityVersion: 3,
+    googleLinkRevision: 1,
+    fullName: 'Test User',
+    avatarUrl: 'https://example.com/avatar.png',
     createdAt: new Date(),
     updatedAt: new Date(),
   });
@@ -275,29 +272,10 @@ const reader = new PgReader(mockClient as any);
   assert.ok(user);
   assert.equal(user?.id, userId);
   assert.equal(user?.email, 'test@example.com');
-});
-
-test('PgReader.findUserByRefreshTokenHash finds user by refresh token hash', async () => {
-  const mockClient = createMockClient();
-  const userId = 'test-user-id';
-  const refreshTokenHash = 'abc123hash';
-  mockClient.users.set(userId, {
-    id: userId,
-    email: 'test@example.com',
-    passwordHash: 'hashed',
-    refreshTokenHash,
-    refreshTokenExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const reader = new PgReader(mockClient as any);
-  const user = await reader.findUserByRefreshTokenHash(refreshTokenHash);
-
-  assert.ok(user);
-  assert.equal(user?.id, userId);
-  assert.equal(user?.refreshTokenHash, refreshTokenHash);
+  assert.equal(user?.securityVersion, 3);
+  assert.equal(user?.googleLinkRevision, 1);
+  assert.equal(user?.fullName, 'Test User');
+  assert.equal(user?.avatarUrl, 'https://example.com/avatar.png');
 });
 
 test('PgReader.findApiKeyByKeyId finds api key by key_id', async () => {

@@ -18,16 +18,8 @@ async function migrateSandbox(): Promise<void> {
     );
   }
 
-  const migrationPath = join(
-    __dirname,
-    '..',
-    'src',
-    'db',
-    'service',
-    'migrations',
-    '001_sandbox_payments.sql'
-  );
-  const migration = readFileSync(migrationPath, 'utf-8');
+  const schemaPath = join(__dirname, '..', 'src', 'db', 'service', 'schema.sql');
+  const schema = readFileSync(schemaPath, 'utf-8');
 
   const sandboxUrl = new URL(config.sandboxPayments.serviceDatabaseUrl);
   const local = ['localhost', '127.0.0.1', '::1'].includes(sandboxUrl.hostname);
@@ -41,9 +33,9 @@ async function migrateSandbox(): Promise<void> {
 
   const client = await pool.connect();
   try {
-    console.log('Applying sandbox payment migration...');
-    await client.query(migration);
-    console.log('Sandbox payment migration applied successfully.');
+    console.log('Applying the service schema to the sandbox database...');
+    await client.query(schema);
+    console.log('Sandbox service schema applied successfully.');
   } catch (error) {
     console.error('Sandbox migration failed:', error);
     throw error;

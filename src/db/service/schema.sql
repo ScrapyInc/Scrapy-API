@@ -1,13 +1,103 @@
+-- Fresh-install service schema. There is no migration path from the JWT model:
+-- drop the old schema and apply this file. See SPEC-auth.md §9.
+
+-- Subscription tiers
+CREATE TABLE IF NOT EXISTS tiers (
+  id TEXT PRIMARY KEY,                -- 'free', 'paid_starter', 'paid_pro'
+  name TEXT NOT NULL,
+  daily_search_cap INTEGER,           -- null = unlimited
+  monthly_search_cap INTEGER,         -- null = unlimited
+  credit_per_search INTEGER NOT NULL DEFAULT 1,
+  credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Users who sign up for the platform
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  email TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,
-  refresh_token_hash TEXT,
-  refresh_token_expires_at TIMESTAMPTZ,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT,
+  security_version INTEGER NOT NULL DEFAULT 0,
+  google_link_revision INTEGER NOT NULL DEFAULT 0,
+  full_name TEXT,
+  avatar_url TEXT,
+  tier_id TEXT NOT NULL DEFAULT 'free' REFERENCES tiers(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT users_email_normalized CHECK (email = lower(btrim(email)))
 );
+
+-- One Google identity per user; one user per (issuer, subject)
+CREATE TABLE IF NOT EXISTS google_identities (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  CONSTRAINT google_identities_canonical_issuer
+    CHECK (issuer = 'https://accounts.google.com')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS google_identities_issuer_subject_unique
+  ON google_identities (issuer, subject);
+
+-- Opaque cookie sessions. Only a SHA-256 digest of the cookie secret is stored.
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  secret_digest VARCHAR(64) NOT NULL,
+  security_version INTEGER NOT NULL,
+  sign_in_method TEXT NOT NULL DEFAULT 'password',
+  created_at TIMESTAMPTZ NOT NULL,
+  last_activity_at TIMESTAMPTZ NOT NULL,
+  idle_expires_at TIMESTAMPTZ NOT NULL,
+  absolute_expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  revocation_reason VARCHAR(40),
+  device_label VARCHAR(120),
+  CONSTRAINT user_sessions_sign_in_method_check
+    CHECK (sign_in_method IN ('password', 'google'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_sessions_secret_digest_unique
+  ON user_sessions (secret_digest);
+CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_effective_expiry_idx
+  ON user_sessions (LEAST(idle_expires_at, absolute_expires_at, revoked_at));
+
+-- Short-lived pre-auth browser contexts
+CREATE TABLE IF NOT EXISTS pre_auth_contexts (
+  secret_digest VARCHAR(64) PRIMARY KEY,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pre_auth_contexts_expires_at_idx
+  ON pre_auth_contexts (expires_at);
+
+-- One-time OAuth attempts and completion tokens
+CREATE TABLE IF NOT EXISTS google_attempts (
+  state_digest VARCHAR(64) PRIMARY KEY,
+  context_digest VARCHAR(64) REFERENCES pre_auth_contexts(secret_digest) ON DELETE CASCADE,
+  session_id UUID REFERENCES user_sessions(id) ON DELETE CASCADE,
+  link_revision INTEGER,
+  nonce VARCHAR(43),
+  encrypted_verifier TEXT,
+  completion_digest VARCHAR(64),
+  completion_proof JSONB,
+  expires_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT google_attempts_binding_check CHECK (
+    (context_digest IS NOT NULL AND session_id IS NULL AND link_revision IS NULL) OR
+    (context_digest IS NULL AND session_id IS NOT NULL AND link_revision IS NOT NULL)
+  ),
+  CONSTRAINT google_attempts_proof_check CHECK (
+    (nonce IS NULL) = (encrypted_verifier IS NULL) AND
+    (completion_digest IS NULL) = (completion_proof IS NULL) AND
+    (completion_digest IS NULL OR encrypted_verifier IS NULL)
+  )
+);
+CREATE INDEX IF NOT EXISTS google_attempts_context_expiry_idx
+  ON google_attempts (context_digest, expires_at);
+CREATE INDEX IF NOT EXISTS google_attempts_session_expiry_idx
+  ON google_attempts (session_id, expires_at);
+CREATE INDEX IF NOT EXISTS google_attempts_expiry_idx
+  ON google_attempts (expires_at, state_digest);
+CREATE UNIQUE INDEX IF NOT EXISTS google_attempts_completion_unique
+  ON google_attempts (completion_digest);
 
 -- API keys issued to users
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -16,7 +106,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_id TEXT UNIQUE NOT NULL,            -- short public id, e.g. 7f3a9c2e. Embedded in the plaintext key.
   key_type TEXT NOT NULL,                 -- 'live' | 'test'
   key_last4 TEXT NOT NULL,                -- last 4 chars of the secret, for display only
-  key_hash TEXT NOT NULL,                 -- HMAC-SHA256(secret, API_KEY_PEPPER). Deterministic; NOT bcrypt/argon2.
+  key_hash TEXT NOT NULL,                 -- HMAC-SHA256(secret, API_KEY_PEPPER). Deterministic; NOT a password hash.
   is_active BOOLEAN NOT NULL DEFAULT true,
   revoked_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,                 -- null = no expiration, key lasts until revoked
@@ -30,29 +120,14 @@ CREATE TABLE IF NOT EXISTS api_keys (
 CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
 -- key_id is UNIQUE, so lookups by key_id use the unique index directly.
 
--- API key format and storage (enforced by Stage 1)
+-- API key format and storage
 -- Plaintext key (shown once at issuance / rotation): sk_live_<key_id>_<secret>
 --   key_id  = short random public id (e.g. 7f3a9c2e), embedded in the key so the row can be looked up by it
 --   secret  = crypto.randomBytes(32) encoded as base64url (256 bits of entropy)
 -- Storage:
---   key_hash = HMAC-SHA256(secret, API_KEY_PEPPER) — deterministic, indexable, compared in constant time
+--   key_hash = HMAC-SHA256(secret, API_KEY_PEPPER) - deterministic, indexable, compared in constant time
 --   API_KEY_PEPPER lives in the app environment only; it is never written to the database.
--- bcrypt/argon2 are NOT used for API keys: they are salted (not searchable) and deliberately slow,
--- which is wrong for high-entropy random keys and would force a per-row scan on every request.
-
--- Subscription tiers
-CREATE TABLE IF NOT EXISTS tiers (
-  id TEXT PRIMARY KEY,                -- 'free', 'paid_starter', 'paid_pro'
-  name TEXT NOT NULL,
-  daily_search_cap INTEGER,           -- null = unlimited
-  monthly_search_cap INTEGER,         -- null = unlimited
-  credit_per_search INTEGER NOT NULL DEFAULT 1,
-  credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- A user's subscription tier. Added after tiers so existing databases can migrate.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_id TEXT NOT NULL DEFAULT 'free' REFERENCES tiers(id);
+-- Password hashing is deliberately not used for API keys: high-entropy random keys only need a keyed digest.
 
 -- Credit balance per user
 CREATE TABLE IF NOT EXISTS credit_balances (
@@ -71,8 +146,8 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Stage 4 sandbox payments: local simulation outcomes with owner-scoped idempotency
-CREATE TABLE sandbox_payments (
+-- Local sandbox payment receipts with owner-scoped idempotency
+CREATE TABLE IF NOT EXISTS sandbox_payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   reference_id TEXT NOT NULL,
