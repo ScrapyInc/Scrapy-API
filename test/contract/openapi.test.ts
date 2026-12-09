@@ -20,6 +20,7 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(response.statusCode, 200);
   type Operation = {
     security?: Array<Record<string, string[]>>;
+    parameters?: Array<{ $ref?: string; name?: string }>;
     responses?: Record<string, { headers?: Record<string, unknown>; $ref?: string }>;
   };
   const document = response.json<{
@@ -34,15 +35,18 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   }>();
   assert.equal(typeof document.paths['/v1/search'], 'object');
   assert.equal(typeof document.paths['/v1/refreshes'], 'object');
-  assert.equal(document.paths['/v1/auth/signup'], undefined);
+  assert.equal(typeof document.paths['/v1/auth/signup'], 'object');
+  assert.equal(typeof document.paths['/v1/auth/keys'], 'object');
+  assert.equal(typeof document.paths['/v1/session'], 'object');
   assert.equal(document.paths['/v1/auth/login'], undefined);
   assert.equal(document.paths['/v1/auth/refresh'], undefined);
-  assert.equal(document.paths['/v1/auth/keys'], undefined);
   assert.equal(typeof document.paths['/v1/billing/tiers'], 'object');
   assert.equal(typeof document.paths['/v1/billing/credits/topup'], 'object');
   assert.equal(typeof document.paths['/v1/billing/credits/mock-payment'], 'object');
   assert.ok(document.components.securitySchemes);
   assert.equal(document.components.securitySchemes?.bearerAuth, undefined);
+  assert.equal(document.components.securitySchemes?.jwtAuth, undefined);
+  assert.equal(document.components.securitySchemes?.cookieAuth?.type, 'apiKey');
   assert.equal(document.components.securitySchemes?.apiKeyAuth?.type, 'http');
   assert.equal(document.components.securitySchemes?.apiKeyAuth?.scheme, 'bearer');
   assert.ok(document.components.headers?.['x-payment-mode']);
@@ -72,6 +76,33 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     assert.equal(operation.responses?.['429']?.$ref, '#/components/responses/MeteringLimitExceeded');
   }
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['retry-after']);
+  const consoleRoutes = [
+    ['/v1/auth/csrf', 'post'],
+    ['/v1/auth/signin', 'post'],
+    ['/v1/auth/password/add', 'post'],
+    ['/v1/auth/password/change', 'post'],
+    ['/v1/auth/session/renew', 'post'],
+    ['/v1/auth/sessions', 'get'],
+    ['/v1/auth/logout', 'post'],
+    ['/v1/auth/logout-all', 'post'],
+    ['/v1/auth/google/status', 'get'],
+    ['/v1/auth/google/start', 'post'],
+    ['/v1/auth/google/callback', 'get'],
+    ['/v1/auth/google/complete', 'post'],
+    ['/v1/auth/google/link', 'delete'],
+    ['/v1/auth/keys', 'get'],
+  ] as const;
+  for (const [path, method] of consoleRoutes) {
+    assert.equal(typeof document.paths[path]?.[method], 'object', `${method} ${path}`);
+  }
+  const createKey = document.paths['/v1/auth/keys']?.post;
+  assert.deepEqual(createKey?.security, [{ cookieAuth: [] }]);
+  assert.equal(
+    createKey?.parameters?.some((parameter) => parameter.$ref === '#/components/parameters/CsrfToken'),
+    true
+  );
+  assert.equal(JSON.stringify(document).includes('/v1/auth/login'), false);
+  assert.equal(JSON.stringify(document).includes('/v1/auth/refresh'), false);
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['x-payment-mode']);
   await app.close();
 });

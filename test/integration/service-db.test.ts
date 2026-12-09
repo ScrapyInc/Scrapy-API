@@ -6,6 +6,7 @@ import pg from 'pg';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import { cleanupExpiredAuthRows } from '../../src/auth/cleanup.ts';
 import { createServicePool } from '../../src/db/pool.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
@@ -137,6 +138,58 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   const retired = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(original.keyId));
   assert.equal(retired?.isActive, false);
   assert.ok(retired?.revokedAt);
+});
+
+test('cleanup deletes expired auth rows and keeps live ones', async () => {
+  const store = new PgServiceStore(servicePool, logger);
+  const suffix = randomUUID().replaceAll('-', '');
+  const user = await store.createUser(`cleanup-${suffix.slice(0, 8)}@example.com`, null);
+  const now = new Date('2026-12-09T00:00:00.000Z');
+  const old = new Date('2020-01-01T00:00:00.000Z');
+  const liveUntil = new Date('2099-01-01T00:00:00.000Z');
+  const expiredContext = suffix.slice(0, 64).padEnd(64, 'a');
+  const liveContext = suffix.slice(0, 64).padEnd(64, 'b');
+  const oldSession = suffix.slice(0, 64).padEnd(64, 'c');
+  const liveSession = suffix.slice(0, 64).padEnd(64, 'd');
+  const expiredAttempt = suffix.slice(0, 64).padEnd(64, 'e');
+
+  await servicePool.query(
+    `INSERT INTO user_sessions (
+       user_id, secret_digest, security_version, sign_in_method,
+       created_at, last_activity_at, idle_expires_at, absolute_expires_at
+     ) VALUES
+       ($1, $2, 0, 'password', $3, $3, $3, $3),
+       ($1, $4, 0, 'password', $5, $5, $6, $6)`,
+    [user.id, oldSession, old, liveSession, now, liveUntil]
+  );
+  await servicePool.query(
+    `INSERT INTO pre_auth_contexts (secret_digest, expires_at) VALUES ($1, $2), ($3, $4)`,
+    [expiredContext, old, liveContext, liveUntil]
+  );
+  await servicePool.query(
+    `INSERT INTO google_attempts (
+       state_digest, context_digest, nonce, encrypted_verifier, expires_at
+     ) VALUES ($1, $2, $3, $4, $5)`,
+    [expiredAttempt, liveContext, 'n'.repeat(43), 'verifier', old]
+  );
+
+  await cleanupExpiredAuthRows(servicePool, now);
+
+  const sessions = await servicePool.query(
+    'SELECT secret_digest FROM user_sessions WHERE user_id = $1',
+    [user.id]
+  );
+  assert.deepEqual(sessions.rows.map((row) => row.secret_digest), [liveSession]);
+  const contexts = await servicePool.query(
+    'SELECT secret_digest FROM pre_auth_contexts WHERE secret_digest = ANY($1) ORDER BY secret_digest',
+    [[expiredContext, liveContext]]
+  );
+  assert.deepEqual(contexts.rows.map((row) => row.secret_digest), [liveContext]);
+  const attempts = await servicePool.query(
+    'SELECT 1 FROM google_attempts WHERE state_digest = $1',
+    [expiredAttempt]
+  );
+  assert.equal(attempts.rowCount, 0);
 });
 
 test('PgServiceStore revokes an API key', async () => {

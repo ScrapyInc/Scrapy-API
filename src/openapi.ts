@@ -5,7 +5,7 @@ export function openApiDocument(): Record<string, unknown> {
       title: 'Supermarket API',
       version: '0.1.0',
       description:
-        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
+        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
     },
     paths: {
       '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
@@ -57,6 +57,7 @@ export function openApiDocument(): Record<string, unknown> {
           responses: meteredResponses('Chain publication status'),
         },
       },
+      ...consoleAuthPaths(),
       '/v1/billing/tiers': {
         get: {
           operationId: 'listBillingTiers',
@@ -300,7 +301,22 @@ export function openApiDocument(): Record<string, unknown> {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'API key',
-          description: 'Developer API key in the form sk_live_<keyId>_<secret> or sk_test_<keyId>_<secret>.',
+          description: 'Developer API key in the form sk_live_<keyId>_<secret> or sk_test_<keyId>_<secret>. This credential cannot call console routes.',
+        },
+        cookieAuth: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'scrapy-session-local',
+          description: 'Opaque session cookie. The production name is __Host-scrapy-session. It is not a JWT and cannot call the data plane.',
+        },
+      },
+      parameters: {
+        CsrfToken: {
+          name: 'X-CSRF-Token',
+          in: 'header',
+          required: true,
+          schema: { type: 'string', minLength: 43, maxLength: 43 },
+          description: 'HMAC proof bound to the session or pre-auth context cookie.',
         },
       },
       responses: {
@@ -415,3 +431,122 @@ const batchRequestBody: OpenApiFragment = {
     },
   },
 };
+
+const consoleErrors = {
+  '400': { $ref: '#/components/responses/Error' },
+  '401': { $ref: '#/components/responses/Error' },
+  '403': { $ref: '#/components/responses/Error' },
+  '429': { $ref: '#/components/responses/Error' },
+  '503': { $ref: '#/components/responses/Error' },
+};
+
+function consoleMutation(operationId: string, description: string, success: string): OpenApiFragment {
+  return {
+    post: {
+      operationId,
+      description,
+      security: [{ cookieAuth: [] }],
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+      responses: { [success]: { description }, ...consoleErrors },
+    },
+  };
+}
+
+function consoleAuthPaths(): Record<string, OpenApiFragment> {
+  return {
+    '/v1/auth/csrf': {
+      post: {
+        operationId: 'authCsrf',
+        description: 'Bootstrap a CSRF proof. Sets a context cookie only when no live session exists.',
+        responses: { '200': { description: 'CSRF token' }, '403': consoleErrors['403'] },
+      },
+    },
+    '/v1/auth/signup': consoleMutation('authSignup', 'Create a password account and session cookie.', '201'),
+    '/v1/auth/signin': consoleMutation('authSignin', 'Password sign-in. Sets a session cookie.', '200'),
+    '/v1/auth/password/add': consoleMutation('authPasswordAdd', 'Add the first password to a Google-only account.', '204'),
+    '/v1/auth/password/change': consoleMutation('authPasswordChange', 'Change the password and replace the session cookie.', '200'),
+    '/v1/auth/session/renew': consoleMutation('authSessionRenew', 'Extend the idle deadline, throttled to five minutes.', '200'),
+    '/v1/auth/sessions': {
+      get: {
+        operationId: 'authListSessions',
+        description: 'List live sessions for the signed-in user.',
+        security: [{ cookieAuth: [] }],
+        responses: { '200': { description: 'Live sessions' }, '401': consoleErrors['401'] },
+      },
+    },
+    '/v1/auth/sessions/{id}': {
+      delete: {
+        operationId: 'authRevokeSession',
+        description: 'Revoke one owned session.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/CsrfToken' },
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: { '204': { description: 'Revoked' }, ...consoleErrors },
+      },
+    },
+    '/v1/auth/logout': consoleMutation('authLogout', 'Revoke the current session.', '204'),
+    '/v1/auth/logout-all': consoleMutation('authLogoutAll', 'Revoke every session by bumping the security version.', '204'),
+    '/v1/auth/google/status': {
+      get: {
+        operationId: 'authGoogleStatus',
+        description: 'Whether Google sign-in is configured.',
+        responses: { '200': { description: 'Google is enabled' } },
+      },
+    },
+    '/v1/auth/google/start': consoleMutation('authGoogleStart', 'Begin a Google sign-in or link attempt.', '200'),
+    '/v1/auth/google/callback': {
+      get: {
+        operationId: 'authGoogleCallback',
+        description: 'Google redirect target. Responds with 303 to a fixed console path.',
+        responses: { '303': { description: 'Redirect to the console' }, '400': consoleErrors['400'] },
+      },
+    },
+    '/v1/auth/google/complete': consoleMutation('authGoogleComplete', 'Consume a one-time Google completion.', '200'),
+    '/v1/auth/google/link': {
+      delete: {
+        operationId: 'authGoogleUnlink',
+        description: 'Unlink Google from the signed-in account.',
+        security: [{ cookieAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+        responses: { '204': { description: 'Unlinked' }, ...consoleErrors },
+      },
+    },
+    '/v1/session': {
+      get: {
+        operationId: 'sessionEnvelope',
+        description: 'Current session envelope. Requires the session cookie.',
+        security: [{ cookieAuth: [] }],
+        responses: { '200': { description: 'Session envelope' }, '401': consoleErrors['401'] },
+      },
+    },
+    '/v1/auth/keys': {
+      get: {
+        operationId: 'listApiKeys',
+        description: 'List API keys for the signed-in user.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0 } },
+          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0 } },
+        ],
+        responses: { '200': { description: 'Key page' }, '401': consoleErrors['401'] },
+      },
+      post: {
+        operationId: 'createApiKey',
+        description: 'Create an API key. The plaintext is returned once.',
+        security: [{ cookieAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+        responses: {
+          '201': {
+            description: 'Created key',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
+          },
+          ...consoleErrors,
+        },
+      },
+    },
+    '/v1/auth/keys/{id}/revoke': consoleMutation('revokeApiKey', 'Revoke one owned API key.', '204'),
+    '/v1/auth/keys/{id}/rotate': consoleMutation('rotateApiKey', 'Revoke one owned API key and issue its replacement.', '201'),
+  };
+}
