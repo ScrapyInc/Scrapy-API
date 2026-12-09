@@ -589,6 +589,19 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
+  async hasGoogleIdentity(userId: string): Promise<boolean> {
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `SELECT 1 FROM google_identities WHERE user_id = $1 LIMIT 1`,
+        [userId]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
   private fail(started: number, connected: boolean, error: unknown): never {
     const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
     this.logger.error('Service database operation failed', {

@@ -10,6 +10,7 @@ export interface PreAuthContextStore {
 
 export interface CreatedPreAuthContext {
   secret: string;
+  createdAt: Date;
   expiresAt: Date;
 }
 
@@ -28,9 +29,10 @@ export class PreAuthContextService {
 
   async create(): Promise<CreatedPreAuthContext> {
     const secret = generateSessionSecret();
-    const expiresAt = new Date(this.now().getTime() + CONTEXT_TTL_MS);
+    const createdAt = this.now();
+    const expiresAt = new Date(createdAt.getTime() + CONTEXT_TTL_MS);
     await this.store.createPreAuthContext(digestSessionSecret(secret), expiresAt);
-    return { secret, expiresAt };
+    return { secret, createdAt, expiresAt };
   }
 
   async isLive(secret: string | null): Promise<boolean> {

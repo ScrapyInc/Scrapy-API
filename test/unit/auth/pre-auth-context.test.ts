@@ -38,6 +38,7 @@ test('creating a context stores only the digest with a 30-minute expiry', async 
   const context = await service.create();
   assert.equal(context.secret.length, 43);
   assert.equal(isSessionSecret(context.secret), true);
+  assert.equal(context.createdAt.getTime(), NOW.getTime());
   assert.equal(context.expiresAt.getTime(), NOW.getTime() + CONTEXT_TTL_MS);
   assert.equal(CONTEXT_TTL_MS, 30 * 60 * 1000);
   assert.ok(created);

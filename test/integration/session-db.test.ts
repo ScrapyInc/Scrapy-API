@@ -337,3 +337,18 @@ test('an expired pre-auth context is neither live nor consumable', async () => {
 
   now = BASE;
 });
+
+test('hasGoogleIdentity reflects the unique identity row', async () => {
+  const user = await newUser();
+  assert.equal(await store.hasGoogleIdentity(user.id), false);
+
+  await servicePool.query(
+    `INSERT INTO google_identities (user_id, issuer, subject)
+     VALUES ($1, 'https://accounts.google.com', $2)`,
+    [user.id, `subject-${user.id}`]
+  );
+  assert.equal(await store.hasGoogleIdentity(user.id), true);
+
+  const other = await newUser();
+  assert.equal(await store.hasGoogleIdentity(other.id), false);
+});

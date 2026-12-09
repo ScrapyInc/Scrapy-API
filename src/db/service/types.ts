@@ -203,4 +203,5 @@ export interface ServiceStore {
   createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
   findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
   consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
+  hasGoogleIdentity(userId: string): Promise<boolean>;
 }

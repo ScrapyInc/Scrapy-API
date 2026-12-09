@@ -133,6 +133,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
+    const path = request.url.split('?')[0] ?? request.url;
+    if (path === '/v1/session' || path.startsWith('/v1/auth/')) {
+      reply.header('cache-control', 'no-store');
+    }
   });
 
   app.addHook('onResponse', async (request, reply) => {
@@ -191,8 +195,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   if (options.servicePool) {
-    registerAuthRoutes();
     registerBillingRoutes(app, options.servicePool, logger);
+  }
+
+  if (options.serviceStore) {
+    registerAuthRoutes(app, {
+      config: options.config,
+      store: options.serviceStore,
+      now,
+    });
   }
 
   if (options.config.sandboxPayments && options.sandboxServicePool) {
