@@ -471,12 +471,21 @@ test('GOOGLE_OAUTH_FLOW_KEY accepts canonical 32-byte hex and base64url', () => 
   assert.equal(loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: base64url }).auth?.googleOAuthFlowKey.length, 32);
 });
 
-test('GOOGLE_OAUTH_FLOW_KEY rejects wrong lengths and malformed values', () => {
-  for (const value of ['a'.repeat(63), 'z'.repeat(64), `${'a'.repeat(42)}!`, 'short']) {
+test('GOOGLE_OAUTH_FLOW_KEY rejects wrong lengths, non-canonical base64url, and blank Google fields', () => {
+  const nonCanonicalBase64url = `${Buffer.alloc(32, 7).toString('base64url').slice(0, 42)}B`;
+  for (const value of ['a'.repeat(63), 'z'.repeat(64), `${'a'.repeat(42)}!`, nonCanonicalBase64url, 'short']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: value }),
       (error: unknown) => error instanceof ConfigError && error.invalid.includes('GOOGLE_OAUTH_FLOW_KEY'),
       value,
+    );
+  }
+
+  for (const field of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_FLOW_KEY'] as const) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), [field]: '   ' }),
+      (error: unknown) => error instanceof ConfigError && error.missing.includes(field),
+      field,
     );
   }
 });
