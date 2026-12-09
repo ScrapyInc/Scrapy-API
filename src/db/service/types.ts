@@ -145,6 +145,37 @@ export type SignInOutcome =
   | { outcome: 'context_changed' }
   | { outcome: 'credentials_changed' };
 
+export interface AddPasswordInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  passwordHash: string;
+  now: Date;
+}
+
+export type AddPasswordOutcome =
+  | { outcome: 'added' }
+  | { outcome: 'password_already_set' }
+  | { outcome: 'session_changed' };
+
+export interface ChangePasswordInput {
+  userId: string;
+  sessionId: string;
+  securityVersion: number;
+  observedPasswordHash: string;
+  passwordHash: string;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type ChangePasswordOutcome =
+  | { outcome: 'changed'; session: UserSession }
+  | { outcome: 'password_changed' }
+  | { outcome: 'session_changed' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -242,4 +273,6 @@ export interface ServiceStore {
   signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome>;
   findUserByEmail(email: string): Promise<User | null>;
   signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome>;
+  addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome>;
+  changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome>;
 }

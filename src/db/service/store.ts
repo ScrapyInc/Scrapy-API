@@ -3,6 +3,10 @@ import type pg from 'pg';
 import { HttpError } from '../../http/errors.ts';
 import type { Logger } from '../../logger/types.ts';
 import type {
+  AddPasswordInput,
+  AddPasswordOutcome,
+  ChangePasswordInput,
+  ChangePasswordOutcome,
   ServiceReader,
   ServiceStore,
   User,
@@ -264,6 +268,152 @@ export class PgServiceStore implements ServiceStore {
 
       await client.query('COMMIT');
       return { outcome: 'signed_in', user, session: asUserSession(session.rows[0]) };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Add the first password to a Google-only account. The user row is the
+   * serialization point: a concurrent add loses with `password_already_set`,
+   * while a session revoked or version-bumped while waiting loses with
+   * `session_changed`.
+   */
+  async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const locked = await client.query(
+        `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+        [input.userId]
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+      const user = asUser(locked.rows[0]);
+      if (user.securityVersion !== input.securityVersion) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+
+      const session = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [input.sessionId, input.userId, input.now, input.securityVersion]
+      );
+      if (!session.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+      if (user.passwordHash !== null) {
+        await client.query('ROLLBACK');
+        return { outcome: 'password_already_set' };
+      }
+
+      await client.query(
+        `UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1`,
+        [input.userId, input.passwordHash, input.now]
+      );
+      await client.query('COMMIT');
+      return { outcome: 'added' };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
+    }
+  }
+
+  /**
+   * Change the password in one transaction. The observed hash is compared
+   * before the version so a concurrent change is a 409, while a revoked or
+   * version-bumped session is a 401. All sessions are revoked and a
+   * replacement password session is inserted at the new version.
+   */
+  async changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const locked = await client.query(
+        `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+        [input.userId]
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+      const user = asUser(locked.rows[0]);
+      if (user.passwordHash !== input.observedPasswordHash) {
+        await client.query('ROLLBACK');
+        return { outcome: 'password_changed' };
+      }
+      if (user.securityVersion !== input.securityVersion) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+
+      const session = await client.query(
+        `SELECT 1 FROM user_sessions
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+           AND idle_expires_at > $3 AND absolute_expires_at > $3
+           AND security_version = $4
+         FOR UPDATE`,
+        [input.sessionId, input.userId, input.now, input.securityVersion]
+      );
+      if (!session.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_changed' };
+      }
+
+      const securityVersion = user.securityVersion + 1;
+      await client.query(
+        `UPDATE users
+         SET password_hash = $2, security_version = $3, updated_at = $4
+         WHERE id = $1`,
+        [input.userId, input.passwordHash, securityVersion, input.now]
+      );
+      await client.query(
+        `UPDATE user_sessions
+         SET revoked_at = $2, revocation_reason = 'password_change'
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [input.userId, input.now]
+      );
+      const replacement = await client.query(
+        `INSERT INTO user_sessions
+           (user_id, secret_digest, security_version, sign_in_method, created_at,
+            last_activity_at, idle_expires_at, absolute_expires_at, device_label)
+         VALUES ($1, $2, $3, 'password', $4, $5, $6, $7, $8)
+         RETURNING ${SESSION_COLUMNS}`,
+        [
+          input.userId,
+          input.secretDigest,
+          securityVersion,
+          input.now,
+          input.now,
+          input.idleExpiresAt,
+          input.absoluteExpiresAt,
+          input.deviceLabel,
+        ]
+      );
+
+      await client.query('COMMIT');
+      return {
+        outcome: 'changed',
+        session: asUserSession(replacement.rows[0]),
+      };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);

@@ -1,4 +1,8 @@
 import type {
+  AddPasswordInput,
+  AddPasswordOutcome,
+  ChangePasswordInput,
+  ChangePasswordOutcome,
   PreAuthContext,
   ResolvedSession,
   ServiceStore,
@@ -59,8 +63,12 @@ export class FakeAuthStore {
   readonly googleLinked = new Set<string>();
   signupCalls = 0;
   signinCalls = 0;
+  addPasswordCalls = 0;
+  changePasswordCalls = 0;
   findUserByEmailCalls = 0;
   onSignin: (() => void) | null = null;
+  onAddPassword: (() => void) | null = null;
+  onChangePassword: (() => void) | null = null;
   private userCounter = 0;
   private sessionCounter = 0;
 
@@ -126,7 +134,7 @@ export class FakeAuthStore {
     if (session.revokedAt !== null) return null;
     if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) return null;
     if (session.securityVersion !== user.securityVersion) return null;
-    return { user, session };
+    return { user: { ...user }, session: { ...session } };
   }
 
   async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
@@ -185,6 +193,78 @@ export class FakeAuthStore {
       deviceLabel: input.deviceLabel,
     });
     return { outcome: 'signed_in', user, session };
+  }
+
+  async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
+    this.addPasswordCalls += 1;
+    this.onAddPassword?.();
+    const user = this.users.find((candidate) => candidate.id === input.userId);
+    if (user === undefined || user.securityVersion !== input.securityVersion) {
+      return { outcome: 'session_changed' };
+    }
+    const entry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === input.sessionId &&
+        candidate.session.userId === input.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === input.securityVersion
+    );
+    if (entry === undefined) {
+      return { outcome: 'session_changed' };
+    }
+    if (user.passwordHash !== null) {
+      return { outcome: 'password_already_set' };
+    }
+    user.passwordHash = input.passwordHash;
+    user.updatedAt = input.now;
+    return { outcome: 'added' };
+  }
+
+  async changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
+    this.changePasswordCalls += 1;
+    this.onChangePassword?.();
+    const user = this.users.find((candidate) => candidate.id === input.userId);
+    if (user === undefined) {
+      return { outcome: 'session_changed' };
+    }
+    if (user.passwordHash !== input.observedPasswordHash) {
+      return { outcome: 'password_changed' };
+    }
+    if (user.securityVersion !== input.securityVersion) {
+      return { outcome: 'session_changed' };
+    }
+    const entry = this.sessions.find(
+      (candidate) =>
+        candidate.session.id === input.sessionId &&
+        candidate.session.userId === input.userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > input.now &&
+        candidate.session.absoluteExpiresAt > input.now &&
+        candidate.session.securityVersion === input.securityVersion
+    );
+    if (entry === undefined) {
+      return { outcome: 'session_changed' };
+    }
+    user.securityVersion += 1;
+    user.passwordHash = input.passwordHash;
+    user.updatedAt = input.now;
+    for (const candidate of this.sessions) {
+      if (candidate.session.userId === input.userId && candidate.session.revokedAt === null) {
+        candidate.session.revokedAt = input.now;
+        candidate.session.revocationReason = 'password_change';
+      }
+    }
+    const session = this.addSession(user.id, input.secretDigest, {
+      signInMethod: 'password',
+      createdAt: input.now,
+      lastActivityAt: input.now,
+      idleExpiresAt: input.idleExpiresAt,
+      absoluteExpiresAt: input.absoluteExpiresAt,
+      deviceLabel: input.deviceLabel,
+    });
+    return { outcome: 'changed', session };
   }
 
   async renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null> {

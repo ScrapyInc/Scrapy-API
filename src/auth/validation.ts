@@ -31,10 +31,11 @@ export function parseEmail(value: unknown): string {
 export function parsePassword(
   value: unknown,
   min: number = PASSWORD_MIN,
-  max: number = PASSWORD_MAX
+  max: number = PASSWORD_MAX,
+  path: string = 'password'
 ): string {
   if (typeof value !== 'string' || value.length < min || value.length > max) {
-    throw invalid('password', `Password must be ${min} to ${max} characters`);
+    throw invalid(path, `Password must be ${min} to ${max} characters`);
   }
   return value;
 }
@@ -69,5 +70,36 @@ export function parseSigninBody(body: unknown): { email: string; password: strin
   return {
     email: parseEmail(record.email),
     password: parsePassword(record.password, 1, PASSWORD_MAX),
+  };
+}
+
+function strictBody(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('', 'Invalid request');
+  }
+  const record = body as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) {
+      throw invalid(key, 'Unknown field');
+    }
+  }
+  return record;
+}
+
+export function parsePasswordAddBody(body: unknown): { newPassword: string } {
+  const record = strictBody(body, ['newPassword']);
+  return {
+    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
+  };
+}
+
+export function parsePasswordChangeBody(body: unknown): {
+  currentPassword: string;
+  newPassword: string;
+} {
+  const record = strictBody(body, ['currentPassword', 'newPassword']);
+  return {
+    currentPassword: parsePassword(record.currentPassword, 1, PASSWORD_MAX, 'currentPassword'),
+    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
   };
 }

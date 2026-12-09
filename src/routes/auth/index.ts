@@ -10,6 +10,8 @@ import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import { registerCsrfRoute } from './csrf.ts';
 import { registerLogoutRoute } from './logout.ts';
+import { registerPasswordAddRoute } from './password-add.ts';
+import { registerPasswordChangeRoute } from './password-change.ts';
 import { registerSessionRoute } from './session.ts';
 import { registerSessionRenewRoute } from './session-renew.ts';
 import { registerSessionsRoute } from './sessions.ts';
@@ -75,5 +77,21 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     sessions,
     guard,
     csrf,
+  });
+  registerPasswordAddRoute(app, {
+    config: deps.config.auth,
+    store: deps.store,
+    now: deps.now,
+    guard,
+    csrf,
+    writeLimiter,
+  });
+  registerPasswordChangeRoute(app, {
+    config: deps.config.auth,
+    store: deps.store,
+    now: deps.now,
+    guard,
+    csrf,
+    writeLimiter,
   });
 }
