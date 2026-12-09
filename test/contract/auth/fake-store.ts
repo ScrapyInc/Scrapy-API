@@ -1,3 +1,4 @@
+import { tryParseEmail } from '../../../src/auth/validation.ts';
 import type {
   AddPasswordInput,
   AddPasswordOutcome,
@@ -5,6 +6,8 @@ import type {
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
   ClaimGoogleAttemptOutcome,
+  CompleteGoogleSignInInput,
+  CompleteGoogleSignInOutcome,
   ConsumeGoogleCompletionInput,
   ConsumeGoogleCompletionOutcome,
   CreateGoogleAttemptInput,
@@ -95,6 +98,7 @@ export class FakeAuthStore {
   onSignin: (() => void) | null = null;
   onAddPassword: (() => void) | null = null;
   onChangePassword: (() => void) | null = null;
+  onCompleteSignIn: (() => void) | null = null;
   private userCounter = 0;
   private sessionCounter = 0;
 
@@ -417,6 +421,96 @@ export class FakeAuthStore {
 
   async deleteGoogleAttempt(stateDigest: string): Promise<void> {
     this.googleAttempts.delete(stateDigest);
+  }
+
+  async completeGoogleSignIn(
+    input: CompleteGoogleSignInInput
+  ): Promise<CompleteGoogleSignInOutcome> {
+    this.onCompleteSignIn?.();
+    const ctxExpiry = this.contexts.get(input.contextDigest);
+    if (ctxExpiry === undefined) {
+      return { outcome: 'flow_invalid' };
+    }
+    if (ctxExpiry <= input.now) {
+      return { outcome: 'context_expired' };
+    }
+
+    let found: FakeGoogleAttempt | undefined;
+    for (const attempt of this.googleAttempts.values()) {
+      if (attempt.completionDigest === input.completionDigest) {
+        found = attempt;
+        break;
+      }
+    }
+    if (
+      found === undefined ||
+      found.contextDigest !== input.contextDigest ||
+      found.expiresAt <= input.now ||
+      found.completionProof === null
+    ) {
+      return { outcome: 'flow_invalid' };
+    }
+
+    const proof = found.completionProof;
+    this.googleAttempts.delete(found.stateDigest);
+
+    let user: User;
+    let outcome: 'signed_in' | 'signed_up';
+
+    if (proof.observedLink !== null) {
+      const observed = proof.observedLink;
+      const existing = this.users.find((candidate) => candidate.id === observed.userId);
+      const linkedIdentity = this.googleIdentities.get(observed.userId);
+      if (
+        existing === undefined ||
+        existing.googleLinkRevision !== observed.revision ||
+        linkedIdentity === undefined ||
+        linkedIdentity.issuer !== proof.identity.issuer ||
+        linkedIdentity.subject !== proof.identity.subject
+      ) {
+        return { outcome: 'flow_invalid' };
+      }
+      user = existing;
+      outcome = 'signed_in';
+    } else {
+      for (const identity of this.googleIdentities.values()) {
+        if (
+          identity.issuer === proof.identity.issuer &&
+          identity.subject === proof.identity.subject
+        ) {
+          return { outcome: 'flow_invalid' };
+        }
+      }
+      const normalizedEmail = proof.identity.emailVerified
+        ? tryParseEmail(proof.identity.email)
+        : null;
+      if (normalizedEmail === null) {
+        return { outcome: 'email_required' };
+      }
+      if (this.users.some((candidate) => candidate.email === normalizedEmail)) {
+        return { outcome: 'email_in_use' };
+      }
+      user = this.addUser({
+        email: normalizedEmail,
+        passwordHash: null,
+        googleLinkRevision: 1,
+        fullName: proof.identity.name ?? null,
+        avatarUrl: proof.identity.picture ?? null,
+      });
+      this.addGoogleIdentity(user.id, proof.identity.subject);
+      outcome = 'signed_up';
+    }
+
+    const session = this.addSession(user.id, input.secretDigest, {
+      signInMethod: 'google',
+      createdAt: input.now,
+      lastActivityAt: input.now,
+      idleExpiresAt: input.idleExpiresAt,
+      absoluteExpiresAt: input.absoluteExpiresAt,
+      deviceLabel: input.deviceLabel,
+    });
+    this.contexts.delete(input.contextDigest);
+    return { outcome, user, session };
   }
 
   async findUserByEmail(email: string): Promise<User | null> {

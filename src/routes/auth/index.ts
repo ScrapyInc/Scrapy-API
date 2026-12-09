@@ -51,6 +51,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   const googleFlow = new GoogleFlowService({
     attempts: googleAttempts,
     oidc: googleOidc,
+    store: deps.store,
+    now: deps.now,
     logger: deps.logger,
   });
   const guard = createSessionGuard({ resolver: sessions, config: deps.config.auth });

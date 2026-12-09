@@ -18,10 +18,18 @@ function invalid(path: string, message: string): HttpError {
 }
 
 /** Trim + lowercase + a pragmatic `.email()` equivalent. */
-export function parseEmail(value: unknown): string {
-  if (typeof value !== 'string') throw invalid('email', 'Invalid email');
+export function tryParseEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
   if (email.length === 0 || email.length > EMAIL_MAX || !EMAIL_PATTERN.test(email)) {
+    return null;
+  }
+  return email;
+}
+
+export function parseEmail(value: unknown): string {
+  const email = tryParseEmail(value);
+  if (email === null) {
     throw invalid('email', 'Invalid email');
   }
   return email;
@@ -112,6 +120,27 @@ export function parseGoogleStartBody(body: unknown): { purpose: GoogleFlowPurpos
     throw invalid('purpose', 'Purpose must be sign_in or link');
   }
   return { purpose: record.purpose };
+}
+
+export function parseGoogleCompleteBody(body: unknown): {
+  completionId: string;
+  purpose: GoogleFlowPurpose;
+} {
+  const record = strictBody(body, ['completionId', 'purpose']);
+  if (
+    typeof record.completionId !== 'string' ||
+    !/^[A-Za-z0-9_-]{43}$/.test(record.completionId)
+  ) {
+    throw invalid('completionId', 'Invalid completion id');
+  }
+  let purpose: GoogleFlowPurpose = 'sign_in';
+  if (record.purpose !== undefined) {
+    if (record.purpose !== 'sign_in' && record.purpose !== 'link') {
+      throw invalid('purpose', 'Purpose must be sign_in or link');
+    }
+    purpose = record.purpose;
+  }
+  return { completionId: record.completionId, purpose };
 }
 
 export interface GoogleCallbackQuery {

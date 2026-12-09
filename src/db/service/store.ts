@@ -1,5 +1,6 @@
 import type pg from 'pg';
 
+import { tryParseEmail } from '../../auth/validation.ts';
 import { HttpError } from '../../http/errors.ts';
 import type { Logger } from '../../logger/types.ts';
 import type {
@@ -9,6 +10,8 @@ import type {
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
   ClaimGoogleAttemptOutcome,
+  CompleteGoogleSignInInput,
+  CompleteGoogleSignInOutcome,
   ConsumeGoogleCompletionInput,
   ConsumeGoogleCompletionOutcome,
   CreateGoogleAttemptInput,
@@ -1400,6 +1403,179 @@ export class PgServiceStore implements ServiceStore {
       ]);
     } catch (error) {
       this.fail(started, true, error);
+    }
+  }
+
+  /**
+   * Consume a sign_in Google completion and apply the account decision inside
+   * a savepoint. Expected 4xx decisions roll back only the savepoint and commit
+   * the deletion of the completion attempt so it cannot be replayed; unexpected
+   * failures roll back the entire transaction.
+   */
+  async completeGoogleSignIn(
+    input: CompleteGoogleSignInInput
+  ): Promise<CompleteGoogleSignInOutcome> {
+    let client: pg.PoolClient | undefined;
+    const started = Date.now();
+    try {
+      client = await this.pool.connect();
+      await client.query('BEGIN');
+
+      const context = await client.query<{ expires_at: string }>(
+        `SELECT expires_at FROM pre_auth_contexts WHERE secret_digest = $1 FOR UPDATE`,
+        [input.contextDigest]
+      );
+      if (!context.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'flow_invalid' };
+      }
+      if (new Date(context.rows[0]!.expires_at) <= input.now) {
+        await client.query('ROLLBACK');
+        return { outcome: 'context_expired' };
+      }
+
+      const deleted = await client.query<{ completion_proof: GoogleCompletionProof }>(
+        `DELETE FROM google_attempts
+         WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
+         RETURNING completion_proof`,
+        [input.completionDigest, input.contextDigest, input.now]
+      );
+      if (!deleted.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'flow_invalid' };
+      }
+
+      const proof = deleted.rows[0]!.completion_proof;
+      await client.query('SAVEPOINT google_complete_account');
+
+      let user: User;
+      let outcome: 'signed_in' | 'signed_up';
+
+      if (proof.observedLink !== null) {
+        const userRes = await client.query(
+          `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+          [proof.observedLink.userId]
+        );
+        const identityRes = await client.query(
+          `SELECT 1 FROM google_identities
+           WHERE user_id = $1 AND issuer = $2 AND subject = $3`,
+          [proof.observedLink.userId, proof.identity.issuer, proof.identity.subject]
+        );
+        const existing = userRes.rowCount ? asUser(userRes.rows[0]!) : null;
+        if (
+          existing === null ||
+          existing.googleLinkRevision !== proof.observedLink.revision ||
+          !identityRes.rowCount
+        ) {
+          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
+          await client.query('RELEASE SAVEPOINT google_complete_account');
+          await client.query('COMMIT');
+          return { outcome: 'flow_invalid' };
+        }
+        await client.query('RELEASE SAVEPOINT google_complete_account');
+        user = existing;
+        outcome = 'signed_in';
+      } else {
+        const subjectLinked = await client.query(
+          `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
+          [proof.identity.issuer, proof.identity.subject]
+        );
+        if (subjectLinked.rowCount) {
+          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
+          await client.query('RELEASE SAVEPOINT google_complete_account');
+          await client.query('COMMIT');
+          return { outcome: 'flow_invalid' };
+        }
+
+        const normalizedEmail = proof.identity.emailVerified
+          ? tryParseEmail(proof.identity.email)
+          : null;
+        if (normalizedEmail === null) {
+          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
+          await client.query('RELEASE SAVEPOINT google_complete_account');
+          await client.query('COMMIT');
+          return { outcome: 'email_required' };
+        }
+
+        const insertedUser = await client.query(
+          `INSERT INTO users (email, password_hash, google_link_revision, full_name, avatar_url)
+           VALUES ($1, NULL, 1, $2, $3)
+           ON CONFLICT (email) DO NOTHING
+           RETURNING ${USER_COLUMNS}`,
+          [
+            normalizedEmail,
+            proof.identity.name ?? null,
+            proof.identity.picture ?? null,
+          ]
+        );
+        if (!insertedUser.rowCount) {
+          const racedSubject = await client.query(
+            `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
+            [proof.identity.issuer, proof.identity.subject]
+          );
+          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
+          await client.query('RELEASE SAVEPOINT google_complete_account');
+          await client.query('COMMIT');
+          return racedSubject.rowCount
+            ? { outcome: 'flow_invalid' }
+            : { outcome: 'email_in_use' };
+        }
+
+        user = asUser(insertedUser.rows[0]!);
+        const insertedIdentity = await client.query(
+          `INSERT INTO google_identities (user_id, issuer, subject)
+           VALUES ($1, $2, $3)
+           ON CONFLICT DO NOTHING
+           RETURNING user_id`,
+          [user.id, proof.identity.issuer, proof.identity.subject]
+        );
+        if (!insertedIdentity.rowCount) {
+          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
+          await client.query('RELEASE SAVEPOINT google_complete_account');
+          await client.query('COMMIT');
+          return { outcome: 'flow_invalid' };
+        }
+        await client.query('RELEASE SAVEPOINT google_complete_account');
+        outcome = 'signed_up';
+      }
+
+      const sessionRes = await client.query(
+        `INSERT INTO user_sessions
+           (user_id, secret_digest, security_version, sign_in_method, created_at,
+            last_activity_at, idle_expires_at, absolute_expires_at, device_label)
+         VALUES ($1, $2, $3, 'google', $4, $5, $6, $7, $8)
+         RETURNING ${SESSION_COLUMNS}`,
+        [
+          user.id,
+          input.secretDigest,
+          user.securityVersion,
+          input.now,
+          input.now,
+          input.idleExpiresAt,
+          input.absoluteExpiresAt,
+          input.deviceLabel,
+        ]
+      );
+      const consumedContext = await client.query(
+        `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
+        [input.contextDigest]
+      );
+      if (!consumedContext.rowCount) {
+        await client.query('ROLLBACK');
+        return { outcome: 'flow_invalid' };
+      }
+
+      await client.query('COMMIT');
+      return {
+        outcome,
+        user,
+        session: asUserSession(sessionRes.rows[0]!),
+      };
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => undefined);
+      return this.fail(started, client !== undefined, error);
+    } finally {
+      client?.release();
     }
   }
 

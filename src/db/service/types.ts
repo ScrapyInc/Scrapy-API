@@ -271,6 +271,23 @@ export type ConsumeGoogleCompletionOutcome =
   | { outcome: 'session_invalid' }
   | { outcome: 'revision_changed' };
 
+export interface CompleteGoogleSignInInput {
+  completionDigest: string;
+  contextDigest: string;
+  secretDigest: string;
+  deviceLabel: string | null;
+  now: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+}
+
+export type CompleteGoogleSignInOutcome =
+  | { outcome: 'signed_in' | 'signed_up'; user: User; session: UserSession }
+  | { outcome: 'context_expired' }
+  | { outcome: 'flow_invalid' }
+  | { outcome: 'email_required' }
+  | { outcome: 'email_in_use' };
+
 /** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
@@ -378,5 +395,6 @@ export interface ServiceStore {
   consumeGoogleCompletion(
     input: ConsumeGoogleCompletionInput
   ): Promise<ConsumeGoogleCompletionOutcome>;
+  completeGoogleSignIn(input: CompleteGoogleSignInInput): Promise<CompleteGoogleSignInOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
 }

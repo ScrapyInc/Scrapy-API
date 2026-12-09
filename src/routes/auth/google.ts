@@ -5,13 +5,15 @@ import type { GoogleFlowService } from '../../auth/google-flow.ts';
 import type { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import type { SessionService } from '../../auth/session.ts';
 import {
+  clearContextCookie,
   clearSessionCookie,
   readContextSecret,
   readSessionSecret,
+  sessionCookie,
   sessionCookieName,
 } from '../../auth/session-http.ts';
 import { digestSessionSecret } from '../../auth/session.ts';
-import { parseGoogleStartBody } from '../../auth/validation.ts';
+import { parseGoogleCompleteBody, parseGoogleStartBody } from '../../auth/validation.ts';
 import type { AuthConfig } from '../../config.ts';
 import type { GoogleAttemptBinding, GoogleClaimBinding } from '../../db/service/types.ts';
 import { CREDENTIAL_BODY_LIMIT_BYTES, assertCredentialRequest, setNoStore } from '../../http/credential-request.ts';
@@ -187,4 +189,62 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
     }
     return reply.redirect(result.location, 303);
   });
+
+  app.post(
+    '/v1/auth/google/complete',
+    { bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES },
+    async (request, reply) => {
+      setNoStore(reply);
+      const session = await resolveOptionalSession(request, reply, deps);
+      assertAllowedOrigin(request, deps.config);
+
+      const rawPurpose = peekBodyPurpose(request.body);
+      if (rawPurpose === 'link') {
+        if (session === null) {
+          throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
+        }
+        assertCsrfProof(session.secret, 'session', readCsrfProof(request));
+        assertCredentialRequest(request);
+        assertSessionId(request);
+        parseGoogleCompleteBody(request.body);
+        throw new HttpError(501, 'NOT_IMPLEMENTED', 'Google link completion is not implemented yet');
+      }
+
+      if (session !== null) {
+        if (rawPurpose === 'sign_in' || rawPurpose === undefined) {
+          assertCredentialRequest(request);
+          parseGoogleCompleteBody(request.body);
+          throw new HttpError(
+            409,
+            'GOOGLE_SESSION_CHANGED',
+            'Your session changed. Start Google sign-in again.'
+          );
+        }
+        assertCsrfProof(session.secret, 'session', readCsrfProof(request));
+        assertCredentialRequest(request);
+        assertSessionId(request);
+        parseGoogleCompleteBody(request.body);
+      }
+
+      const contextSecret = readContextSecret(request, deps.config);
+      if (contextSecret === null) {
+        throw new HttpError(403, 'FORBIDDEN', 'Browser context expired');
+      }
+      assertCsrfProof(contextSecret, 'context', readCsrfProof(request));
+      assertCredentialRequest(request);
+      const input = parseGoogleCompleteBody(request.body);
+
+      const completed = await deps.flow.completeSignIn({
+        completionId: input.completionId,
+        contextSecret,
+        userAgent: request.headers['user-agent'],
+      });
+      appendSetCookie(
+        reply,
+        sessionCookie(deps.config, completed.sessionSecret, completed.session)
+      );
+      appendSetCookie(reply, clearContextCookie(deps.config));
+      return { outcome: completed.outcome, destination: completed.destination };
+    }
+  );
 }

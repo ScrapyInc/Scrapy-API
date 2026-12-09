@@ -1,7 +1,19 @@
 import type { GoogleAttemptService } from './google-attempts.ts';
 import type { GoogleOidcClient } from './google-oidc.ts';
+import {
+  deviceLabelForUserAgent,
+  digestSessionSecret,
+  generateSessionSecret,
+  isSessionSecret,
+  sessionTimes,
+} from './session.ts';
 import type { GoogleFlowPurpose } from './validation.ts';
-import type { GoogleAttemptBinding, GoogleClaimBinding } from '../db/service/types.ts';
+import type {
+  GoogleAttemptBinding,
+  GoogleClaimBinding,
+  ServiceStore,
+  UserSession,
+} from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 
@@ -15,6 +27,13 @@ export interface GoogleCallbackResult {
   location: string;
   outcome: 'completed' | GoogleCallbackNotice;
   clearStaleSession?: boolean;
+}
+
+export interface GoogleCompleteSignInResult {
+  outcome: 'signed_in' | 'signed_up';
+  destination: '/';
+  sessionSecret: string;
+  session: UserSession;
 }
 
 function failureLocation(purpose: GoogleFlowPurpose, notice: GoogleCallbackNotice): string {
@@ -32,22 +51,28 @@ function successLocation(purpose: GoogleFlowPurpose, completionId: string): stri
 export interface GoogleFlowDeps {
   attempts: GoogleAttemptService;
   oidc: GoogleOidcClient;
+  store: Pick<ServiceStore, 'completeGoogleSignIn'>;
+  now: () => Date;
   logger: Logger;
 }
 
 /**
- * Coordinates Google OAuth start and callback state transitions without letting
- * sensitive OAuth codes, states, nonces, verifiers, or completion tokens reach
- * logs or query parameters.
+ * Coordinates Google OAuth start, callback, and completion state transitions
+ * without letting sensitive OAuth codes, states, nonces, verifiers, or
+ * completion tokens reach logs or query parameters.
  */
 export class GoogleFlowService {
   private readonly attempts: GoogleAttemptService;
   private readonly oidc: GoogleOidcClient;
+  private readonly store: Pick<ServiceStore, 'completeGoogleSignIn'>;
+  private readonly now: () => Date;
   private readonly logger: Logger;
 
   constructor(deps: GoogleFlowDeps) {
     this.attempts = deps.attempts;
     this.oidc = deps.oidc;
+    this.store = deps.store;
+    this.now = deps.now;
     this.logger = deps.logger;
   }
 
@@ -174,6 +199,72 @@ export class GoogleFlowService {
         location: failureLocation(params.purpose, notice),
       };
     }
+  }
+
+  async completeSignIn(params: {
+    completionId: string;
+    contextSecret: string;
+    userAgent?: string | null;
+  }): Promise<GoogleCompleteSignInResult> {
+    if (!isSessionSecret(params.completionId)) {
+      throw new HttpError(
+        400,
+        'GOOGLE_FLOW_INVALID',
+        'Google sign-in expired or changed.'
+      );
+    }
+
+    const now = this.now();
+    const times = sessionTimes(now);
+    const sessionSecret = generateSessionSecret();
+    const result = await this.store.completeGoogleSignIn({
+      completionDigest: digestSessionSecret(params.completionId),
+      contextDigest: digestSessionSecret(params.contextSecret),
+      secretDigest: digestSessionSecret(sessionSecret),
+      deviceLabel: deviceLabelForUserAgent(params.userAgent),
+      now,
+      idleExpiresAt: times.idleExpiresAt,
+      absoluteExpiresAt: times.absoluteExpiresAt,
+    });
+
+    if (result.outcome === 'context_expired') {
+      throw new HttpError(403, 'FORBIDDEN', 'Browser context expired');
+    }
+    if (result.outcome === 'flow_invalid') {
+      throw new HttpError(
+        400,
+        'GOOGLE_FLOW_INVALID',
+        'Google sign-in expired or changed.'
+      );
+    }
+    if (result.outcome === 'email_required') {
+      throw new HttpError(
+        400,
+        'GOOGLE_EMAIL_REQUIRED',
+        'Google did not provide a verified email. Create an account with a password.'
+      );
+    }
+    if (result.outcome === 'email_in_use') {
+      throw new HttpError(
+        409,
+        'GOOGLE_EMAIL_IN_USE',
+        'Sign in with your existing method, then link Google in Account.'
+      );
+    }
+
+    this.logger.info('auth.google_completed', {
+      purpose: 'sign_in',
+      outcome: result.outcome,
+      userId: result.user.id,
+      sessionId: result.session.id,
+    });
+
+    return {
+      outcome: result.outcome,
+      destination: '/',
+      sessionSecret,
+      session: result.session,
+    };
   }
 }
 
