@@ -116,6 +116,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     referrerPolicy: { policy: 'no-referrer' },
   });
 
+  app.decorateRequest('auth', null);
+
   app.decorateRequest('observation', {
     getter(this: object) {
       const current = observations.get(this);
