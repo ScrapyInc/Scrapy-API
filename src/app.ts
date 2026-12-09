@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import cookie from '@fastify/cookie';
+import helmet from '@fastify/helmet';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
@@ -82,6 +84,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
+    // TRUST_PROXY is only false/0/1 today; Fastify wants a boolean, not a hop count.
+    trustProxy: Boolean(options.config.auth.trustProxy),
     requestTimeout: options.config.requestTimeoutMs,
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -93,6 +97,23 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         removeAdditional: false,
       },
     },
+  });
+
+  app.register(cookie);
+  app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    referrerPolicy: { policy: 'no-referrer' },
   });
 
   app.decorateRequest('observation', {

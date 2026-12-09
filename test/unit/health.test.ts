@@ -58,7 +58,7 @@ test('unknown routes use the stable error body', async () => {
   await app.close();
 });
 
-test('malformed JSON and oversize bodies are validation errors', async () => {
+test('malformed JSON is a validation error and oversize bodies are 413', async () => {
   const { app } = appWithLog();
   app.post('/__test/body', {
     schema: {
@@ -97,7 +97,10 @@ test('malformed JSON and oversize bodies are validation errors', async () => {
     headers: { 'content-type': 'application/json' },
     payload: `{"ok":true,"blob":"${'x'.repeat(BODY_LIMIT_BYTES)}"}`,
   });
-  assert.equal(oversized.statusCode, 400);
-  assert.equal(oversized.json<{ error: { message: string } }>().error.message, 'request body exceeds 64 KiB');
+  assert.equal(oversized.statusCode, 413);
+  assert.deepEqual(oversized.json<{ error: { code: string; message: string } }>().error, {
+    code: 'PAYLOAD_TOO_LARGE',
+    message: 'Request body too large',
+  });
   await app.close();
 });
