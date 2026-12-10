@@ -55,10 +55,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     config,
     logger,
     readyCheck: async () => {
-      const catalogOk = await checkDatabase(catalogPool);
+      const catalogOk = await checkDatabase(logger, catalogPool);
       if (!catalogOk) return false;
 
-      const serviceOk = await checkDatabase(activeServicePool);
+      const serviceOk = await checkDatabase(logger, activeServicePool);
       if (!serviceOk) return false;
 
       const redisOk = await validateRedisConnection(redisClient);
@@ -111,13 +111,13 @@ async function validateStartupDependencies(
   redisClient: RedisInstance,
   sandboxPool?: Pool
 ): Promise<void> {
-  const catalogOk = await checkDatabase(catalogPool);
+  const catalogOk = await checkDatabase(logger, catalogPool);
   if (!catalogOk) {
     throw new Error('Catalog database unavailable at startup');
   }
   logger.info('Catalog database connection verified');
 
-  const serviceOk = await checkDatabase(servicePool);
+  const serviceOk = await checkDatabase(logger, servicePool);
   if (!serviceOk) {
     throw new Error('Service database unavailable at startup');
   }
@@ -130,7 +130,7 @@ async function validateStartupDependencies(
   logger.info('Redis connection verified');
 
   if (sandboxPool) {
-    const sandboxOk = await checkDatabase(sandboxPool);
+    const sandboxOk = await checkDatabase(logger, sandboxPool);
     if (!sandboxOk) {
       throw new Error('Sandbox service database unavailable at startup');
     }
@@ -138,13 +138,19 @@ async function validateStartupDependencies(
   }
 }
 
-async function checkDatabase(pool: Pool): Promise<boolean> {
+async function checkDatabase(logger: Logger, pool: Pool): Promise<boolean> {
   let client: PoolClient | undefined;
   try {
     client = await pool.connect();
     await client.query('SELECT 1');
     return true;
-  } catch {
+  } catch (error) {
+    const details = error as { code?: string; name?: string; message?: string };
+    logger.warn('Database check failed', {
+      code: details.code,
+      name: details.name,
+      message: details.message ?? String(error),
+    });
     return false;
   } finally {
     client?.release();
