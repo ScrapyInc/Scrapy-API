@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { Tier } from '../../../src/db/service/types.ts';
 import {
+  decrementCounters,
   getCounters,
   getDailyCounterKey,
   getDailyTtl,
@@ -20,11 +21,12 @@ import {
 function createRedis(): RedisInstance & { ttls: Map<string, number> } {
   const values = new Map<string, string>();
   const ttls = new Map<string, number>();
-  type Command = { cmd: 'incr' | 'get' | 'expire'; key: string; value?: number };
+  type Command = { cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string; value?: number };
   let commands: Command[] = [];
 
   const pipeline = {
     incr(key: string) { commands.push({ cmd: 'incr', key }); return pipeline; },
+    decr(key: string) { commands.push({ cmd: 'decr', key }); return pipeline; },
     get(key: string) { commands.push({ cmd: 'get', key }); return pipeline; },
     expire(key: string, value: number) { commands.push({ cmd: 'expire', key, value }); return pipeline; },
     async exec() {
@@ -32,6 +34,10 @@ function createRedis(): RedisInstance & { ttls: Map<string, number> } {
       for (const command of commands) {
         if (command.cmd === 'incr') {
           const next = Number(values.get(command.key) ?? '0') + 1;
+          values.set(command.key, String(next));
+          results.push([null, next]);
+        } else if (command.cmd === 'decr') {
+          const next = Number(values.get(command.key) ?? '0') - 1;
           values.set(command.key, String(next));
           results.push([null, next]);
         } else if (command.cmd === 'get') {
@@ -107,6 +113,35 @@ test('incrementCounters increments only active windows and sets their TTLs', asy
   await incrementCounters(monthlyRedis, 'key1', createTier({ dailySearchCap: null, monthlySearchCap: 10 }), NOW);
   assert.equal(await monthlyRedis.get('metering:monthly:key1:2026-11'), '1');
   assert.ok(monthlyRedis.ttls.has('metering:monthly:key1:2026-11'));
+});
+
+test('decrementCounters releases the active windows that were reserved', async () => {
+  const redis = createRedis();
+  const tier = createTier({ monthlySearchCap: 10 });
+  await incrementCounters(redis, 'key1', tier, NOW);
+  await incrementCounters(redis, 'key1', tier, NOW);
+
+  assert.deepEqual(await decrementCounters(redis, 'key1', tier, NOW), {
+    dailyCount: 1,
+    monthlyCount: 1,
+  });
+  assert.equal(await redis.get('metering:daily:key1:2026-11-07'), '1');
+  assert.equal(await redis.get('metering:monthly:key1:2026-11'), '1');
+
+  const monthlyOnly = createRedis();
+  const monthlyTier = createTier({ dailySearchCap: null, monthlySearchCap: 10 });
+  await incrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
+  await decrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
+  assert.equal(await monthlyOnly.get('metering:monthly:key2:2026-11'), '0');
+});
+
+test('decrementCounters leaves unlimited windows untouched', async () => {
+  const redis = createRedis();
+  const tier = createTier({ dailySearchCap: null, monthlySearchCap: null });
+  assert.deepEqual(await decrementCounters(redis, 'key1', tier, NOW), {
+    dailyCount: 0,
+    monthlyCount: 0,
+  });
 });
 
 test('getCounters reads the current window values without incrementing', async () => {

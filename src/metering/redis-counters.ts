@@ -68,6 +68,7 @@ export function getEndOfMonth(date: Date = new Date()): string {
 /**
  * Atomically increments the active window counters and refreshes their TTLs.
  * Runs before the cap decision so concurrent callers cannot both pass a cap.
+ * A failed request releases its increment with `decrementCounters`.
  */
 export async function incrementCounters(
   redis: RedisInstance,
@@ -89,6 +90,32 @@ export async function incrementCounters(
     pipeline.incr(key);
     pipeline.expire(key, getMonthlyTtl(date));
   }
+
+  const results = await pipeline.exec();
+  let index = 0;
+  const dailyCount = hasDaily ? Number(results?.[index++]?.[1] ?? 0) : 0;
+  const monthlyCount = hasMonthly ? Number(results?.[index]?.[1] ?? 0) : 0;
+  return { dailyCount, monthlyCount };
+}
+
+/**
+ * Releases an increment reserved by `incrementCounters` after the request has
+ * settled unsuccessfully. Decrements the same windows the reservation touched,
+ * using the same date so a failure that crosses a window boundary still lands
+ * in the original bucket.
+ */
+export async function decrementCounters(
+  redis: RedisInstance,
+  apiKeyId: string,
+  tier: Tier,
+  date: Date = new Date()
+): Promise<CounterValues> {
+  const hasDaily = tier.dailySearchCap !== null;
+  const hasMonthly = tier.monthlySearchCap !== null;
+  const pipeline = redis.pipeline();
+
+  if (hasDaily) pipeline.decr(getDailyCounterKey(apiKeyId, date));
+  if (hasMonthly) pipeline.decr(getMonthlyCounterKey(apiKeyId, date));
 
   const results = await pipeline.exec();
   let index = 0;

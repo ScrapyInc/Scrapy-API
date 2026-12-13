@@ -362,11 +362,11 @@ type OpenApiFragment = Record<string, unknown>;
 
 const meteringHeaders: Record<string, OpenApiFragment> = {
   'x-credits-remaining': {
-    description: 'Credits remaining after the request is settled. Zero when denied for insufficient credits.',
+    description: 'Credits remaining after the request is settled. Failed requests are not charged. Zero when denied for insufficient credits.',
     schema: { type: 'integer', minimum: 0 },
   },
   'x-tier-cap-remaining': {
-    description: 'Requests remaining in the active daily or monthly tier cap. Zero when the cap is exhausted, -1 when unlimited.',
+    description: 'Requests remaining in the active daily or monthly tier cap. Only successful calls consume the cap. Zero when the cap is exhausted, -1 when unlimited.',
     schema: { type: 'integer' },
   },
   'x-tier-reset-at': {

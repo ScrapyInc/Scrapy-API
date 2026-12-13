@@ -3,7 +3,6 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { test } from 'node:test';
 
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import {
   createMeteringMiddleware,
@@ -57,34 +56,45 @@ function createServicePool(balance: number, tier = tierRow()): pg.Pool {
   return { connect: async () => client } as unknown as pg.Pool;
 }
 
-function createRedis(counterValue = 0): RedisInstance {
-  const commands: Array<{ cmd: string; key: string }> = [];
+interface TestRedis {
+  commands: string[];
+  value: number;
+}
+
+function createRedis(counterValue = 0): TestRedis {
+  let value = counterValue;
+  const pending: string[] = [];
+  const commands: string[] = [];
+  const push = (command: string): void => {
+    pending.push(command);
+    commands.push(command);
+  };
   const pipeline = {
-    get(key: string) {
-      commands.push({ cmd: 'get', key });
-      return pipeline;
-    },
-    incr(key: string) {
-      commands.push({ cmd: 'incr', key });
-      return pipeline;
-    },
-    expire(key: string) {
-      commands.push({ cmd: 'expire', key });
-      return pipeline;
-    },
+    get() { push('get'); return pipeline; },
+    incr() { push('incr'); return pipeline; },
+    decr() { push('decr'); return pipeline; },
+    expire() { push('expire'); return pipeline; },
     async exec() {
-      return commands.map(({ cmd }) => [
-        null,
-        cmd === 'get' ? String(counterValue) : counterValue,
-      ] as [null, string | number | null]);
+      const results = pending.map((command) => {
+        if (command === 'incr') {
+          value += 1;
+          return [null, value] as [null, number];
+        }
+        if (command === 'decr') {
+          value -= 1;
+          return [null, value] as [null, number];
+        }
+        return [null, String(value)] as [null, string];
+      });
+      pending.length = 0;
+      return results;
     },
   };
   return {
-    pipeline: () => {
-      commands.length = 0;
-      return pipeline;
-    },
-  } as unknown as RedisInstance;
+    commands,
+    get value() { return value; },
+    pipeline: () => pipeline,
+  } as unknown as TestRedis;
 }
 
 function createDeps(options: {
@@ -165,6 +175,52 @@ test('metering does not advertise mock payments for tier cap denials', async () 
     (error: unknown) => error instanceof HttpError && error.code === 'TIER_CAP_EXCEEDED',
   );
   assert.equal(headers['x-payment-mode'], undefined);
+});
+
+test('tier cap denials return the reserved cap unit', async () => {
+  const deps = createDeps({ balance: 100, counterValue: 1, tier: { daily_search_cap: 1 } });
+  const { reply, headers } = createReply();
+
+  await assert.rejects(
+    () => createMeteringMiddleware(deps)(createRequest(), reply),
+    (error: unknown) => error instanceof HttpError && error.code === 'TIER_CAP_EXCEEDED',
+  );
+
+  const redis = deps.redis as unknown as TestRedis;
+  assert.equal(redis.value, 1);
+  assert.deepEqual(redis.commands.filter((command) => command === 'incr' || command === 'decr'), [
+    'incr',
+    'decr',
+  ]);
+  assert.equal(headers['x-tier-cap-remaining'], '0');
+  assert.equal(headers['x-credits-remaining'], '100');
+});
+
+test('insufficient credits return the reserved cap unit', async () => {
+  const deps = createDeps({ balance: 0, counterValue: 5, tier: { daily_search_cap: 100 } });
+  const { reply, headers } = createReply();
+
+  await assert.rejects(
+    () => createMeteringMiddleware(deps)(createRequest(), reply),
+    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
+  );
+
+  const redis = deps.redis as unknown as TestRedis;
+  assert.equal(redis.value, 5);
+  assert.equal(headers['x-tier-cap-remaining'], '95');
+  assert.equal(headers['x-credits-remaining'], '0');
+});
+
+test('admitted requests keep their reservation for the response handler', async () => {
+  const deps = createDeps({ balance: 100, counterValue: 0, tier: { daily_search_cap: 100 } });
+  const { reply, headers } = createReply();
+
+  await createMeteringMiddleware(deps)(createRequest(), reply);
+
+  const redis = deps.redis as unknown as TestRedis;
+  assert.equal(redis.value, 1);
+  assert.equal(redis.commands.includes('decr'), false);
+  assert.equal(headers['x-tier-cap-remaining'], '99');
 });
 
 test('metering skips billing routes entirely', async () => {

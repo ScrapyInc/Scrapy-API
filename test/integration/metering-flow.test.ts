@@ -38,7 +38,7 @@ interface CountingRedis extends RedisInstance {
 function createCountingRedis(): CountingRedis {
   const values = new Map<string, number>();
   const ttls = new Map<string, number>();
-  type Command = { cmd: 'incr' | 'get' | 'expire'; key: string; seconds?: number };
+  type Command = { cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string; seconds?: number };
   type Result = [null, number | string | null];
 
   function createPipeline() {
@@ -46,6 +46,10 @@ function createCountingRedis(): CountingRedis {
     const pipeline = {
       incr(key: string) {
         commands.push({ cmd: 'incr', key });
+        return pipeline;
+      },
+      decr(key: string) {
+        commands.push({ cmd: 'decr', key });
         return pipeline;
       },
       get(key: string) {
@@ -61,6 +65,10 @@ function createCountingRedis(): CountingRedis {
         for (const command of commands) {
           if (command.cmd === 'incr') {
             const next = (values.get(command.key) ?? 0) + 1;
+            values.set(command.key, next);
+            results.push([null, next]);
+          } else if (command.cmd === 'decr') {
+            const next = (values.get(command.key) ?? 0) - 1;
             values.set(command.key, next);
             results.push([null, next]);
           } else if (command.cmd === 'get') {
@@ -224,6 +232,13 @@ test('tier caps and credits settle through search', async () => {
   assert.equal(first.headers['x-tier-cap-remaining'], '1');
   assert.match(String(first.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
 
+  // A failed call releases its reservation: quota and credits stay untouched.
+  const invalid = await app.inject({ method: 'GET', url: `${url}&unexpected=1`, headers });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(invalid.json<{ error: { code: string } }>().error.code, 'VALIDATION_ERROR');
+  assert.equal(invalid.headers['x-credits-remaining'], '9997');
+  assert.equal(invalid.headers['x-tier-cap-remaining'], '1');
+
   const second = await app.inject({ method: 'GET', url, headers });
   assert.equal(second.statusCode, 200);
   assert.equal(second.headers['x-credits-remaining'], '9994');
@@ -267,7 +282,8 @@ test('tier caps and credits settle through search', async () => {
     [userId]
   );
   const dailyKey = `metering:daily:${keyRow.rows[0]!.id}:${new Date().toISOString().slice(0, 10)}`;
-  assert.equal(redis.values.get(dailyKey), 3);
+  // Only the two successful searches count; the failed call and the denial do not.
+  assert.equal(redis.values.get(dailyKey), 2);
   const ttl = redis.ttls.get(dailyKey);
   assert.ok(ttl !== undefined && ttl > 0 && ttl <= 86_400);
 });

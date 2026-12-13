@@ -7,7 +7,12 @@ import type { Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import { parseBatch } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
-import { calculateCost, checkAndIncrementCounters, checkCredits } from '../metering/index.ts';
+import {
+  calculateCost,
+  checkAndIncrementCounters,
+  checkCredits,
+  decrementCounters,
+} from '../metering/index.ts';
 
 export interface MeteringDeps {
   servicePool: pg.Pool;
@@ -28,6 +33,8 @@ export interface MeteringRequestContext {
   creditsRemaining: number;
   tierCapRemaining: number;
   tierResetAt: string;
+  /** Date used for the counter keys, so a later failure releases the same bucket. */
+  counterDate: Date;
 }
 
 declare module 'fastify' {
@@ -37,9 +44,11 @@ declare module 'fastify' {
 }
 
 /**
- * Per-route preHandler for authenticated, metered endpoints. Counts the
- * attempt atomically, enforces tier caps and credits, and records what the
- * post-handler must settle when the request succeeds.
+ * Per-route preHandler for authenticated, metered endpoints. Reserves one
+ * tier-cap unit atomically (so concurrent callers cannot both pass a cap),
+ * enforces credits, and records what the post-handler must settle.
+ * Denials release their reservation immediately; a request that fails later
+ * releases it in the onSend handler, so only successful calls consume quota.
  */
 export function createMeteringMiddleware(deps: MeteringDeps) {
   return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -69,13 +78,29 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       : 1;
     const cost = calculateCost(endpoint, queryCount, tier);
 
+    // One timestamp for both the reservation and any release, so a failure that
+    // crosses a UTC window boundary cannot release the wrong bucket.
+    const now = deps.now?.() ?? new Date();
+    const release = async (): Promise<boolean> => {
+      try {
+        await decrementCounters(deps.redis, apiKeyUser.apiKeyId, tier, now);
+        return true;
+      } catch (error) {
+        deps.logger.error('Failed to release metering reservation', {
+          requestId: request.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    };
+
     let counters;
     try {
       counters = await checkAndIncrementCounters({
         redis: deps.redis,
         apiKeyId: apiKeyUser.apiKeyId,
         tier,
-        ...(deps.now ? { now: deps.now } : {}),
+        now: () => now,
       });
     } catch (error) {
       deps.logger.error('Metering counter check failed', {
@@ -89,6 +114,9 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     reply.header('x-tier-reset-at', counters.tierResetAt);
 
     if (!counters.allowed) {
+      // The cap decision reserves a slot before rejecting; give it back so a
+      // client retrying against an exhausted cap never inflates the counter.
+      await release();
       reply.header('x-credits-remaining', String(currentBalance));
       reply.header('retry-after', String(counters.retryAfterSeconds ?? 60));
       throw new HttpError(
@@ -102,6 +130,11 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
 
     const credits = checkCredits(currentBalance, cost);
     if (!credits.allowed) {
+      // Rejected for credits, so the reserved cap slot is unused.
+      const released = await release();
+      if (released && counters.tierCapRemaining >= 0) {
+        reply.header('x-tier-cap-remaining', String(counters.tierCapRemaining + 1));
+      }
       reply.header('x-credits-remaining', '0');
       // Insufficient credits are retryable immediately after a top-up.
       reply.header('retry-after', '0');
@@ -122,6 +155,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       creditsRemaining: credits.creditsRemaining,
       tierCapRemaining: counters.tierCapRemaining,
       tierResetAt: counters.tierResetAt,
+      counterDate: now,
     };
   };
 }

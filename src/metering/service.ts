@@ -60,8 +60,9 @@ export function getTierCapRemaining(counters: CounterValues, tier: Tier): number
 }
 
 /**
- * A counter holds the number of attempts already admitted. Because the counter
- * is incremented before this check, the cap is exceeded only above the limit.
+ * A counter holds successful calls plus in-flight reservations. Because the
+ * counter is incremented before this check, the cap is exceeded only above the
+ * limit; failed requests return their reservation with `decrementCounters`.
  */
 export function isTierCapExceeded(
   dailyCount: number,
