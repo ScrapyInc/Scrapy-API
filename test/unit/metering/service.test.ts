@@ -100,18 +100,18 @@ test('checkAndIncrementCounters admits up to the cap and rejects the next attemp
   const redis = createRedis();
   const tier = createTier({ dailySearchCap: 2 });
 
-  const first = await checkAndIncrementCounters({ redis, apiKeyId: 'key1', tier, now: () => NOW });
+  const first = await checkAndIncrementCounters({ redis, userId: 'key1', tier, now: () => NOW });
   assert.equal(first.allowed, true);
   assert.equal(first.dailyCount, 1);
   assert.equal(first.tierCapRemaining, 1);
   assert.equal(first.tierResetAt, '2026-11-08T00:00:00.000Z');
 
-  const second = await checkAndIncrementCounters({ redis, apiKeyId: 'key1', tier, now: () => NOW });
+  const second = await checkAndIncrementCounters({ redis, userId: 'key1', tier, now: () => NOW });
   assert.equal(second.allowed, true);
   assert.equal(second.dailyCount, 2);
   assert.equal(second.tierCapRemaining, 0);
 
-  const third = await checkAndIncrementCounters({ redis, apiKeyId: 'key1', tier, now: () => NOW });
+  const third = await checkAndIncrementCounters({ redis, userId: 'key1', tier, now: () => NOW });
   assert.equal(third.allowed, false);
   assert.equal(third.errorCode, 'TIER_CAP_EXCEEDED');
   assert.equal(third.tierCapRemaining, 0);
@@ -122,7 +122,7 @@ test('checkAndIncrementCounters reports -1 cap remaining for unlimited tiers', a
   const redis = createRedis();
   const result = await checkAndIncrementCounters({
     redis,
-    apiKeyId: 'key1',
+    userId: 'key1',
     tier: createTier({ dailySearchCap: null, monthlySearchCap: null }),
     now: () => NOW,
   });

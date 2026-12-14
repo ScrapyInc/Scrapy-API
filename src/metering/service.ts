@@ -26,7 +26,7 @@ export interface CreditCheckResult {
 
 export interface CounterCheckConfig {
   redis: RedisInstance;
-  apiKeyId: string;
+  userId: string;
   tier: Tier;
   now?: () => Date;
 }
@@ -94,7 +94,7 @@ export function isCreditSufficient(balance: number, cost: number): boolean {
 /** Increments the counters first, then decides whether the attempt is admitted. */
 export async function checkAndIncrementCounters(config: CounterCheckConfig): Promise<CounterCheckResult> {
   const now = config.now?.() ?? new Date();
-  const counters = await incrementCounters(config.redis, config.apiKeyId, config.tier, now);
+  const counters = await incrementCounters(config.redis, config.userId, config.tier, now);
   const cap = isTierCapExceeded(counters.dailyCount, counters.monthlyCount, config.tier, now);
   const tierCapRemaining = cap.exceeded ? 0 : getTierCapRemaining(counters, config.tier);
 
