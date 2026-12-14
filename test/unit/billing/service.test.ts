@@ -20,6 +20,7 @@ const TIERS: Tier[] = [
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 0,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
   {
@@ -29,6 +30,7 @@ const TIERS: Tier[] = [
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 1000,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
   {
@@ -38,6 +40,7 @@ const TIERS: Tier[] = [
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 8000,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
 ];
@@ -121,6 +124,7 @@ function createHarness(options: HarnessOptions = {}) {
           amountCents,
           reason,
           referenceId,
+          apiKeyId: null,
           createdAt: new Date('2026-01-01T00:00:00Z'),
         },
         previousBalance,

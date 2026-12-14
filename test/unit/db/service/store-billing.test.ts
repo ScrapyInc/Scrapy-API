@@ -121,6 +121,7 @@ function createMockPool() {
               amount_cents: row.amountCents,
               reason: row.reason,
               reference_id: row.referenceId,
+              api_key_id: null,
               created_at: row.createdAt,
             },
           ],

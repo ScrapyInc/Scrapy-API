@@ -2,6 +2,7 @@ import type pg from 'pg';
 
 import type {
   ServiceReader,
+  BillingKeyUsage,
   BillingPeriodTotals,
   BillingTransactionPage,
   User,
@@ -64,6 +65,7 @@ function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
     amountCents,
     reason: row.reason as CreditTransactionReason,
     referenceId: (row.reference_id as string | null | undefined) ?? null,
+    apiKeyId: row.api_key_id as string | null,
     createdAt,
   };
 }
@@ -93,7 +95,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeyByKeyId(keyId: string): Promise<ApiKey | null> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE key_id = $1`,
       [keyId]
     );
@@ -102,7 +104,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeysByUserId(userId: string): Promise<ApiKey[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC`,
       [userId]
     );
@@ -111,7 +113,7 @@ export class PgReader implements ServiceReader {
 
   async findAllTiers(): Promise<Tier[]> {
     const result = await this.client.query(
-      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, created_at
+      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents, created_at
        FROM tiers
        ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'paid_starter' THEN 2 WHEN 'paid_pro' THEN 3 ELSE 4 END, id`
     );
@@ -120,7 +122,7 @@ export class PgReader implements ServiceReader {
 
   async findTierById(id: string): Promise<Tier | null> {
     const result = await this.client.query(
-      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, created_at
+      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents, created_at
        FROM tiers WHERE id = $1`,
       [id]
     );
@@ -160,7 +162,7 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
       [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
@@ -176,7 +178,7 @@ export class PgReader implements ServiceReader {
     offset: number
   ): Promise<CreditTransaction[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+      `SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [userId, limit, offset]
@@ -206,6 +208,26 @@ export class PgReader implements ServiceReader {
     };
   }
 
+  async readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]> {
+    const result = await this.client.query(
+      `SELECT k.id, k.key_id, k.label, k.key_type, k.is_active, k.revoked_at, k.created_at,
+              k.last_used_at, COALESCE(usage.calls_count, 0)::int AS calls_count,
+              COALESCE(usage.credits_used, 0)::int AS credits_used
+       FROM api_keys k
+       LEFT JOIN (
+         SELECT api_key_id, COUNT(*) AS calls_count, SUM(ABS(amount)) AS credits_used
+         FROM credit_transactions
+         WHERE user_id = $1 AND reason = 'api_call' AND api_key_id IS NOT NULL
+           AND created_at >= $2 AND created_at < $3
+         GROUP BY api_key_id
+       ) usage ON usage.api_key_id = k.id
+       WHERE k.user_id = $1
+       ORDER BY k.created_at DESC, k.id DESC`,
+      [userId, start, end]
+    );
+    return result.rows.map((row) => camelizeRow(row) as unknown as BillingKeyUsage);
+  }
+
   /**
    * Counts and pages in one statement so both share a single snapshot. The
    * left join keeps the exact total visible when the offset lands past the
@@ -220,7 +242,7 @@ export class PgReader implements ServiceReader {
   ): Promise<BillingTransactionPage> {
     const result = await this.client.query(
       `WITH filtered AS (
-         SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+         SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
          FROM credit_transactions
          WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
        ),

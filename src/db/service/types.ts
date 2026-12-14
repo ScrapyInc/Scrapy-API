@@ -29,6 +29,7 @@ export interface ApiKey {
   allowedIps: string[] | null;
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
+  lastUsedAt: Date | null;
 }
 
 /** Optional user-entered key metadata. Values are already trimmed; blank is null. */
@@ -71,6 +72,7 @@ export interface Tier {
   monthlySearchCap: number | null;
   creditPerSearch: number;
   creditPerBatchQuery: number;
+  monthlyPriceCents: number;
   createdAt: Date;
 }
 
@@ -89,6 +91,7 @@ export interface CreditTransaction {
   amountCents: number | null;
   reason: CreditTransactionReason;
   referenceId: string | null;
+  apiKeyId: string | null;
   createdAt: Date;
 }
 
@@ -98,6 +101,14 @@ export interface BillingPeriodTotals {
   /** Sum of recorded cents on purchase rows; unpriced purchases add nothing. */
   moneySpentCents: number;
   hasUnpricedPurchases: boolean;
+}
+
+export interface BillingKeyUsage extends Pick<
+  ApiKey,
+  'id' | 'keyId' | 'label' | 'keyType' | 'isActive' | 'revokedAt' | 'createdAt' | 'lastUsedAt'
+> {
+  callsCount: number;
+  creditsUsed: number;
 }
 
 export interface BillingTransactionPage {
@@ -411,6 +422,8 @@ export interface ServiceReader {
   ): Promise<CreditTransaction[]>;
   /** Totals for one user's ledger rows with `start <= created_at < end`. */
   summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
+  /** All of the user's keys with attributed usage for `start <= created_at < end`. */
+  readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]>;
   /**
    * One user's ledger page plus its exact total count for `start <= created_at < end`.
    * Both numbers come from one database snapshot.
@@ -470,7 +483,8 @@ export interface ServiceStore {
   deductCreditsWithLedger(
     userId: string,
     amount: number,
-    referenceId: string
+    referenceId: string,
+    apiKeyId: string | null
   ): Promise<CreditDeductionResult>;
   applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
   createSession(input: NewSession): Promise<UserSession>;
@@ -506,4 +520,94 @@ export interface ServiceStore {
   completeGoogleLink(input: CompleteGoogleLinkInput): Promise<CompleteGoogleLinkOutcome>;
   unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
+  touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void>;
+}
+
+export type PaddleEnvironment = 'sandbox' | 'live';
+export type PaddleProviderStatus = 'active' | 'past_due' | 'canceled' | 'paused' | 'trialing';
+
+export interface UserSubscription {
+  userId: string;
+  tierId: string;
+  environment: PaddleEnvironment | null;
+  customerId: string | null;
+  subscriptionId: string | null;
+  providerStatus: PaddleProviderStatus | null;
+  paymentId: string | null;
+  paidTierId: string | null;
+  paidFrom: Date | null;
+  paidThrough: Date | null;
+  accessUntil: Date | null;
+  cancellationAt: Date | null;
+  renewalFailureId: string | null;
+  renewalFailedAt: Date | null;
+  reconcileAt: Date | null;
+  projectionVersion: number;
+  updatedAt: Date;
+}
+
+export interface PaddleCheckoutIntent {
+  id: string;
+  userId: string;
+  environment: PaddleEnvironment;
+  priceId: string;
+  customerId: string | null;
+  transactionId: string | null;
+  providerReference: string;
+  createAttemptedAt: Date | null;
+  confirmationPending: boolean;
+  reconcileAt: Date | null;
+  closedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type PaddleUpgradeStatus = 'quoted' | 'confirming' | 'declined' | 'failed' | 'completed';
+
+export interface PaddleUpgrade {
+  userId: string;
+  id: string;
+  environment: PaddleEnvironment;
+  customerId: string;
+  subscriptionId: string;
+  fromPriceId: string;
+  toPriceId: string;
+  periodStart: Date;
+  periodEnd: Date;
+  dueNowCents: number;
+  nextTotalCents: number;
+  recurringTotalCents: number;
+  expiresAt: Date;
+  status: PaddleUpgradeStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type PaddleDowngradeStatus = 'confirming' | 'scheduled' | 'failed' | 'closed';
+
+export interface PaddleDowngrade {
+  userId: string;
+  id: string;
+  environment: PaddleEnvironment;
+  customerId: string;
+  subscriptionId: string;
+  targetPriceId: string;
+  effectiveAt: Date;
+  requestedAt: Date;
+  status: PaddleDowngradeStatus;
+  updatedAt: Date;
+}
+
+export interface PaddleEventInboxRow {
+  environment: PaddleEnvironment;
+  eventId: string;
+  eventType: string;
+  occurredAt: Date;
+  payload: Record<string, unknown>;
+  receivedAt: Date;
+  availableAt: Date;
+  attempts: number;
+  leaseToken: string | null;
+  leaseUntil: Date | null;
+  processedAt: Date | null;
 }

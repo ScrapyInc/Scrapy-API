@@ -1,4 +1,4 @@
-import type { AppConfig, AuthConfig } from '../../src/config.ts';
+import type { AppConfig, AuthConfig, PaddleConfig } from '../../src/config.ts';
 
 /** Complete auth settings for tests that never exercise real providers. */
 export function createTestAuthConfig(overrides: Partial<AuthConfig> = {}): AuthConfig {
@@ -12,6 +12,13 @@ export function createTestAuthConfig(overrides: Partial<AuthConfig> = {}): AuthC
     ...overrides,
   };
 }
+
+const defaultPaddleConfig: PaddleConfig = {
+  checkoutEnvironment: undefined,
+  subscriptionsEnabled: false,
+  sandbox: undefined,
+  live: undefined,
+};
 
 /**
  * Single source of AppConfig defaults for tests. Callers override only the
@@ -41,8 +48,10 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     searchRateLimitPerMinute: 60,
     refreshRateLimitPerMinute: 5,
     dbConcurrency: 2,
+    lastUsedSpacerMs: 60_000,
     auth: createTestAuthConfig(),
     billing: { mockTopUpEnabled: false },
+    paddle: defaultPaddleConfig,
     ...overrides,
   };
 }

@@ -7,9 +7,13 @@ import type pg from 'pg';
 
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
+import type { PaddleHttpClient } from './billing/paddle-http.ts';
+import type { PaddleReader } from './billing/paddle-reader.ts';
+import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
 import { createServiceStore } from './db/service/index.ts';
+import { PgPaddleStore, type PaddleStore } from './db/service/paddle-store.ts';
 import type { ServiceStore } from './db/service/types.ts';
 import type { RedisInstance } from './db/redis.ts';
 import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.ts';
@@ -25,6 +29,13 @@ import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
+
+export interface PaddleAppDeps {
+  store?: PaddleStore;
+  http?: PaddleHttpClient;
+  reader?: PaddleReader;
+  projector?: SubscriptionPaddleProjector;
+}
 
 interface CommonAppOptions {
   config: AppConfig;
@@ -45,6 +56,7 @@ interface CommonAppOptions {
   rateLimit?: RateLimiter;
   now?: () => Date;
   googleOidc?: GoogleOidcClientOptions;
+  paddle?: PaddleAppDeps;
 }
 
 export type BuildAppOptions = CommonAppOptions & (
@@ -82,7 +94,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     { queryType: string | null; resultCount: number | null }
   >();
   const requireApiKey = options.servicePool
-    ? createApiKeyMiddleware(options.servicePool, logger)
+    ? createApiKeyMiddleware(options.servicePool, logger, {
+        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
+        store: options.serviceStore,
+        now,
+      })
     : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
@@ -202,6 +218,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       logger,
       config: options.config,
       serviceStore: options.serviceStore,
+      paddleStore: options.paddle?.store ?? new PgPaddleStore(options.servicePool),
+      paddleHttp: options.paddle?.http,
+      paddleReader: options.paddle?.reader,
+      paddleProjector: options.paddle?.projector,
       redis: options.redis,
       now,
     });
@@ -223,7 +243,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     registerMockPayment(
       app,
       createMockPaymentService(createServiceStore(sandboxPool, logger)),
-      createApiKeyMiddleware(sandboxPool, logger)
+      createApiKeyMiddleware(sandboxPool, logger, {
+        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
+        now,
+      })
     );
   }
 

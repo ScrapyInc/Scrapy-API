@@ -9,6 +9,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const RESET_SQL = `DROP TABLE IF EXISTS
+  paddle_event_inbox,
+  paddle_downgrades,
+  paddle_upgrades,
+  paddle_checkout_intents,
+  user_subscriptions,
   google_attempts,
   user_sessions,
   pre_auth_contexts,

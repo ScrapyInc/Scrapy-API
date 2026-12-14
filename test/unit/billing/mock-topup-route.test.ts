@@ -129,6 +129,7 @@ function createHarness(
           amountCents,
           reason,
           referenceId,
+          apiKeyId: null,
           createdAt: NOW,
         },
         previousBalance,

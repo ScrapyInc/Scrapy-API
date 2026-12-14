@@ -2,15 +2,22 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { SessionService } from '../../auth/session.ts';
+import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
+import type { PaddleReader } from '../../billing/paddle-reader.ts';
+import type { SubscriptionPaddleProjector } from '../../billing/subscription-checkout.ts';
 import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
+import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
+import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
+import { registerPaddleWebhook } from './paddle-webhook.ts';
 import { registerPacks } from './packs.ts';
+import { registerSubscriptionRoutes } from './subscription.ts';
 import { registerSummary } from './summary.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
@@ -21,17 +28,22 @@ interface BillingRouteDeps {
   servicePool: pg.Pool;
   logger: Logger;
   config: AppConfig;
+  paddleStore: PaddleStore;
+  paddleHttp?: PaddleHttpClient;
+  paddleReader?: PaddleReader;
+  paddleProjector?: SubscriptionPaddleProjector;
   serviceStore?: ServiceStore;
   redis?: RedisInstance;
   now?: () => Date;
 }
 
 export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
-  const { servicePool, logger, config, serviceStore, redis, now } = deps;
+  const { servicePool, logger, config, paddleStore, serviceStore, redis, now } = deps;
   const mockTopUpEnabled = isConsoleMockTopUpAvailable(config);
   registerPacks(app, mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
+  registerPaddleWebhook(app, { config: config.paddle, store: paddleStore, now });
 
   if (serviceStore) {
     const sessions = new SessionService(serviceStore, now);
@@ -47,6 +59,19 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
     });
     registerSummary(app, { ...sessionRouteDeps, now });
     registerTransactions(app, { ...sessionRouteDeps, now });
+    registerKeyUsage(app, { ...sessionRouteDeps, now });
+    registerSubscriptionRoutes(app, {
+      config: config.paddle,
+      paddleStore,
+      serviceStore,
+      guard: sessionRouteDeps.guard,
+      csrf: sessionRouteDeps.csrf,
+      logger,
+      paddleHttp: deps.paddleHttp,
+      paddleReader: deps.paddleReader,
+      paddleProjector: deps.paddleProjector,
+      now,
+    });
     registerUsage(app, {
       store: serviceStore,
       guard: sessionRouteDeps.guard,

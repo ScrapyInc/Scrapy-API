@@ -19,6 +19,7 @@ const tier: Tier = {
   monthlySearchCap: null,
   creditPerSearch: 5,
   creditPerBatchQuery: 5,
+  monthlyPriceCents: 0,
   createdAt: new Date(),
 };
 
@@ -53,13 +54,9 @@ function createRedis(counterValue: number): TestRedis {
   } as unknown as TestRedis;
 }
 
-function createDeps(redis: TestRedis): MeteringDeps {
+function createDeps(redis: TestRedis, connect: () => Promise<unknown>): MeteringDeps {
   return {
-    servicePool: {
-      connect: async () => {
-        throw new Error('a failed request must never settle credits');
-      },
-    } as unknown as pg.Pool,
+    servicePool: { connect } as unknown as pg.Pool,
     redis,
     logger: testLogger(),
   };
@@ -97,47 +94,82 @@ function meteringContext(overrides: Partial<MeteringRequestContext> = {}): Meter
   };
 }
 
-test('failed responses release the reservation and leave credits uncharged', async () => {
+test('successful responses pass the key ID through settlement to the ledger insert', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(503);
+  const { reply, headers } = createReply(200);
+  const metering = meteringContext();
+  const query = t.mock.fn<(sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>>(
+    async (sql) => {
+      if (sql.includes('SELECT balance')) return { rows: [{ balance: 10 }] };
+      if (sql.includes('UPDATE credit_balances')) return { rows: [{ balance: 7 }] };
+      return { rows: [] };
+    }
+  );
 
   const payload = await finalizeMetering(
-    createDeps(redis),
+    createDeps(redis, async () => ({ query, release() {} })),
+    createRequest(metering),
+    reply,
+    'body',
+  );
+
+  const inserts = query.mock.calls.filter(({ arguments: [sql] }) =>
+    sql.includes('INSERT INTO credit_transactions')
+  );
+  assert.deepEqual(inserts.map(({ arguments: [, params] }) => params), [
+    [metering.userId, -metering.cost, metering.referenceId, metering.apiKeyId],
+  ]);
+  assert.equal(payload, 'body');
+  assert.equal(redis.value, 10);
+  assert.equal(headers['x-credits-remaining'], '7');
+});
+
+test('failed responses release the reservation and leave credits uncharged', async (t) => {
+  const redis = createRedis(10);
+  const { reply, headers } = createReply(503);
+  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const payload = await finalizeMetering(
+    createDeps(redis, connect),
     createRequest(meteringContext()),
     reply,
     { error: 'unavailable' },
   );
 
   assert.deepEqual(payload, { error: 'unavailable' });
+  assert.equal(connect.mock.callCount(), 0);
   assert.equal(redis.value, 9);
   assert.deepEqual(redis.commands, ['decr']);
   assert.equal(headers['x-credits-remaining'], '10');
   assert.equal(headers['x-tier-cap-remaining'], '5');
 });
 
-test('failed responses leave unlimited tier caps at -1', async () => {
+test('429 responses leave unlimited tier caps at -1 and do not settle credits', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(429);
+  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
 
   await finalizeMetering(
-    createDeps(redis),
+    createDeps(redis, connect),
     createRequest(meteringContext({ tierCapRemaining: -1, tier: { ...tier, dailySearchCap: null } })),
     reply,
     { error: 'rate limited' },
   );
 
   assert.equal(redis.value, 9);
+  assert.equal(connect.mock.callCount(), 0);
   assert.equal(headers['x-tier-cap-remaining'], undefined);
 });
 
-test('requests without a metering context are left alone', async () => {
+test('requests without a metering context are left alone', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(500);
   const request = { id: 'req-1' } as unknown as FastifyRequest;
+  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
 
-  const payload = await finalizeMetering(createDeps(redis), request, reply, 'body');
+  const payload = await finalizeMetering(createDeps(redis, connect), request, reply, 'body');
 
   assert.equal(payload, 'body');
+  assert.equal(connect.mock.callCount(), 0);
   assert.equal(redis.value, 10);
   assert.deepEqual(headers, {});
 });

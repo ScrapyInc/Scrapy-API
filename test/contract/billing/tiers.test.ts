@@ -37,6 +37,7 @@ test('GET /v1/billing/tiers is public and returns the full catalog', async () =>
       monthly_search_cap: number | null;
       credit_per_search: number;
       credit_per_batch_query: number;
+      monthly_price_cents: number;
     }>;
   }>();
 
@@ -54,6 +55,7 @@ test('GET /v1/billing/tiers is public and returns the full catalog', async () =>
     monthly_search_cap: null,
     credit_per_search: 1,
     credit_per_batch_query: 1,
+    monthly_price_cents: 0,
   });
   assert.deepEqual(byId.get('paid_starter'), {
     id: 'paid_starter',
@@ -62,6 +64,7 @@ test('GET /v1/billing/tiers is public and returns the full catalog', async () =>
     monthly_search_cap: null,
     credit_per_search: 1,
     credit_per_batch_query: 1,
+    monthly_price_cents: 1000,
   });
   assert.deepEqual(byId.get('paid_pro'), {
     id: 'paid_pro',
@@ -70,5 +73,6 @@ test('GET /v1/billing/tiers is public and returns the full catalog', async () =>
     monthly_search_cap: null,
     credit_per_search: 1,
     credit_per_batch_query: 1,
+    monthly_price_cents: 8000,
   });
 });

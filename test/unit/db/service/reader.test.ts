@@ -37,6 +37,7 @@ interface MockTier {
   monthlySearchCap: number | null;
   creditPerSearch: number;
   creditPerBatchQuery: number;
+  monthlyPriceCents: number;
   createdAt: Date;
 }
 
@@ -71,6 +72,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 0,
     createdAt: new Date(),
   });
 
@@ -114,6 +116,7 @@ function createMockClient() {
       monthly_search_cap: tier.monthlySearchCap,
       credit_per_search: tier.creditPerSearch,
       credit_per_batch_query: tier.creditPerBatchQuery,
+      monthly_price_cents: tier.monthlyPriceCents,
       created_at: tier.createdAt,
     };
   }
@@ -133,6 +136,7 @@ function createMockClient() {
       amount: txn.amount,
       reason: txn.reason,
       reference_id: txn.referenceId,
+      api_key_id: null,
       created_at: txn.createdAt,
     };
   }

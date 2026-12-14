@@ -891,6 +891,7 @@ export class FakeAuthStore {
       allowedIps: null,
       allowedOrigins: null,
       restrictionMode: 'none',
+      lastUsedAt: null,
     };
     this.apiKeys.push(key);
     return key;
@@ -968,6 +969,14 @@ export class FakeAuthStore {
           right.createdAt.getTime() - left.createdAt.getTime() ||
           right.id.localeCompare(left.id)
       );
+  }
+
+  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+    const key = this.apiKeys.find((k) => k.id === id);
+    if (!key) return;
+    if (key.lastUsedAt === null || now.getTime() - key.lastUsedAt.getTime() >= spacerMs) {
+      key.lastUsedAt = now;
+    }
   }
 
   toServiceStore(): ServiceStore {

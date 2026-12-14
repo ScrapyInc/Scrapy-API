@@ -33,6 +33,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 0,
     createdAt: new Date(),
   });
   tiers.set('paid_starter', {
@@ -42,6 +43,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 1000,
     createdAt: new Date(),
   });
   tiers.set('paid_pro', {
@@ -51,6 +53,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 8000,
     createdAt: new Date(),
   });
 
@@ -62,6 +65,7 @@ function createMockClient() {
       monthly_search_cap: tier.monthlySearchCap,
       credit_per_search: tier.creditPerSearch,
       credit_per_batch_query: tier.creditPerBatchQuery,
+      monthly_price_cents: tier.monthlyPriceCents,
       created_at: tier.createdAt,
     };
   }
@@ -78,6 +82,7 @@ function createMockClient() {
       amount_cents: row.amountCents === null ? null : String(row.amountCents),
       reason: row.reason,
       reference_id: row.referenceId,
+      api_key_id: null,
       created_at: row.createdAt,
     };
   }
@@ -152,6 +157,7 @@ function createMockClient() {
                 amount_cents: null,
                 reason: null,
                 reference_id: null,
+                api_key_id: null,
                 created_at: null,
               },
             ],
@@ -410,4 +416,49 @@ test('PgReader.readBillingTransactionPage breaks created_at ties by descending i
 
   assert.equal(page.total, 3);
   assert.deepEqual(page.transactions.map((row) => row.referenceId), ['ref-c', 'ref-b', 'ref-a']);
+});
+
+test('PgReader.readBillingKeyUsage reads the scoped window and maps aggregate rows', async (t) => {
+  const start = new Date('2026-11-14T15:00:00.000Z');
+  const end = new Date('2026-12-14T15:00:00.000Z');
+  const createdAt = new Date('2026-12-01T10:00:00.000Z');
+  const lastUsedAt = new Date('2026-12-14T14:55:00.000Z');
+  const query = t.mock.fn<(sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>>(
+    async () => ({
+      rows: [{
+        id: 'key-record',
+        key_id: '7f3a9c2e',
+        key_type: 'live',
+        label: 'Production scraper',
+        is_active: true,
+        revoked_at: null,
+        created_at: createdAt,
+        last_used_at: lastUsedAt,
+        calls_count: 2,
+        credits_used: 5,
+      }],
+    })
+  );
+  const reader = new PgReader({ query } as never);
+
+  assert.deepEqual(await reader.readBillingKeyUsage('user-1', start, end), [{
+    id: 'key-record',
+    keyId: '7f3a9c2e',
+    keyType: 'live',
+    label: 'Production scraper',
+    isActive: true,
+    revokedAt: null,
+    createdAt,
+    lastUsedAt,
+    callsCount: 2,
+    creditsUsed: 5,
+  }]);
+
+  assert.equal(query.mock.callCount(), 1);
+  const [sql, params] = query.mock.calls[0]!.arguments;
+  const normalized = sql.replace(/\s+/g, ' ');
+  assert.match(normalized, /LEFT JOIN \( SELECT api_key_id, COUNT\(\*\) AS calls_count, SUM\(ABS\(amount\)\) AS credits_used/);
+  assert.match(normalized, /WHERE user_id = \$1 AND reason = 'api_call' AND api_key_id IS NOT NULL AND created_at >= \$2 AND created_at < \$3 GROUP BY api_key_id/);
+  assert.match(normalized, /WHERE k\.user_id = \$1 ORDER BY k\.created_at DESC, k\.id DESC$/);
+  assert.deepEqual(params, ['user-1', start, end]);
 });

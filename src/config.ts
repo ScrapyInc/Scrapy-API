@@ -33,6 +33,27 @@ export interface BillingConfig {
   mockTopUpEnabled: boolean;
 }
 
+/** Per-environment Paddle credentials and price IDs. */
+export interface PaddleEnvConfig {
+  apiKey: string;
+  clientToken: string;
+  webhookSecret: string;
+  starterPriceId: string;
+  proPriceId: string;
+}
+
+/** Paddle checkout and subscription configuration. */
+export interface PaddleConfig {
+  /** 'sandbox' | 'live' | undefined — when unset, Paddle checkout is disabled. */
+  checkoutEnvironment: 'sandbox' | 'live' | undefined;
+  /** Kill switch for subscription features. Defaults to true when checkoutEnvironment is set. */
+  subscriptionsEnabled: boolean;
+  /** Sandbox environment credentials (required when checkoutEnvironment === 'sandbox' and subscriptionsEnabled). */
+  sandbox?: PaddleEnvConfig;
+  /** Live environment credentials (required when checkoutEnvironment === 'live' and subscriptionsEnabled). */
+  live?: PaddleEnvConfig;
+}
+
 export interface AppConfig {
   port: number;
   host: '0.0.0.0';
@@ -54,9 +75,11 @@ export interface AppConfig {
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
   dbConcurrency: number;
+  lastUsedSpacerMs: number;
   sandboxPayments?: SandboxPaymentConfig;
   auth: AuthConfig;
   billing: BillingConfig;
+  paddle: PaddleConfig;
 }
 
 export class ConfigError extends Error {
@@ -140,6 +163,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
   const auth = readAuthConfig(env, production, missing, invalid);
   const billing = readBillingConfig(env, logEnv, Boolean(sandboxPayments), invalid);
+  const paddle = readPaddleConfig(env, missing, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -161,9 +185,11 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     requestTimeoutMs,
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
+    lastUsedSpacerMs: readLastUsedSpacerMs(env, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     auth,
     billing,
+    paddle,
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
@@ -377,6 +403,25 @@ function readInt(
   return parsed;
 }
 
+function readLastUsedSpacerMs(env: Env, invalid: string[]): number {
+  const value = env.LAST_USED_SPACER;
+  if (value === undefined || value === '') return 60_000;
+  if (value.trim() === '') {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
+  }
+  if (!/^\d+$/.test(value)) {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
+  }
+  return parsed;
+}
+
 function readNumber<Fallback extends number | undefined>(
   env: Env,
   name: string,
@@ -495,6 +540,118 @@ export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]
   if (value === 'false' || value === '0') return false;
   invalid?.push('BILLING_MOCK_TOPUP_ENABLED');
   return false;
+}
+
+function readPaddleConfig(env: Env, missing: string[], invalid: string[]): PaddleConfig {
+  const checkoutEnvironment = readPaddleCheckoutEnvironment(env.PADDLE_CHECKOUT_ENVIRONMENT, invalid);
+  const subscriptionsEnabled = readSubscriptionsEnabled(
+    env.BILLING_SUBSCRIPTIONS_ENABLED,
+    checkoutEnvironment,
+    invalid,
+  );
+
+  let sandbox: PaddleEnvConfig | undefined;
+  let live: PaddleEnvConfig | undefined;
+
+  // Read credentials for the active checkout environment only
+  if (checkoutEnvironment === 'sandbox') {
+    sandbox = readPaddleEnvConfig(env, 'sandbox', missing, invalid);
+  } else if (checkoutEnvironment === 'live') {
+    live = readPaddleEnvConfig(env, 'live', missing, invalid);
+  }
+
+  // Validate active environment has full credentials when subscriptions are enabled
+  if (subscriptionsEnabled && checkoutEnvironment !== undefined) {
+    const activeConfig = checkoutEnvironment === 'sandbox' ? sandbox : live;
+    if (!activeConfig) {
+      const vars = checkoutEnvironment === 'sandbox'
+        ? ['PADDLE_SANDBOX_API_KEY', 'PADDLE_SANDBOX_CLIENT_TOKEN', 'PADDLE_SANDBOX_WEBHOOK_SECRET', 'PADDLE_SANDBOX_STARTER_PRICE_ID', 'PADDLE_SANDBOX_PRO_PRICE_ID']
+        : ['PADDLE_LIVE_API_KEY', 'PADDLE_LIVE_CLIENT_TOKEN', 'PADDLE_LIVE_WEBHOOK_SECRET', 'PADDLE_LIVE_STARTER_PRICE_ID', 'PADDLE_LIVE_PRO_PRICE_ID'];
+      for (const name of vars) {
+        if (!present(env[name])) missing.push(name);
+      }
+    }
+  }
+
+  return {
+    checkoutEnvironment,
+    subscriptionsEnabled,
+    sandbox,
+    live,
+  };
+}
+
+function readPaddleEnvConfig(
+  env: Env,
+  environment: 'sandbox' | 'live',
+  missing: string[],
+  invalid: string[],
+): PaddleEnvConfig | undefined {
+  const prefix = environment === 'sandbox' ? 'PADDLE_SANDBOX_' : 'PADDLE_LIVE_';
+  const vars = [
+    `${prefix}API_KEY`,
+    `${prefix}CLIENT_TOKEN`,
+    `${prefix}WEBHOOK_SECRET`,
+    `${prefix}STARTER_PRICE_ID`,
+    `${prefix}PRO_PRICE_ID`,
+  ] as const;
+
+  const anyPresent = vars.some((name) => present(env[name]));
+  if (!anyPresent) return undefined;
+
+  for (const name of vars) {
+    if (!present(env[name])) missing.push(name);
+  }
+
+  // If any are missing, don't validate values (missing will be reported)
+  const varSet = new Set<string>(vars);
+  if (missing.some((m) => varSet.has(m))) return undefined;
+
+  const starterPriceId = env[`${prefix}STARTER_PRICE_ID`]!.trim();
+  const proPriceId = env[`${prefix}PRO_PRICE_ID`]!.trim();
+  if (starterPriceId === proPriceId) {
+    invalid.push(`${prefix}STARTER_PRICE_ID`);
+    invalid.push(`${prefix}PRO_PRICE_ID`);
+    return undefined;
+  }
+
+  return {
+    apiKey: env[`${prefix}API_KEY`]!.trim(),
+    clientToken: env[`${prefix}CLIENT_TOKEN`]!.trim(),
+    webhookSecret: env[`${prefix}WEBHOOK_SECRET`]!.trim(),
+    starterPriceId,
+    proPriceId,
+  };
+}
+
+function readPaddleCheckoutEnvironment(
+  value: string | undefined,
+  invalid: string[],
+): 'sandbox' | 'live' | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === 'sandbox' || trimmed === 'live') return trimmed;
+  invalid.push('PADDLE_CHECKOUT_ENVIRONMENT');
+  return undefined;
+}
+
+function readSubscriptionsEnabled(
+  value: string | undefined,
+  checkoutEnvironment: 'sandbox' | 'live' | undefined,
+  invalid: string[],
+): boolean {
+  // Default: enabled when checkout environment is set, disabled when unset
+  const defaultValue = checkoutEnvironment !== undefined;
+  if (value === undefined) return defaultValue;
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    invalid.push('BILLING_SUBSCRIPTIONS_ENABLED');
+    return defaultValue;
+  }
+  if (trimmed === 'true' || trimmed === '1') return true;
+  if (trimmed === 'false' || trimmed === '0') return false;
+  invalid.push('BILLING_SUBSCRIPTIONS_ENABLED');
+  return defaultValue;
 }
 
 function readAppOrigin(

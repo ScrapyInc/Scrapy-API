@@ -67,7 +67,7 @@ const USER_COLUMNS =
 
 const INSERT_API_KEY = `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`;
+  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at`;
 
 function asUser(row: Record<string, unknown>): User {
   return {
@@ -105,6 +105,7 @@ function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
     amountCents,
     reason: row.reason as CreditTransactionReason,
     referenceId: (row.reference_id as string | null | undefined) ?? null,
+    apiKeyId: row.api_key_id as string | null,
     createdAt,
   };
 }
@@ -647,7 +648,7 @@ export class PgServiceStore implements ServiceStore {
     const result = await this.pool.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
       [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
@@ -727,7 +728,7 @@ export class PgServiceStore implements ServiceStore {
       const transaction = await client.query(
         `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+         RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
         [userId, amount, reason, referenceId, amountCents]
       );
 
@@ -760,7 +761,8 @@ export class PgServiceStore implements ServiceStore {
   async deductCreditsWithLedger(
     userId: string,
     amount: number,
-    referenceId: string
+    referenceId: string,
+    apiKeyId: string | null
   ): Promise<CreditDeductionResult> {
     if (!Number.isFinite(amount) || amount < 0) {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid metering cost');
@@ -800,9 +802,9 @@ export class PgServiceStore implements ServiceStore {
       }
 
       await client.query(
-        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-         VALUES ($1, $2, 'api_call', $3)`,
-        [userId, -amount, referenceId]
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, api_key_id)
+         VALUES ($1, $2, 'api_call', $3, $4)`,
+        [userId, -amount, referenceId, apiKeyId]
       );
 
       const updated = await client.query(
@@ -1957,6 +1959,16 @@ export class PgServiceStore implements ServiceStore {
     } finally {
       client?.release();
     }
+  }
+
+  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE api_keys
+       SET last_used_at = $2
+       WHERE id = $1
+         AND (last_used_at IS NULL OR last_used_at <= $2 - ($3 * interval '1 millisecond'))`,
+      [id, now, spacerMs]
+    );
   }
 
   private fail(started: number, connected: boolean, error: unknown): never {

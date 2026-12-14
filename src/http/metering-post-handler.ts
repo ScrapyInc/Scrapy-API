@@ -38,7 +38,8 @@ export async function finalizeMetering(
     const result = await store.deductCreditsWithLedger(
       metering.userId,
       metering.cost,
-      metering.referenceId
+      metering.referenceId,
+      metering.apiKeyId
     );
     reply.header('x-credits-remaining', String(result.newBalance));
     deps.logger.info('metering settled', {
