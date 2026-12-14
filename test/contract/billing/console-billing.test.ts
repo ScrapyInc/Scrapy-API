@@ -303,3 +303,33 @@ test('GET /v1/billing/transactions respects limit and offset', async () => {
     await cleanupBillingTestData(pool, email);
   }
 });
+
+test('GET /v1/usage requires a session', async () => {
+  const response = await app.inject({ method: 'GET', url: '/v1/usage' });
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+});
+
+test('GET /v1/usage returns 503 when Redis is unavailable', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/usage',
+      headers: { cookie: `${sessionCookieName(config.auth)}=${session.secret}` },
+    });
+
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'USAGE_UNAVAILABLE');
+  } finally {
+    await cleanupBillingTestData(pool, email);
+  }
+});
