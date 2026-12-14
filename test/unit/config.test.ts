@@ -166,6 +166,24 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
   assert.equal(config.githubToken, '');
 });
 
+test('LAST_USED_SPACER defaults to 60000 ms and accepts zero and positive integers', () => {
+  assert.equal(loadConfig(baseEnv()).lastUsedSpacerMs, 60_000);
+  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '' }).lastUsedSpacerMs, 60_000);
+  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '0' }).lastUsedSpacerMs, 0);
+  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '120' }).lastUsedSpacerMs, 120);
+  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '300000' }).lastUsedSpacerMs, 300_000);
+});
+
+test('LAST_USED_SPACER rejects negative, non-integer, and non-numeric values', () => {
+  for (const value of ['-1', '1.5', 'abc', ' ', '\t']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), LAST_USED_SPACER: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('LAST_USED_SPACER'),
+      value,
+    );
+  }
+});
+
 test('loadConfig names a missing DATABASE_URL and no secret', () => {
   assert.throws(
     () => loadConfig({}),
