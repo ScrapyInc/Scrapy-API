@@ -2,6 +2,7 @@ import type pg from 'pg';
 
 import type {
   ServiceReader,
+  BillingPeriodTotals,
   User,
   ApiKey,
   Tier,
@@ -180,6 +181,28 @@ export class PgReader implements ServiceReader {
       [userId, limit, offset]
     );
     return result.rows.map(asCreditTransaction);
+  }
+
+  async summarizeBillingPeriod(
+    userId: string,
+    start: Date,
+    end: Date
+  ): Promise<BillingPeriodTotals> {
+    const result = await this.client.query(
+      `SELECT
+         COALESCE(SUM(ABS(amount)) FILTER (WHERE reason = 'api_call'), 0) AS credits_used,
+         COALESCE(SUM(amount_cents) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), 0) AS money_spent_cents,
+         COALESCE(BOOL_OR(amount_cents IS NULL) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), false) AS has_unpriced_purchases
+       FROM credit_transactions
+       WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
+      [userId, start, end]
+    );
+    const row = result.rows[0] as Record<string, unknown>;
+    return {
+      creditsUsed: Number(row.credits_used),
+      moneySpentCents: Number(row.money_spent_cents),
+      hasUnpricedPurchases: row.has_unpriced_purchases === true,
+    };
   }
 
   async findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null> {

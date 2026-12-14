@@ -5,6 +5,9 @@ import { after, test } from 'node:test';
 import { generateApiKey } from '../../../src/auth/api-keys.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { SessionService } from '../../../src/auth/session.ts';
+import { buildApp } from '../../../src/app.ts';
+import { createLoggerFactory } from '../../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
   cleanupBillingTestData,
@@ -560,6 +563,241 @@ test('live production blocks console mock top-up even when enabled while keeping
     ]);
   } finally {
     await productionApp.close();
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function createFixedClockApp(now: Date) {
+  return buildApp({
+    config,
+    logger: createLoggerFactory({
+      level: 'error',
+      environment: 'test',
+      version: 'test',
+      transports: [createMemoryTransport()],
+    }).create(),
+    servicePool: pool,
+    serviceStore: store,
+    now: () => now,
+  });
+}
+
+async function insertLedgerRow(
+  userId: string,
+  amount: number,
+  reason: string,
+  amountCents: number | null,
+  createdAt: Date
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO credit_transactions (user_id, amount, amount_cents, reason, reference_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [userId, amount, amountCents, reason, randomUUID(), createdAt]
+  );
+}
+
+interface SummaryBody {
+  period: string;
+  as_of: string;
+  credits_used: number;
+  money_spent_cents: number;
+  has_unpriced_purchases: boolean;
+}
+
+test('GET /v1/billing/summary requires a session', async () => {
+  const response = await app.inject({ method: 'GET', url: '/v1/billing/summary' });
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+});
+
+test('GET /v1/billing/summary defaults to 30d, returns zeros, and is no-store', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const before = Date.now();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/billing/summary',
+      headers: { cookie: `${sessionCookieName(config.auth)}=${session.secret}` },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    const body = response.json<SummaryBody>();
+    assert.deepEqual(Object.keys(body).sort(), [
+      'as_of',
+      'credits_used',
+      'has_unpriced_purchases',
+      'money_spent_cents',
+      'period',
+    ]);
+    assert.equal(body.period, '30d');
+    assert.match(body.as_of, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.ok(Date.parse(body.as_of) >= before);
+    assert.equal(body.credits_used, 0);
+    assert.equal(body.money_spent_cents, 0);
+    assert.equal(body.has_unpriced_purchases, false);
+  } finally {
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+test('GET /v1/billing/summary rejects invalid periods with the standard 400 error', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+
+    for (const query of ['period=7d', 'period=', 'period=YTD', 'period=30d&period=60d']) {
+      const response = await app.inject({
+        method: 'GET',
+        url: `/v1/billing/summary?${query}`,
+        headers,
+      });
+
+      assert.equal(response.statusCode, 400, query);
+      assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_PERIOD', query);
+    }
+  } finally {
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+test('GET /v1/billing/summary totals each fixed UTC window and ignores other accounts', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const otherEmail = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const other = await store.createUser(otherEmail, null);
+  const now = new Date();
+  const fixedApp = createFixedClockApp(now);
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+  const days = (count: number) => count * DAY_MS;
+  const yearStart = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+
+    // Exactly at the 30d start: included. One millisecond earlier: only 60d and later.
+    await insertLedgerRow(user.id, 10000, 'topup', 1000, at(-days(30)));
+    await insertLedgerRow(user.id, -7, 'api_call', null, at(-days(30)));
+    await insertLedgerRow(user.id, 55000, 'mock_topup', 5000, at(-days(30) - 1));
+    await insertLedgerRow(user.id, -20, 'api_call', null, at(-days(30) - 1));
+    // Between 60d and 90d.
+    await insertLedgerRow(user.id, 115000, 'x402_topup', 10000, at(-days(75)));
+    await insertLedgerRow(user.id, -100, 'api_call', null, at(-days(75)));
+    // Newest included instant is one millisecond before as_of; as_of itself is excluded.
+    await insertLedgerRow(user.id, -3, 'api_call', null, at(-1));
+    await insertLedgerRow(user.id, 10000, 'topup', 1000, at(0));
+    await insertLedgerRow(user.id, -1000, 'api_call', null, at(0));
+    // Starter credits and adjustments add nothing to money.
+    await insertLedgerRow(user.id, 500, 'starter_credit', 700, at(-days(1)));
+    await insertLedgerRow(user.id, 25, 'adjustment', 300, at(-days(1)));
+    // Another account never contributes.
+    await insertLedgerRow(other.id, 10000, 'topup', 99999, at(-days(1)));
+    await insertLedgerRow(other.id, -9999, 'api_call', null, at(-days(1)));
+
+    const read = async (query: string): Promise<SummaryBody> => {
+      const response = await fixedApp.inject({
+        method: 'GET',
+        url: `/v1/billing/summary${query}`,
+        headers,
+      });
+      assert.equal(response.statusCode, 200, query);
+      return response.json<SummaryBody>();
+    };
+
+    assert.deepEqual(await read(''), {
+      period: '30d',
+      as_of: now.toISOString(),
+      credits_used: 10,
+      money_spent_cents: 1000,
+      has_unpriced_purchases: false,
+    });
+    assert.deepEqual(await read('?period=60d'), {
+      period: '60d',
+      as_of: now.toISOString(),
+      credits_used: 30,
+      money_spent_cents: 6000,
+      has_unpriced_purchases: false,
+    });
+    assert.deepEqual(await read('?period=90d'), {
+      period: '90d',
+      as_of: now.toISOString(),
+      credits_used: 130,
+      money_spent_cents: 16000,
+      has_unpriced_purchases: false,
+    });
+
+    const expectedYtd = await pool.query(
+      `SELECT
+         COALESCE(SUM(-amount) FILTER (WHERE reason = 'api_call'), 0) AS credits_used,
+         COALESCE(SUM(amount_cents) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), 0) AS cents
+       FROM credit_transactions
+       WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
+      [user.id, yearStart, now]
+    );
+    const ytd = await read('?period=ytd');
+    assert.equal(ytd.period, 'ytd');
+    assert.equal(ytd.credits_used, Number(expectedYtd.rows[0].credits_used));
+    assert.equal(ytd.money_spent_cents, Number(expectedYtd.rows[0].cents));
+  } finally {
+    await fixedApp.close();
+    await cleanupBillingTestData(pool, email);
+    await cleanupBillingTestData(pool, otherEmail);
+  }
+});
+
+test('GET /v1/billing/summary flags unpriced purchases without adding money', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const now = new Date();
+  const fixedApp = createFixedClockApp(now);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+    await insertLedgerRow(user.id, 10000, 'topup', 1000, new Date(now.getTime() - 1000));
+    await insertLedgerRow(user.id, 10000, 'mock_topup', null, new Date(now.getTime() - 2000));
+    // Unpriced non-purchase rows do not raise the flag; an old unpriced purchase is outside 30d.
+    await insertLedgerRow(user.id, -5, 'api_call', null, new Date(now.getTime() - 3000));
+    await insertLedgerRow(user.id, 10000, 'x402_topup', null, new Date(now.getTime() - 45 * DAY_MS));
+
+    const thirtyDays = await fixedApp.inject({ method: 'GET', url: '/v1/billing/summary', headers });
+    assert.deepEqual(thirtyDays.json<SummaryBody>(), {
+      period: '30d',
+      as_of: now.toISOString(),
+      credits_used: 5,
+      money_spent_cents: 1000,
+      has_unpriced_purchases: true,
+    });
+
+    await pool.query(`UPDATE credit_transactions SET amount_cents = 1 WHERE user_id = $1 AND reason = 'mock_topup'`, [user.id]);
+    const afterPricing = await fixedApp.inject({ method: 'GET', url: '/v1/billing/summary', headers });
+    assert.equal(afterPricing.json<SummaryBody>().has_unpriced_purchases, false);
+    assert.equal(afterPricing.json<SummaryBody>().money_spent_cents, 1001);
+  } finally {
+    await fixedApp.close();
     await cleanupBillingTestData(pool, email);
   }
 });

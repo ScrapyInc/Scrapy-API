@@ -215,6 +215,34 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/v1/billing/summary': {
+        get: {
+          operationId: 'getBillingSummary',
+          description:
+            'Return credit usage and recorded payment totals for the signed-in developer over one UTC window. Rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. The window includes ledger rows with start <= created_at < as_of. Errors: 400 INVALID_PERIOD, 401 UNAUTHORIZED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [
+            {
+              name: 'period',
+              in: 'query',
+              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Totals for the selected period',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/BillingSummary' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
       '/v1/billing/transactions': {
         get: {
           operationId: 'listBillingTransactions',
@@ -443,6 +471,41 @@ export function openApiDocument(): Record<string, unknown> {
           properties: {
             balance: { type: 'integer', minimum: 0 },
             updated_at: { type: 'string', format: 'date-time', nullable: true },
+          },
+        },
+        BillingSummary: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'period',
+            'as_of',
+            'credits_used',
+            'money_spent_cents',
+            'has_unpriced_purchases',
+          ],
+          properties: {
+            period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
+            as_of: {
+              type: 'string',
+              format: 'date-time',
+              description: 'Server-issued UTC cutoff (exclusive) for the window.',
+            },
+            credits_used: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Positive magnitude of credits deducted by api_call rows in the window.',
+            },
+            money_spent_cents: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                'Sum of recorded USD cents on topup, mock_topup, and x402_topup rows in the window.',
+            },
+            has_unpriced_purchases: {
+              type: 'boolean',
+              description:
+                'True when the window includes a purchase whose amount_cents is not recorded.',
+            },
           },
         },
         BillingTransaction: {
