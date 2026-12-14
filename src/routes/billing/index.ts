@@ -46,7 +46,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
       mockTopUpEnabled,
     });
     registerSummary(app, { ...sessionRouteDeps, now });
-    registerTransactions(app, sessionRouteDeps);
+    registerTransactions(app, { ...sessionRouteDeps, now });
     registerUsage(app, {
       store: serviceStore,
       guard: sessionRouteDeps.guard,

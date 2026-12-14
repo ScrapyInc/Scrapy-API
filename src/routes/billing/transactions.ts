@@ -1,14 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 
+import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
 
-export function registerTransactions(
-  app: FastifyInstance,
-  deps: { store: ServiceStore; guard: SessionGuard }
-): void {
+interface TransactionsRouteDeps {
+  store: ServiceStore;
+  guard: SessionGuard;
+  now?: () => Date;
+}
+
+export function registerTransactions(app: FastifyInstance, deps: TransactionsRouteDeps): void {
   app.get(
     '/v1/billing/transactions',
     {
@@ -17,34 +21,48 @@ export function registerTransactions(
     },
     async (request) => {
       const { user } = requireRequestAuth(request);
-      const query = request.query as { limit?: unknown; offset?: unknown };
+      const query = request.query as {
+        period?: unknown;
+        as_of?: unknown;
+        limit?: unknown;
+        offset?: unknown;
+      };
       const limit = readQueryInt(query.limit, 20, 1, 100);
-      const offset = readQueryInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-
       if (limit === null) {
         throw new HttpError(400, 'INVALID_LIMIT', 'limit must be an integer from 1 to 100');
       }
+      const offset = readQueryInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
       if (offset === null) {
-        throw new HttpError(400, 'INVALID_OFFSET', 'offset must be an integer greater than or equal to 0');
+        throw new HttpError(
+          400,
+          'INVALID_OFFSET',
+          'offset must be an integer greater than or equal to 0'
+        );
       }
 
-      const rows = await deps.store.withSnapshot((reader) =>
-        reader.findCreditTransactionsByUser(user.id, limit + 1, offset)
+      const now = deps.now ? deps.now() : new Date();
+      // History reuses the summary's window so counts and rows agree.
+      const window = parseBillingWindow({ period: query.period, as_of: query.as_of }, now);
+
+      const page = await deps.store.withSnapshot((reader) =>
+        reader.readBillingTransactionPage(user.id, window.start, window.end, limit, offset)
       );
-      const hasMore = rows.length > limit;
-      const transactions = hasMore ? rows.slice(0, limit) : rows;
 
       return {
-        transactions: transactions.map((tx) => ({
+        period: window.period,
+        as_of: window.asOf.toISOString(),
+        transactions: page.transactions.map((tx) => ({
           id: tx.id,
           amount: tx.amount,
+          amount_cents: tx.amountCents,
           reason: tx.reason,
           reference_id: tx.referenceId,
           created_at: tx.createdAt.toISOString(),
         })),
         limit,
         offset,
-        has_more: hasMore,
+        total: page.total,
+        has_more: offset + page.transactions.length < page.total,
       };
     }
   );

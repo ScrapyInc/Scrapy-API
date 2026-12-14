@@ -246,15 +246,27 @@ export function openApiDocument(): Record<string, unknown> {
       '/v1/billing/transactions': {
         get: {
           operationId: 'listBillingTransactions',
-          description: 'List credit ledger transactions for the signed-in developer.',
+          description:
+            'List one page of credit ledger transactions for the signed-in developer within one UTC window. The window matches GET /v1/billing/summary: rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. Rows satisfy start <= created_at < as_of, are ordered by created_at then id descending, and total is the exact window count from the same snapshot. A supplied as_of must be a valid ISO UTC timestamp at or before server time. Errors: 400 INVALID_PERIOD, 400 INVALID_AS_OF, 400 INVALID_LIMIT, 400 INVALID_OFFSET, 401 UNAUTHORIZED, 503 UNAVAILABLE.',
           security: [{ cookieAuth: [] }],
           parameters: [
+            {
+              name: 'period',
+              in: 'query',
+              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+            },
+            {
+              name: 'as_of',
+              in: 'query',
+              description: 'ISO UTC cutoff at or before server time. Defaults to server time.',
+              schema: { type: 'string', format: 'date-time' },
+            },
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
             { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
           ],
           responses: {
             '200': {
-              description: 'Paginated credit transactions',
+              description: 'One page of credit transactions with the exact window count',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/BillingTransactionsResponse' },
@@ -547,10 +559,15 @@ export function openApiDocument(): Record<string, unknown> {
         BillingTransaction: {
           type: 'object',
           additionalProperties: false,
-          required: ['id', 'amount', 'reason', 'reference_id', 'created_at'],
+          required: ['id', 'amount', 'amount_cents', 'reason', 'reference_id', 'created_at'],
           properties: {
             id: { type: 'string', format: 'uuid' },
             amount: { type: 'integer' },
+            amount_cents: {
+              type: 'integer',
+              nullable: true,
+              description: 'Recorded USD cents for purchases; null when the row has no price.',
+            },
             reason: { type: 'string' },
             reference_id: { type: 'string', nullable: true },
             created_at: { type: 'string', format: 'date-time' },
@@ -559,12 +576,23 @@ export function openApiDocument(): Record<string, unknown> {
         BillingTransactionsResponse: {
           type: 'object',
           additionalProperties: false,
-          required: ['transactions', 'limit', 'offset', 'has_more'],
+          required: ['period', 'as_of', 'transactions', 'limit', 'offset', 'total', 'has_more'],
           properties: {
+            period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
+            as_of: {
+              type: 'string',
+              format: 'date-time',
+              description: 'UTC cutoff (exclusive) shared with the summary window.',
+            },
             transactions: { type: 'array', items: { $ref: '#/components/schemas/BillingTransaction' } },
             limit: { type: 'integer', minimum: 1, maximum: 100 },
             offset: { type: 'integer', minimum: 0 },
-            has_more: { type: 'boolean' },
+            total: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Exact number of transactions in the window, independent of the page.',
+            },
+            has_more: { type: 'boolean', description: 'True when offset + transactions.length < total.' },
           },
         },
         UsageTier: {

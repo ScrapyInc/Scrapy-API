@@ -94,6 +94,13 @@ export interface BillingPeriodTotals {
   hasUnpricedPurchases: boolean;
 }
 
+export interface BillingTransactionPage {
+  /** Exact number of window rows, even when the requested offset has no rows. */
+  total: number;
+  /** One page of window rows ordered by `created_at DESC, id DESC`. */
+  transactions: CreditTransaction[];
+}
+
 export interface CreditMutationResult {
   transaction: CreditTransaction;
   previousBalance: number;
@@ -398,6 +405,17 @@ export interface ServiceReader {
   ): Promise<CreditTransaction[]>;
   /** Totals for one user's ledger rows with `start <= created_at < end`. */
   summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
+  /**
+   * One user's ledger page plus its exact total count for `start <= created_at < end`.
+   * Both numbers come from one database snapshot.
+   */
+  readBillingTransactionPage(
+    userId: string,
+    start: Date,
+    end: Date,
+    limit: number,
+    offset: number
+  ): Promise<BillingTransactionPage>;
   findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
   findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
   findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
