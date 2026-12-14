@@ -249,6 +249,36 @@ query(sql: string, params?: any[]) {
         return { rows: [] };
       }
 
+      // UPDATE api_keys SET label/description WHERE id = $1 AND user_id = $2
+      if (
+        normalizedSql.startsWith('update api_keys set ') &&
+        normalizedSql.includes('where id = $1 and user_id = $2')
+      ) {
+        const id = params?.[0];
+        const userId = params?.[1];
+        const apiKey = apiKeys.get(id);
+        if (!apiKey || apiKey.userId !== userId) {
+          return { rows: [] };
+        }
+        const setClauseMatch = /^update api_keys set (.+?) where /.exec(normalizedSql);
+        if (setClauseMatch) {
+          const assignments = setClauseMatch[1]!.split(',').map((part) => part.trim());
+          for (const assignment of assignments) {
+            const match = /^(label|description) = \$(\d+)$/.exec(assignment);
+            if (!match) continue;
+            const field = match[1];
+            const index = Number(match[2]) - 1;
+            const value = (params?.[index] ?? null) as string | null;
+            if (field === 'label') {
+              apiKey.label = value;
+            } else {
+              apiKey.description = value;
+            }
+          }
+        }
+        return { rows: [toDbApiKey(apiKey)] };
+      }
+
       // Metered ledger entries use a literal reason and three parameters.
       if (
         normalizedSql.includes('insert into credit_transactions') &&
@@ -499,6 +529,73 @@ test('PgServiceStore.createApiKey stores and returns label and description', asy
 
   assert.equal(apiKey.label, 'Production');
   assert.equal(apiKey.description, 'Used by the checkout service');
+});
+
+test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enforces ownership', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+
+  const owner = await store.createUser('owner-meta@example.com', 'hashed-password');
+  const other = await store.createUser('other-meta@example.com', 'hashed-password');
+  const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+  const apiKey = await store.createApiKey(
+    owner.id,
+    'patchkey123',
+    'live',
+    '9999',
+    'secret-hash',
+    expiresAt,
+    { label: 'Initial', description: 'Original description' }
+  );
+
+  // Label-only update preserves description and all non-metadata fields
+  const labelResult = await store.updateOwnedApiKeyMetadata(owner.id, apiKey.id, {
+    label: 'Renamed',
+  });
+  assert.equal(labelResult.outcome, 'updated');
+  assert.equal(labelResult.key.label, 'Renamed');
+  assert.equal(labelResult.key.description, 'Original description');
+  assert.equal(labelResult.key.keyId, 'patchkey123');
+  assert.equal(labelResult.key.keyHash, 'secret-hash');
+  assert.equal(labelResult.key.isActive, true);
+  assert.equal(labelResult.key.revokedAt, null);
+  assert.equal(labelResult.key.expiresAt?.toISOString(), expiresAt.toISOString());
+  assert.equal(labelResult.key.userId, owner.id);
+
+  // Description-only clear preserves label
+  const clearDesc = await store.updateOwnedApiKeyMetadata(owner.id, apiKey.id, {
+    description: null,
+  });
+  assert.equal(clearDesc.outcome, 'updated');
+  assert.equal(clearDesc.key.label, 'Renamed');
+  assert.equal(clearDesc.key.description, null);
+
+  // Updating both fields together
+  const bothResult = await store.updateOwnedApiKeyMetadata(owner.id, apiKey.id, {
+    label: null,
+    description: 'Updated notes',
+  });
+  assert.equal(bothResult.outcome, 'updated');
+  assert.equal(bothResult.key.label, null);
+  assert.equal(bothResult.key.description, 'Updated notes');
+
+  // Foreign user, missing UUID, and non-UUID all return not_found without mutating key
+  assert.deepEqual(
+    await store.updateOwnedApiKeyMetadata(other.id, apiKey.id, { label: 'Hijack' }),
+    { outcome: 'not_found' }
+  );
+  assert.deepEqual(
+    await store.updateOwnedApiKeyMetadata(owner.id, crypto.randomUUID(), { label: 'Missing' }),
+    { outcome: 'not_found' }
+  );
+  assert.deepEqual(
+    await store.updateOwnedApiKeyMetadata(owner.id, 'not-a-uuid', { label: 'Invalid' }),
+    { outcome: 'not_found' }
+  );
+
+  const persisted = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId('patchkey123'));
+  assert.equal(persisted?.label, null);
+  assert.equal(persisted?.description, 'Updated notes');
 });
 
 test('PgServiceStore.revokeApiKey marks key as revoked', async () => {

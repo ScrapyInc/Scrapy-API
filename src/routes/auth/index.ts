@@ -17,6 +17,7 @@ import { registerCsrfRoute } from './csrf.ts';
 import { registerListKeys } from './list-keys.ts';
 import { registerRevokeKey } from './revoke-key.ts';
 import { registerRotateKey } from './rotate-key.ts';
+import { registerUpdateKey } from './update-key.ts';
 import { registerGoogleRoutes } from './google.ts';
 import { registerLogoutRoute } from './logout.ts';
 import { registerPasswordAddRoute } from './password-add.ts';
@@ -124,6 +125,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   const keyRoutes = { store: deps.store, now: deps.now, guard, csrf };
   registerCreateKey(app, keyRoutes);
   registerListKeys(app, keyRoutes);
+  registerUpdateKey(app, keyRoutes);
   registerRevokeKey(app, keyRoutes);
   registerRotateKey(app, keyRoutes);
   registerGoogleRoutes(app, {

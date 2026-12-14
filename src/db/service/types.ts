@@ -37,6 +37,16 @@ export interface ApiKeyMetadata {
   description: string | null;
 }
 
+/** Partial metadata update; omitted properties preserve stored values. */
+export interface ApiKeyMetadataPatch {
+  label?: string | null;
+  description?: string | null;
+}
+
+export type UpdateOwnedApiKeyMetadataResult =
+  | { outcome: 'updated'; key: ApiKey }
+  | { outcome: 'not_found' };
+
 /** Material for a newly issued key. The plaintext never enters the store. */
 export interface IssuedApiKeyMaterial {
   keyId: string;
@@ -407,6 +417,11 @@ export interface ServiceStore {
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
   revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;
+  updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult>;
   rotateOwnedApiKey(
     userId: string,
     id: string,

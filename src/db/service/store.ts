@@ -28,7 +28,9 @@ import type {
   User,
   ApiKey,
   ApiKeyMetadata,
+  ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  UpdateOwnedApiKeyMetadataResult,
   CreditBalance,
   CreditMutationResult,
   CreditDeductionResult,
@@ -507,6 +509,54 @@ export class PgServiceStore implements ServiceStore {
     );
     if ((result.rowCount ?? 0) === 0) return 'not_found';
     return 'revoked';
+  }
+
+  /**
+   * Updates only the supplied metadata fields on an owned key. Missing or
+   * foreign ids return the same `not_found` result without revealing existence.
+   */
+  async updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult> {
+    if (!isUuid(id)) {
+      return { outcome: 'not_found' };
+    }
+
+    const assignments: string[] = [];
+    const params: unknown[] = [id, userId];
+    if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
+      params.push(patch.label);
+      assignments.push(`label = $${params.length}`);
+    }
+    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+      params.push(patch.description);
+      assignments.push(`description = $${params.length}`);
+    }
+    if (assignments.length === 0) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'At least one of label or description is required', [
+        { path: '' },
+      ]);
+    }
+
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `UPDATE api_keys
+         SET ${assignments.join(', ')}
+         WHERE id = $1 AND user_id = $2
+         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
+        params
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        return { outcome: 'not_found' };
+      }
+      return { outcome: 'updated', key: asApiKey(row) };
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
   }
 
   /**

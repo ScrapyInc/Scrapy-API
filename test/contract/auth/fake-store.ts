@@ -5,7 +5,9 @@ import { HttpError } from '../../../src/http/errors.ts';
 import type {
   ApiKey,
   ApiKeyMetadata,
+  ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  UpdateOwnedApiKeyMetadataResult,
   AddPasswordInput,
   AddPasswordOutcome,
   ChangePasswordInput,
@@ -905,6 +907,24 @@ export class FakeAuthStore {
     key.isActive = false;
     key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
     return 'revoked';
+  }
+
+  async updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult> {
+    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+    if (key === undefined) {
+      return { outcome: 'not_found' };
+    }
+    if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
+      key.label = patch.label;
+    }
+    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+      key.description = patch.description;
+    }
+    return { outcome: 'updated', key: { ...key } };
   }
 
   async rotateOwnedApiKey(

@@ -1,3 +1,4 @@
+import type { ApiKeyMetadataPatch } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 
 const EMAIL_PATTERN =
@@ -80,6 +81,28 @@ export function parseKeyLabel(value: unknown): string | null {
 /** Optional API key description: trimmed, at most 500 code points, blank stores as null. */
 export function parseKeyDescription(value: unknown): string | null {
   return parseOptionalText(value, 'description', KEY_DESCRIPTION_MAX);
+}
+
+/**
+ * Partial update body for PATCH /v1/auth/keys/:id.
+ * Accepts either or both of `label` and `description`; rejects empty bodies and unknown fields.
+ */
+export function parseUpdateKeyMetadataBody(body: unknown): ApiKeyMetadataPatch {
+  const record = strictBody(body, ['label', 'description']);
+  const patch: ApiKeyMetadataPatch = {};
+
+  if (Object.hasOwn(record, 'label') && record.label !== undefined) {
+    patch.label = parseKeyLabel(record.label);
+  }
+  if (Object.hasOwn(record, 'description') && record.description !== undefined) {
+    patch.description = parseKeyDescription(record.description);
+  }
+
+  if (!Object.hasOwn(patch, 'label') && !Object.hasOwn(patch, 'description')) {
+    throw invalid('', 'At least one of label or description is required');
+  }
+
+  return patch;
 }
 
 export function parseSignupBody(body: unknown): SignupInput {
