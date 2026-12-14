@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 
+import { generateApiKey } from '../../../src/auth/api-keys.ts';
+import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { SessionService } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
@@ -11,6 +13,7 @@ import {
   createTestServicePool,
   createTestServiceStore,
   readBalance,
+  readTransactions,
 } from './helpers.ts';
 
 const config = createTestConfig();
@@ -343,4 +346,220 @@ test('POST /v1/billing/credits/mock-topup requires a session', async () => {
 
   assert.equal(response.statusCode, 401);
   assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+});
+
+test('POST /v1/billing/credits/mock-topup is disabled by default and matches GET /v1/billing/packs', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+
+    const packs = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(packs.statusCode, 200);
+    assert.equal(packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(config.auth)}=${session.secret}`,
+        origin: config.auth.appOrigin,
+        [CSRF_HEADER]: csrfProof(session.secret, 'session'),
+      },
+      payload: { pack_id: 'pack_10usd', reference_id: 'disabled-ref' },
+    });
+
+    assert.equal(response.statusCode, 403);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
+    assert.equal(await readBalance(pool, user.id), null);
+    assert.deepEqual(await readTransactions(pool, user.id), []);
+  } finally {
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-crediting, and distinguishes replay from conflict', async () => {
+  const emailA = `console-billing-test-${randomUUID()}@example.com`;
+  const emailB = `console-billing-test-${randomUUID()}@example.com`;
+  const userA = await store.createUser(emailA, null);
+  const userB = await store.createUser(emailB, null);
+  const stagingConfig = createTestConfig({
+    logEnv: 'staging',
+    billing: { mockTopUpEnabled: true },
+  });
+  const stagingApp = createTestApp(pool, stagingConfig, store);
+
+  try {
+    const sessions = new SessionService(store);
+    const sessionA = await sessions.issue({
+      userId: userA.id,
+      securityVersion: userA.securityVersion,
+      signInMethod: 'password',
+    });
+    const sessionB = await sessions.issue({
+      userId: userB.id,
+      securityVersion: userB.securityVersion,
+      signInMethod: 'password',
+    });
+
+    const packs = await stagingApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(packs.statusCode, 200);
+    assert.equal(packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, true);
+
+    const missingCsrf = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}`,
+        origin: stagingConfig.auth.appOrigin,
+      },
+      payload: { pack_id: 'pack_10usd', reference_id: 'console-ref-1' },
+    });
+    assert.equal(missingCsrf.statusCode, 403);
+    assert.equal(missingCsrf.json<{ error: { code: string } }>().error.code, 'FORBIDDEN');
+
+    const headersA = {
+      cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}`,
+      origin: stagingConfig.auth.appOrigin,
+      [CSRF_HEADER]: csrfProof(sessionA.secret, 'session'),
+    };
+    const purchase = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: headersA,
+      payload: { pack_id: 'pack_10usd', reference_id: 'console-ref-1', amount_cents: 1 },
+    });
+    assert.equal(purchase.statusCode, 200);
+    assert.equal(purchase.headers['cache-control'], 'no-store');
+    assert.equal(purchase.json<{ new_balance: number }>().new_balance, 10000);
+
+    const replay = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: headersA,
+      payload: { pack_id: 'pack_10usd', reference_id: 'console-ref-1' },
+    });
+    assert.equal(replay.statusCode, 409);
+    assert.equal(replay.json<{ error: { code: string } }>().error.code, 'DUPLICATE_TRANSACTION');
+
+    const conflict = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: headersA,
+      payload: { pack_id: 'pack_50usd', reference_id: 'console-ref-1' },
+    });
+    assert.equal(conflict.statusCode, 409);
+    assert.equal(
+      conflict.json<{ error: { code: string } }>().error.code,
+      'PAYMENT_REFERENCE_CONFLICT'
+    );
+
+    const userBPurchase = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionB.secret}`,
+        origin: stagingConfig.auth.appOrigin,
+        [CSRF_HEADER]: csrfProof(sessionB.secret, 'session'),
+      },
+      payload: { pack_id: 'pack_50usd', reference_id: 'console-ref-1' },
+    });
+    assert.equal(userBPurchase.statusCode, 200);
+
+    assert.equal(await readBalance(pool, userA.id), 10000);
+    assert.deepEqual(await readTransactions(pool, userA.id), [
+      {
+        amount: 10000,
+        amountCents: 1000,
+        reason: 'mock_topup',
+        referenceId: 'console-ref-1',
+      },
+    ]);
+
+    assert.equal(await readBalance(pool, userB.id), 55000);
+    assert.deepEqual(await readTransactions(pool, userB.id), [
+      {
+        amount: 55000,
+        amountCents: 5000,
+        reason: 'mock_topup',
+        referenceId: 'console-ref-1',
+      },
+    ]);
+  } finally {
+    await stagingApp.close();
+    await cleanupBillingTestData(pool, emailA);
+    await cleanupBillingTestData(pool, emailB);
+  }
+});
+
+test('live production blocks console mock top-up even when enabled while keeping API top-up available', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const productionConfig = createTestConfig({
+    logEnv: 'production',
+    billing: { mockTopUpEnabled: true },
+  });
+  const productionApp = createTestApp(pool, productionConfig, store);
+
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const generated = generateApiKey('live');
+    await store.createApiKey(
+      user.id,
+      generated.keyId,
+      generated.keyType,
+      generated.keyLast4,
+      generated.keyHash,
+      null
+    );
+
+    const packs = await productionApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(packs.statusCode, 200);
+    assert.equal(packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+
+    const blockedMock = await productionApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(productionConfig.auth)}=${session.secret}`,
+        origin: productionConfig.auth.appOrigin,
+        [CSRF_HEADER]: csrfProof(session.secret, 'session'),
+      },
+      payload: { pack_id: 'pack_10usd', reference_id: 'prod-blocked' },
+    });
+    assert.equal(blockedMock.statusCode, 403);
+    assert.equal(
+      blockedMock.json<{ error: { code: string } }>().error.code,
+      'MOCK_TOPUP_DISABLED'
+    );
+
+    const apiTopUp = await productionApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/topup',
+      headers: { authorization: `Bearer ${generated.plaintext}` },
+      payload: { pack_id: 'pack_10usd', reference_id: 'prod-api-topup-1' },
+    });
+    assert.equal(apiTopUp.statusCode, 200);
+
+    assert.equal(await readBalance(pool, user.id), 10000);
+    assert.deepEqual(await readTransactions(pool, user.id), [
+      {
+        amount: 10000,
+        amountCents: 1000,
+        reason: 'topup',
+        referenceId: 'prod-api-topup-1',
+      },
+    ]);
+  } finally {
+    await productionApp.close();
+    await cleanupBillingTestData(pool, email);
+  }
 });

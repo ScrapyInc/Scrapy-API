@@ -72,6 +72,7 @@ before(async () => {
   const config: AppConfig = createTestConfig({
     databaseUrl: catalogUrl,
     serviceDatabaseUrl: serviceUrl,
+    billing: { mockTopUpEnabled: true },
   });
 
   const logger = createLoggerFactory({
@@ -193,12 +194,13 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     assert.equal(Number(balance.rows[0]!.balance), 10000);
 
     let transactions = await servicePool.query(
-      `SELECT amount, reason, reference_id FROM credit_transactions
+      `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId]
     );
     assert.equal(transactions.rows.length, 1);
     assert.equal(Number(transactions.rows[0]!.amount), 10000);
+    assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
     assert.equal(transactions.rows[0]!.reason, 'mock_topup');
     assert.equal(transactions.rows[0]!.reference_id, firstReferenceId);
 
@@ -210,6 +212,14 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     const duplicateBody = duplicateTopUp.json<{ error: { code: string } }>();
     assert.equal(duplicateBody.error.code, 'DUPLICATE_TRANSACTION');
 
+    const conflictingTopUp = await postMockTopUp(session, {
+      pack_id: 'pack_50usd',
+      reference_id: firstReferenceId,
+    });
+    assert.equal(conflictingTopUp.statusCode, 409);
+    const conflictingBody = conflictingTopUp.json<{ error: { code: string } }>();
+    assert.equal(conflictingBody.error.code, 'PAYMENT_REFERENCE_CONFLICT');
+
     balance = await servicePool.query(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId]
@@ -217,7 +227,7 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     assert.equal(Number(balance.rows[0]!.balance), 10000);
 
     transactions = await servicePool.query(
-      `SELECT amount, reason, reference_id FROM credit_transactions
+      `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId]
     );
@@ -244,12 +254,13 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     assert.equal(Number(balance.rows[0]!.balance), 65000);
 
     transactions = await servicePool.query(
-      `SELECT amount, reason, reference_id FROM credit_transactions
+      `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId]
     );
     assert.equal(transactions.rows.length, 2);
     assert.equal(Number(transactions.rows[1]!.amount), 55000);
+    assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
     assert.equal(transactions.rows[1]!.reason, 'mock_topup');
     assert.equal(transactions.rows[1]!.reference_id, secondReferenceId);
   } finally {
