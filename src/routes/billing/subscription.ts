@@ -8,6 +8,7 @@ import {
   type CheckoutVerifyInput,
   type SubscriptionPaddleProjector,
 } from '../../billing/subscription-checkout.ts';
+import { createSubscriptionDowngradeService } from '../../billing/subscription-downgrade.ts';
 import { createSubscriptionUpgradeService } from '../../billing/subscription-upgrade.ts';
 import type { PaddleConfig } from '../../config.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
@@ -20,6 +21,7 @@ import type { Logger } from '../../logger/types.ts';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PADDLE_TRANSACTION_ID_PATTERN = /^txn_[a-z0-9_]+$/;
+const TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 export interface SubscriptionRouteDeps {
   config: PaddleConfig;
@@ -82,6 +84,21 @@ function parseUpgradeId(body: unknown): string {
     throw new HttpError(400, 'INVALID_UPGRADE_ID', 'id must be a valid UUID');
   }
   return body.id.toLowerCase();
+}
+
+function parseDowngradeEffectiveAt(body: unknown): Date {
+  const value = isPlainObject(body) ? body.effective_at : undefined;
+  if (typeof value === 'string') {
+    const datePart = TIMESTAMP_PATTERN.exec(value)?.[1];
+    if (datePart) {
+      const date = new Date(value);
+      const midnight = new Date(`${datePart}T00:00:00.000Z`);
+      if (Number.isFinite(+date) && Number.isFinite(+midnight) && midnight.toISOString().startsWith(datePart)) {
+        return date;
+      }
+    }
+  }
+  throw new HttpError(400, 'INVALID_EFFECTIVE_AT', 'effective_at must be a valid ISO timestamp');
 }
 
 export function registerSubscriptionRoutes(
@@ -154,5 +171,15 @@ export function registerSubscriptionRoutes(
       preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
     },
     async (request) => upgrade.confirm(requireRequestAuth(request).user.id, parseUpgradeId(request.body)),
+  );
+
+  const downgrade = createSubscriptionDowngradeService(deps);
+  app.post(
+    '/v1/billing/subscription/downgrade',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => downgrade.schedule(requireRequestAuth(request).user.id, parseDowngradeEffectiveAt(request.body)),
   );
 }

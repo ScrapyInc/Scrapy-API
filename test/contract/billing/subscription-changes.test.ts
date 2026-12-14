@@ -7,13 +7,16 @@ import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import type { PaddlePaidTier } from '../../../src/billing/paddle-prices.ts';
+import { createPaddleProjector } from '../../../src/billing/paddle-projection.ts';
+import { createPaddleReader } from '../../../src/billing/paddle-reader.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
 import type { CreditBalance, CreditTransaction, ServiceReader, ServiceStore, Tier, User } from '../../../src/db/service/types.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
-import { CHANGE_CONFIG, createChangeFixture, NOW, PERIOD_END, USER_ID } from '../../fixtures/subscription-changes.ts';
+import { CHANGE_CONFIG, createChangeFixture, NOW, PERIOD_END, STARTER_PRICE, USER_ID } from '../../fixtures/subscription-changes.ts';
 
 const UPGRADE_PREVIEW = '/v1/billing/subscription/upgrade/preview';
 const UPGRADE_CONFIRM = '/v1/billing/subscription/upgrade/confirm';
+const DOWNGRADE = '/v1/billing/subscription/downgrade';
 
 function createHarness(t: TestContext, tier: PaddlePaidTier = 'paid_starter', paddle: PaddleConfig = CHANGE_CONFIG) {
   const fixture = createChangeFixture(tier);
@@ -162,4 +165,93 @@ test('upgrade mutations enforce session, CSRF, valid IDs, and subscription enabl
   assert.equal((await disabled.post(UPGRADE_CONFIRM, { id: USER_ID })).statusCode, 503);
   assert.equal(h.previews.length, 0);
   assert.equal(disabled.previews.length, 0);
+});
+
+test('downgrade schedules Paddle Starter pricing at renewal and retains Pro caps through the paid period', async (t) => {
+  const h = createHarness(t, 'paid_pro');
+  const before = structuredClone([
+    await h.reader.findCreditBalanceByUserId(), await h.reader.findCreditTransactionsByUserId(),
+  ]);
+  const effectiveAt = PERIOD_END.toISOString();
+  const result = await h.post(DOWNGRADE, { effective_at: effectiveAt });
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(result.headers['cache-control'], 'no-store');
+  assert.equal(result.json().tier_id, 'paid_pro');
+  assert.equal(result.json().paid_through, effectiveAt);
+  assert.deepEqual(result.json().pending_downgrade, {
+    target_tier_id: 'paid_starter', effective_at: effectiveAt, status: 'scheduled',
+  });
+  const downgrade = await h.paddleStore.getDowngradeByUserId(USER_ID);
+  assert.equal(downgrade?.status, 'scheduled');
+  assert.deepEqual(h.updates, [{
+    items: [{ price_id: STARTER_PRICE, quantity: 1 }], proration_billing_mode: 'do_not_bill',
+    custom_data: { account: 'existing metadata', scrapy_downgrade: downgrade.id },
+  }]);
+  assert.equal((await h.reader.findTierById(h.user.tierId))?.dailySearchCap, null);
+  assert.equal((await h.post(DOWNGRADE, { effective_at: effectiveAt })).statusCode, 409);
+  assert.equal(h.updates.length, 1);
+
+  const projector = createPaddleProjector({
+    config: h.config, store: h.paddleStore, now: h.now, reader: createPaddleReader(h.config, h.paddleHttp),
+  });
+  h.setNow(new Date(+PERIOD_END - 1));
+  await projector.reconcileUserSubscription({ userId: USER_ID });
+  assert.equal(h.user.tierId, 'paid_pro');
+
+  const newPeriod = { starts_at: effectiveAt, ends_at: '2026-06-01T00:00:00.000Z' };
+  h.setNow(PERIOD_END);
+  h.provider.next_billed_at = newPeriod.ends_at;
+  h.provider.current_billing_period = newPeriod;
+  h.transactions.push({
+    id: 'txn_renewal', customer_id: h.provider.customer_id, subscription_id: h.provider.id, status: 'completed',
+    origin: 'subscription_recurring', items: h.provider.items, billing_period: newPeriod, payments: [],
+    custom_data: h.provider.custom_data, checkout: null, updated_at: effectiveAt,
+  });
+  await projector.reconcileUserSubscription({ userId: USER_ID });
+  assert.equal(h.user.tierId, 'paid_starter');
+  assert.equal((await h.reader.findTierById(h.user.tierId))?.dailySearchCap, 1_000);
+  assert.equal((await h.paddleStore.getDowngradeByUserId(USER_ID))?.status, 'closed');
+  assert.deepEqual([
+    await h.reader.findCreditBalanceByUserId(), await h.reader.findCreditTransactionsByUserId(),
+  ], before);
+});
+
+test('downgrade rejects requests at the renewal lock, with cancellation, or with a stale boundary', async (t) => {
+  const h = createHarness(t, 'paid_pro');
+  const payload = { effective_at: PERIOD_END.toISOString() };
+  const stale = await h.post(DOWNGRADE, { effective_at: new Date(+PERIOD_END + 1).toISOString() });
+  assert.equal(stale.statusCode, 409);
+  h.patchSubscription({ cancellationAt: PERIOD_END });
+  assert.equal((await h.post(DOWNGRADE, payload)).statusCode, 409);
+  h.patchSubscription({ cancellationAt: null, environment: 'live' });
+  const mismatch = await h.post(DOWNGRADE, payload);
+  assert.equal(mismatch.statusCode, 409);
+  assert.equal(mismatch.json().error.code, 'BILLING_ENVIRONMENT_MISMATCH');
+
+  const renewal = new Date(+NOW + 30 * 60_000);
+  h.patchSubscription({ environment: 'sandbox', paidThrough: renewal });
+  const locked = await h.post(DOWNGRADE, { effective_at: renewal.toISOString() });
+  assert.equal(locked.statusCode, 409, locked.body);
+  assert.equal(locked.json().error.code, 'DOWNGRADE_RENEWAL_LOCKED');
+  assert.equal(h.updates.length, 0);
+  assert.equal(await h.paddleStore.getDowngradeByUserId(USER_ID), null);
+});
+
+test('downgrade requires a session, CSRF, valid ISO timestamp, and enabled subscriptions', async (t) => {
+  const h = createHarness(t, 'paid_pro');
+  const anonymous = await h.app.inject({ method: 'POST', url: DOWNGRADE });
+  assert.equal(anonymous.statusCode, 401);
+  assert.equal(anonymous.headers['cache-control'], 'no-store');
+  const csrf = await h.app.inject({
+    method: 'POST', url: DOWNGRADE, headers: { cookie: h.headers.cookie, origin: h.headers.origin },
+  });
+  assert.equal(csrf.statusCode, 403);
+  assert.equal(csrf.headers['cache-control'], 'no-store');
+  for (const payload of [undefined, {}, { effective_at: '2026-05-01' }, { effective_at: '2026-04-31T00:00:00Z' }]) {
+    const invalid = await h.post(DOWNGRADE, payload);
+    assert.equal(invalid.statusCode, 400, invalid.body);
+  }
+  const disabled = createHarness(t, 'paid_pro', { ...CHANGE_CONFIG, subscriptionsEnabled: false });
+  assert.equal((await disabled.post(DOWNGRADE, { effective_at: PERIOD_END.toISOString() })).statusCode, 503);
+  assert.equal(h.updates.length, 0);
 });
