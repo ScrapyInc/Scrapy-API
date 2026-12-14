@@ -141,10 +141,14 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   amount BIGINT NOT NULL,             -- positive = top-up, negative = deduction
+  amount_cents BIGINT,                -- integer USD cents for purchases; null when unpriced
   reason TEXT NOT NULL,               -- 'topup', 'x402_topup', 'api_call'
   reference_id TEXT,                  -- external payment id or api key id
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE credit_transactions
+  ADD COLUMN IF NOT EXISTS amount_cents BIGINT;
 
 -- Local sandbox payment receipts with owner-scoped idempotency
 CREATE TABLE IF NOT EXISTS sandbox_payments (

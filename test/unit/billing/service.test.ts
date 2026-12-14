@@ -108,6 +108,7 @@ function createHarness(options: HarnessOptions = {}) {
           id: `txn-${applied.length}`,
           userId,
           amount,
+          amountCents: null,
           reason,
           referenceId,
           createdAt: new Date('2026-01-01T00:00:00Z'),

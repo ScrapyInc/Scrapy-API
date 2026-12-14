@@ -62,6 +62,7 @@ export interface CreditTransaction {
   id: string;
   userId: string;
   amount: number;
+  amountCents: number | null;
   reason: CreditTransactionReason;
   referenceId: string | null;
   createdAt: Date;
@@ -359,7 +360,8 @@ export interface ServiceReader {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditTransaction>;
   findCreditTransactionsByUserId(userId: string, limit: number): Promise<CreditTransaction[]>;
   findCreditTransactionsByUser(
@@ -394,14 +396,16 @@ export interface ServiceStore {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditTransaction>;
   updateCreditBalance(userId: string, amount: number): Promise<CreditBalance>;
   applyCreditTransaction(
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditMutationResult>;
   deductCreditsWithLedger(
     userId: string,

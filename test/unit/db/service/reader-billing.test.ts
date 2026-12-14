@@ -14,7 +14,8 @@ interface TransactionRow {
   id: string;
   userId: string;
   amount: number;
-  reason: 'topup' | 'x402_topup' | 'api_call';
+  amountCents: number | null;
+  reason: 'topup' | 'x402_topup' | 'mock_topup' | 'api_call';
   referenceId: string | null;
   createdAt: Date;
 }
@@ -73,7 +74,8 @@ function createMockClient() {
     return {
       id: row.id,
       user_id: row.userId,
-      amount: row.amount,
+      amount: String(row.amount),
+      amount_cents: row.amountCents === null ? null : String(row.amountCents),
       reason: row.reason,
       reference_id: row.referenceId,
       created_at: row.createdAt,
@@ -116,6 +118,7 @@ function createMockClient() {
           id: `txn-${transactionCounter}`,
           userId: params?.[0],
           amount: params?.[1],
+          amountCents: params?.[4] ?? null,
           reason: params?.[2],
           referenceId: params?.[3],
           createdAt: new Date(Date.now() + transactionCounter),
@@ -205,4 +208,26 @@ test('PgReader.findCreditTransactionsByUser applies limit and offset newest firs
 
   assert.deepEqual(firstPage.map((row) => row.amount), [300, 200]);
   assert.deepEqual(secondPage.map((row) => row.amount), [100]);
+});
+
+test('PgReader preserves priced integer amountCents and null unpriced rows from BIGINT columns', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+
+  const priced = await reader.addCreditTransaction('user-1', 10000, 'topup', 'ref-priced', 1000);
+  const unpriced = await reader.addCreditTransaction('user-1', -5, 'api_call', 'ref-call');
+
+  assert.equal(priced.amount, 10000);
+  assert.equal(priced.amountCents, 1000);
+  assert.equal(unpriced.amount, -5);
+  assert.equal(unpriced.amountCents, null);
+
+  const rows = await reader.findCreditTransactionsByUser('user-1', 10, 0);
+  assert.deepEqual(
+    rows.map((row) => [row.amount, row.amountCents]),
+    [
+      [-5, null],
+      [10000, 1000],
+    ]
+  );
 });

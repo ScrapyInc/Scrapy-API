@@ -84,7 +84,27 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 }
 
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  return camelizeRow(row) as unknown as CreditTransaction;
+  const rawAmountCents = row.amount_cents;
+  const amountCents =
+    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+  const createdAt =
+    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+  return {
+    id: row.id as string,
+    userId: row.user_id as string,
+    amount: Number(row.amount),
+    amountCents,
+    reason: row.reason as CreditTransactionReason,
+    referenceId: (row.reference_id as string | null | undefined) ?? null,
+    createdAt,
+  };
+}
+
+function assertValidAmountCents(amountCents: number | null): void {
+  if (amountCents === null) return;
+  if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+    throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid transaction amount in cents');
+  }
 }
 
 const UUID_PATTERN =
@@ -546,13 +566,15 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditTransaction> {
+    assertValidAmountCents(amountCents);
     const result = await this.pool.query(
-      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, amount, reason, reference_id, created_at`,
-      [userId, amount, reason, referenceId]
+      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+      [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
   }
@@ -579,8 +601,10 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditMutationResult> {
+    assertValidAmountCents(amountCents);
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -613,10 +637,10 @@ export class PgServiceStore implements ServiceStore {
       }
 
       const transaction = await client.query(
-        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, user_id, amount, reason, reference_id, created_at`,
-        [userId, amount, reason, referenceId]
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+        [userId, amount, reason, referenceId, amountCents]
       );
 
       const updated = await client.query(
