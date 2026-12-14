@@ -20,7 +20,11 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(response.statusCode, 200);
   type Operation = {
     security?: Array<Record<string, string[]>>;
-    parameters?: Array<{ $ref?: string; name?: string }>;
+    parameters?: Array<{
+      $ref?: string;
+      name?: string;
+      schema?: { enum?: string[]; default?: string };
+    }>;
     responses?: Record<string, { headers?: Record<string, unknown>; $ref?: string }>;
   };
   const document = response.json<{
@@ -92,6 +96,7 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     ['/v1/auth/google/link', 'delete'],
     ['/v1/auth/keys', 'get'],
     ['/v1/billing/balance', 'get'],
+    ['/v1/billing/summary', 'get'],
     ['/v1/billing/transactions', 'get'],
     ['/v1/usage', 'get'],
     ['/v1/billing/credits/mock-topup', 'post'],
@@ -102,7 +107,12 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(typeof document.paths['/v1/billing/packs']?.get, 'object');
   assert.equal(document.paths['/v1/billing/packs']?.get?.security, undefined);
 
-  for (const path of ['/v1/billing/balance', '/v1/billing/transactions', '/v1/usage']) {
+  for (const path of [
+    '/v1/billing/balance',
+    '/v1/billing/summary',
+    '/v1/billing/transactions',
+    '/v1/usage',
+  ]) {
     assert.deepEqual(document.paths[path]?.get?.security, [{ cookieAuth: [] }]);
   }
   const mockTopUp = document.paths['/v1/billing/credits/mock-topup']?.post;
@@ -113,6 +123,14 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   );
   assert.ok(document.components.schemas?.BillingPack);
   assert.ok(document.components.schemas?.BillingBalance);
+  assert.deepEqual(
+    (document.components.schemas?.BillingSummary as { required?: string[] } | undefined)?.required,
+    ['period', 'as_of', 'credits_used', 'money_spent_cents', 'has_unpriced_purchases']
+  );
+  const summaryPeriod = document.paths['/v1/billing/summary']?.get?.parameters?.[0];
+  assert.equal(summaryPeriod?.name, 'period');
+  assert.deepEqual(summaryPeriod?.schema?.enum, ['30d', '60d', '90d', 'ytd']);
+  assert.equal(summaryPeriod?.schema?.default, '30d');
   assert.ok(document.components.schemas?.BillingTransactionsResponse);
   assert.ok(document.components.schemas?.UsageResponse);
   assert.ok(document.components.schemas?.TopUpResult);

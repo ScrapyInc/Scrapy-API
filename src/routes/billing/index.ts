@@ -11,6 +11,7 @@ import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
 import { registerMockTopUp } from './mock-topup.ts';
 import { registerPacks } from './packs.ts';
+import { registerSummary } from './summary.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
 import { registerTransactions } from './transactions.ts';
@@ -44,6 +45,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
       ...sessionRouteDeps,
       mockTopUpEnabled,
     });
+    registerSummary(app, { ...sessionRouteDeps, now });
     registerTransactions(app, sessionRouteDeps);
     registerUsage(app, {
       store: serviceStore,
