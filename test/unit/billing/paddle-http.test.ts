@@ -40,7 +40,7 @@ test('uses the correct API host, methods, request headers and JSON bodies', asyn
   await sandboxClient.getSubscription('sub_a');
   await liveClient.previewSubscriptionUpdate('sub_a', { proration_billing_mode: 'prorated_immediately' });
   await liveClient.updateSubscription('sub_a', { scheduled_change: null });
-  await liveClient.cancelSubscription('sub_a', 'next_billing_period');
+  await liveClient.cancelSubscription('sub_a', { effective_from: 'next_billing_period' });
   await liveClient.createCustomerPortalSession('ctm_a', ['sub_a']);
   assert.deepEqual(requests.map(({ url, init }) => [url.host, init?.method, url.pathname]), [
     ['sandbox-api.paddle.com', 'GET', '/subscriptions/sub_a'],

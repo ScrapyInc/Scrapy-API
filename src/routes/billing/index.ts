@@ -3,10 +3,7 @@ import type pg from 'pg';
 
 import { SessionService } from '../../auth/session.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
-import type {
-  SubscriptionPaddleHttpClient,
-  SubscriptionPaddleProjector,
-} from '../../billing/subscription-checkout.ts';
+import type { SubscriptionPaddleProjector } from '../../billing/subscription-checkout.ts';
 import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
@@ -19,7 +16,7 @@ import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
 import { registerPaddleWebhook } from './paddle-webhook.ts';
 import { registerPacks } from './packs.ts';
-import { registerSubscriptionRoutes } from './subscription.ts';
+import { registerSubscriptionRoutes, type SubscriptionRouteDeps } from './subscription.ts';
 import { registerSummary } from './summary.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
@@ -31,7 +28,7 @@ interface BillingRouteDeps {
   logger: Logger;
   config: AppConfig;
   paddleStore: PaddleStore;
-  paddleHttp?: SubscriptionPaddleHttpClient;
+  paddleHttp?: SubscriptionRouteDeps['paddleHttp'];
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   serviceStore?: ServiceStore;

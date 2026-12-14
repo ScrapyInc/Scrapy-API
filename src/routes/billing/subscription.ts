@@ -3,6 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import type { PaddlePaidTier } from '../../billing/paddle-prices.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
 import {
+  createSubscriptionCancellationService,
+  type SubscriptionCancellationHttpClient,
+} from '../../billing/subscription-cancel.ts';
+import {
   createSubscriptionCheckoutService,
   type CheckoutVerifyInput,
   type SubscriptionPaddleHttpClient,
@@ -27,7 +31,7 @@ export interface SubscriptionRouteDeps {
   guard: SessionGuard;
   csrf: CsrfGuard;
   logger: Pick<Logger, 'warn'>;
-  paddleHttp?: SubscriptionPaddleHttpClient;
+  paddleHttp?: SubscriptionPaddleHttpClient & SubscriptionCancellationHttpClient;
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   now?: () => Date;
@@ -128,4 +132,16 @@ export function registerSubscriptionRoutes(
       return service.verifyCheckout(user.id, input);
     },
   );
+
+  const cancellation = createSubscriptionCancellationService(deps);
+  for (const action of ['cancel', 'resume'] as const) {
+    app.post(
+      `/v1/billing/subscription/${action}`,
+      {
+        onRequest: async (_request, reply) => setNoStore(reply),
+        preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+      },
+      async (request) => cancellation[action](requireRequestAuth(request).user.id),
+    );
+  }
 }

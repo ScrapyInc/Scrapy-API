@@ -209,8 +209,8 @@ export function createPaddleHttpClient(
       one<PaddleSubscriptionPreview>(`${resourcePath('subscriptions', id, 'sub_')}/preview`, 'PATCH', body),
     updateSubscription: (id: string, body: PaddleSubscriptionUpdate) =>
       one<PaddleSubscription>(resourcePath('subscriptions', id, 'sub_'), 'PATCH', body),
-    cancelSubscription: (id: string, effectiveFrom: 'immediately' | 'next_billing_period') =>
-      one<PaddleSubscription>(`${resourcePath('subscriptions', id, 'sub_')}/cancel`, 'POST', { effective_from: effectiveFrom }),
+    cancelSubscription: (id: string, body: { effective_from: 'immediately' | 'next_billing_period' }) =>
+      one<PaddleSubscription>(`${resourcePath('subscriptions', id, 'sub_')}/cancel`, 'POST', body),
     createCustomerPortalSession: (id: string, subscriptionIds?: string[]) =>
       one<PaddlePortalSession>(`${resourcePath('customers', id, 'ctm_')}/portal-sessions`, 'POST', {
         subscription_ids: subscriptionIds,

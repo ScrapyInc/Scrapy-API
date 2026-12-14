@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import type pg from 'pg';
 
-import { buildApp } from '../../../src/app.ts';
+import { buildApp, type PaddleAppDeps } from '../../../src/app.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
+  createPaddleHttpClient,
   PaddleHttpError,
   type PaddleSubscription,
   type PaddleTransaction,
@@ -15,7 +16,6 @@ import {
 import { PADDLE_CHECKOUT_REFERENCE } from '../../../src/billing/paddle-reader.ts';
 import type {
   CheckoutStartResult,
-  SubscriptionPaddleHttpClient,
   SubscriptionView,
 } from '../../../src/billing/subscription-checkout.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
@@ -313,8 +313,10 @@ function createHarness(
   let shouldFailGetTransaction = options.failNextGetTransaction ?? false;
   const environment: PaddleEnvironment = paddleConfig.checkoutEnvironment ?? 'sandbox';
 
-  const paddleHttp: SubscriptionPaddleHttpClient = {
-    environment,
+  const paddleHttp: NonNullable<PaddleAppDeps['http']> = {
+    ...createPaddleHttpClient(environment, SECRET_API_KEY, {
+      fetch: async () => assert.fail('Unexpected Paddle network request'),
+    }),
     async createCustomer(body) {
       customerCount += 1;
       return {
