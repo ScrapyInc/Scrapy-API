@@ -4,6 +4,7 @@ import { parseApiKey, validateApiKey } from '../auth/api-keys.ts';
 import { createServiceStore } from '../db/service/index.ts';
 import type pg from 'pg';
 import type { Logger } from '../logger/types.ts';
+import type { ServiceStore } from '../db/service/types.ts';
 
 export interface ApiKeyUser {
   id: string;
@@ -21,7 +22,21 @@ declare module 'fastify' {
 
 export type ApiKeyMiddleware = ReturnType<typeof createApiKeyMiddleware>;
 
-export function createApiKeyMiddleware(servicePool: pg.Pool, logger: Logger) {
+export function createApiKeyMiddleware(
+  servicePool: pg.Pool,
+  logger: Logger,
+  options?: {
+    lastUsedSpacerMs?: number;
+    store?: ServiceStore;
+    now?: () => Date;
+    touchApiKeyLastUsed?: (id: string, now: Date, spacerMs: number) => Promise<void>;
+  }
+) {
+  const lastUsedSpacerMs = options?.lastUsedSpacerMs ?? 60_000;
+  const store = options?.store ?? createServiceStore(servicePool, logger);
+  const now = options?.now ?? (() => new Date());
+  const touchApiKeyLastUsed = options?.touchApiKeyLastUsed ?? ((id, n, spacer) => store.touchApiKeyLastUsed(id, n, spacer));
+
   return async function (request: FastifyRequest, _reply: FastifyReply) {
     void _reply;
     const authHeader = request.headers.authorization;
@@ -36,8 +51,6 @@ export function createApiKeyMiddleware(servicePool: pg.Pool, logger: Logger) {
     }
 
     const { keyId, secret } = parsed;
-
-    const store = createServiceStore(servicePool, logger);
 
     const apiKey = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(keyId));
     if (!apiKey) {
@@ -64,6 +77,20 @@ export function createApiKeyMiddleware(servicePool: pg.Pool, logger: Logger) {
     const user = await store.withSnapshot(async (reader) => reader.findUserById(apiKey.userId));
     if (!user) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
+    }
+
+    // Throttled last_used_at update
+    const currentNow = now();
+    const shouldUpdate =
+      apiKey.lastUsedAt === null ||
+      currentNow.getTime() - apiKey.lastUsedAt.getTime() >= lastUsedSpacerMs;
+
+    if (shouldUpdate) {
+      try {
+        await touchApiKeyLastUsed(apiKey.id, currentNow, lastUsedSpacerMs);
+      } catch (err) {
+        request.log.error({ err, apiKeyId: apiKey.id }, 'api_key_last_used_update_failed');
+      }
     }
 
     request.apiKeyUser = {

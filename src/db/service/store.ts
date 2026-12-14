@@ -67,7 +67,7 @@ const USER_COLUMNS =
 
 const INSERT_API_KEY = `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`;
+  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at`;
 
 function asUser(row: Record<string, unknown>): User {
   return {
@@ -1958,6 +1958,16 @@ export class PgServiceStore implements ServiceStore {
     } finally {
       client?.release();
     }
+  }
+
+  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE api_keys
+       SET last_used_at = $2
+       WHERE id = $1
+         AND (last_used_at IS NULL OR last_used_at <= $2 - ($3 * interval '1 millisecond'))`,
+      [id, now, spacerMs]
+    );
   }
 
   private fail(started: number, connected: boolean, error: unknown): never {

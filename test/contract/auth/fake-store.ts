@@ -971,6 +971,14 @@ export class FakeAuthStore {
       );
   }
 
+  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+    const key = this.apiKeys.find((k) => k.id === id);
+    if (!key) return;
+    if (key.lastUsedAt === null || now.getTime() - key.lastUsedAt.getTime() >= spacerMs) {
+      key.lastUsedAt = now;
+    }
+  }
+
   toServiceStore(): ServiceStore {
     return this as unknown as ServiceStore;
   }

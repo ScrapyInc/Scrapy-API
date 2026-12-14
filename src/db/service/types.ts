@@ -509,6 +509,7 @@ export interface ServiceStore {
   completeGoogleLink(input: CompleteGoogleLinkInput): Promise<CompleteGoogleLinkOutcome>;
   unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
+  touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void>;
 }
 
 export type PaddleEnvironment = 'sandbox' | 'live';

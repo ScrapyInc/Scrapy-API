@@ -82,7 +82,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     { queryType: string | null; resultCount: number | null }
   >();
   const requireApiKey = options.servicePool
-    ? createApiKeyMiddleware(options.servicePool, logger)
+    ? createApiKeyMiddleware(options.servicePool, logger, {
+        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
+        store: options.serviceStore,
+        now,
+      })
     : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
@@ -223,7 +227,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     registerMockPayment(
       app,
       createMockPaymentService(createServiceStore(sandboxPool, logger)),
-      createApiKeyMiddleware(sandboxPool, logger)
+      createApiKeyMiddleware(sandboxPool, logger, {
+        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
+        now,
+      })
     );
   }
 

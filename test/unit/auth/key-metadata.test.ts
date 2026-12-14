@@ -6,6 +6,7 @@ import {
   parseKeyLabel,
   parseUpdateKeyMetadataBody,
 } from '../../../src/auth/validation.ts';
+import { toPublicKey } from '../../../src/routes/auth/key-view.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 
 function assertValidationError(run: () => unknown, path: string): void {
@@ -113,4 +114,60 @@ test('parseUpdateKeyMetadataBody rejects empty bodies, non-objects, unknown fiel
     () => parseUpdateKeyMetadataBody({ description: 'd'.repeat(501) }),
     'description'
   );
+});
+
+test('toPublicKey serializes last_used_at as string | null with no call/credit counts', () => {
+  const now = new Date('2026-12-14T10:00:00.000Z');
+  const key = {
+    id: '00000000-0000-4000-8000-000000000001',
+    userId: '00000000-0000-4000-8000-000000000002',
+    keyId: 'abcd1234',
+    keyType: 'live' as const,
+    keyLast4: 'abcd',
+    keyHash: 'hash',
+    isActive: true,
+    revokedAt: now,
+    expiresAt: null,
+    createdAt: now,
+    label: 'Test Key',
+    description: 'Test Description',
+    allowedIps: null,
+    allowedOrigins: null,
+    restrictionMode: 'none' as const,
+    lastUsedAt: now,
+  };
+
+  const publicKey = toPublicKey(key);
+
+  assert.equal(publicKey.last_used_at, now.toISOString());
+  assert.ok(!Object.hasOwn(publicKey, 'call_count'));
+  assert.ok(!Object.hasOwn(publicKey, 'credit_count'));
+});
+
+test('toPublicKey serializes last_used_at as null when never used', () => {
+  const now = new Date('2026-12-14T10:00:00.000Z');
+  const key = {
+    id: '00000000-0000-4000-8000-000000000001',
+    userId: '00000000-0000-4000-8000-000000000002',
+    keyId: 'abcd1234',
+    keyType: 'live' as const,
+    keyLast4: 'abcd',
+    keyHash: 'hash',
+    isActive: true,
+    revokedAt: null,
+    expiresAt: null,
+    createdAt: now,
+    label: 'Test Key',
+    description: 'Test Description',
+    allowedIps: null,
+    allowedOrigins: null,
+    restrictionMode: 'none' as const,
+    lastUsedAt: null,
+  };
+
+  const publicKey = toPublicKey(key);
+
+  assert.equal(publicKey.last_used_at, null);
+  assert.ok(!Object.hasOwn(publicKey, 'call_count'));
+  assert.ok(!Object.hasOwn(publicKey, 'credit_count'));
 });
