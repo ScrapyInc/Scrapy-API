@@ -178,6 +178,9 @@ function createInMemoryState(initial: {
     async claimDueSubscriptionReconciliation() {
       return false;
     },
+    async scheduleSubscriptionReconciliation() {
+      assert.fail('Unexpected subscription change');
+    },
     async getOpenCheckoutIntent(userId) {
       return openIntent && openIntent.userId === userId && openIntent.closedAt === null ? openIntent : null;
     },

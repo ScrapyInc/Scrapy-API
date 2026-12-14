@@ -10,6 +10,7 @@ import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
   createPaddleHttpClient,
   PaddleHttpError,
+  type PaddleHttpClient,
   type PaddleSubscription,
   type PaddleTransaction,
 } from '../../../src/billing/paddle-http.ts';
@@ -200,6 +201,9 @@ function createHarness(
     async claimDueSubscriptionReconciliation() {
       return false;
     },
+    async scheduleSubscriptionReconciliation() {
+      assert.fail('Unexpected subscription change');
+    },
     async getOpenCheckoutIntent(userId) {
       return openIntent && openIntent.userId === userId && openIntent.closedAt === null ? openIntent : null;
     },
@@ -313,10 +317,11 @@ function createHarness(
   let shouldFailGetTransaction = options.failNextGetTransaction ?? false;
   const environment: PaddleEnvironment = paddleConfig.checkoutEnvironment ?? 'sandbox';
 
-  const paddleHttp: NonNullable<PaddleAppDeps['http']> = {
+  const paddleHttp: PaddleHttpClient = {
     ...createPaddleHttpClient(environment, SECRET_API_KEY, {
       fetch: async () => assert.fail('Unexpected Paddle network request'),
     }),
+    environment,
     async createCustomer(body) {
       customerCount += 1;
       return {

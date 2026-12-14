@@ -1,22 +1,20 @@
 import type { FastifyInstance } from 'fastify';
 
+import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import {
   createPaddlePortalService,
   type PaddlePortalDestination,
-  type PaddlePortalHttpClient,
 } from '../../billing/paddle-portal.ts';
 import type { PaddlePaidTier } from '../../billing/paddle-prices.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
-import {
-  createSubscriptionCancellationService,
-  type SubscriptionCancellationHttpClient,
-} from '../../billing/subscription-cancel.ts';
+import { createSubscriptionCancellationService } from '../../billing/subscription-cancel.ts';
 import {
   createSubscriptionCheckoutService,
   type CheckoutVerifyInput,
-  type SubscriptionPaddleHttpClient,
   type SubscriptionPaddleProjector,
 } from '../../billing/subscription-checkout.ts';
+import { createSubscriptionDowngradeService } from '../../billing/subscription-downgrade.ts';
+import { createSubscriptionUpgradeService } from '../../billing/subscription-upgrade.ts';
 import type { PaddleConfig } from '../../config.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
@@ -28,6 +26,7 @@ import type { Logger } from '../../logger/types.ts';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PADDLE_TRANSACTION_ID_PATTERN = /^txn_[a-z0-9_]+$/;
+const TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 export interface SubscriptionRouteDeps {
   config: PaddleConfig;
@@ -36,7 +35,7 @@ export interface SubscriptionRouteDeps {
   guard: SessionGuard;
   csrf: CsrfGuard;
   logger: Pick<Logger, 'warn'>;
-  paddleHttp?: SubscriptionPaddleHttpClient & SubscriptionCancellationHttpClient & PaddlePortalHttpClient;
+  paddleHttp?: PaddleHttpClient;
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   now?: () => Date;
@@ -92,6 +91,28 @@ function parsePortalDestination(body: unknown): PaddlePortalDestination {
   throw new HttpError(400, 'INVALID_PORTAL_DESTINATION', 'destination must be overview or payment');
 }
 
+function parseUpgradeId(body: unknown): string {
+  if (!isPlainObject(body) || typeof body.id !== 'string' || !UUID_PATTERN.test(body.id)) {
+    throw new HttpError(400, 'INVALID_UPGRADE_ID', 'id must be a valid UUID');
+  }
+  return body.id.toLowerCase();
+}
+
+function parseDowngradeEffectiveAt(body: unknown): Date {
+  const value = isPlainObject(body) ? body.effective_at : undefined;
+  if (typeof value === 'string') {
+    const datePart = TIMESTAMP_PATTERN.exec(value)?.[1];
+    if (datePart) {
+      const date = new Date(value);
+      const midnight = new Date(`${datePart}T00:00:00.000Z`);
+      if (Number.isFinite(+date) && Number.isFinite(+midnight) && midnight.toISOString().startsWith(datePart)) {
+        return date;
+      }
+    }
+  }
+  throw new HttpError(400, 'INVALID_EFFECTIVE_AT', 'effective_at must be a valid ISO timestamp');
+}
+
 export function registerSubscriptionRoutes(
   app: FastifyInstance,
   deps: SubscriptionRouteDeps,
@@ -143,6 +164,35 @@ export function registerSubscriptionRoutes(
       const input = parseVerifyBody(request.body);
       return service.verifyCheckout(user.id, input);
     },
+  );
+
+  const upgrade = createSubscriptionUpgradeService(deps);
+  app.post(
+    '/v1/billing/subscription/upgrade/preview',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => upgrade.preview(requireRequestAuth(request).user.id),
+  );
+
+  app.post(
+    '/v1/billing/subscription/upgrade/confirm',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => upgrade.confirm(requireRequestAuth(request).user.id, parseUpgradeId(request.body)),
+  );
+
+  const downgrade = createSubscriptionDowngradeService(deps);
+  app.post(
+    '/v1/billing/subscription/downgrade',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => downgrade.schedule(requireRequestAuth(request).user.id, parseDowngradeEffectiveAt(request.body)),
   );
 
   const cancellation = createSubscriptionCancellationService(deps);

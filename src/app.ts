@@ -7,6 +7,7 @@ import type pg from 'pg';
 
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
+import type { PaddleHttpClient } from './billing/paddle-http.ts';
 import type { PaddleReader } from './billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
@@ -25,14 +26,13 @@ import { registerReady } from './routes/health.ts';
 import { registerSearch, type SearchConfig } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
-import type { SubscriptionRouteDeps } from './routes/billing/subscription.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 
 export interface PaddleAppDeps {
   store?: PaddleStore;
-  http?: SubscriptionRouteDeps['paddleHttp'];
+  http?: PaddleHttpClient;
   reader?: PaddleReader;
   projector?: SubscriptionPaddleProjector;
 }
