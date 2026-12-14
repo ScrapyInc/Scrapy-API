@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 
 import { listCreditPacks, type CreditPack } from '../../billing/credit-packs.ts';
-import { isMockTopUpEnabled } from '../../config.ts';
 
 function toPackResponse(pack: CreditPack) {
   return {
@@ -12,11 +11,11 @@ function toPackResponse(pack: CreditPack) {
 }
 
 /** Registers the public credit-packs catalog endpoint. */
-export function registerPacks(app: FastifyInstance): void {
+export function registerPacks(app: FastifyInstance, mockTopUpEnabled: boolean): void {
   app.get('/v1/billing/packs', async (_request, reply) => {
     return reply.send({
       packs: listCreditPacks().map(toPackResponse),
-      mock_topup_enabled: isMockTopUpEnabled(process.env.BILLING_MOCK_TOPUP_ENABLED),
+      mock_topup_enabled: mockTopUpEnabled,
     });
   });
 }

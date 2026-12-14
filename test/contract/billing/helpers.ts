@@ -37,16 +37,29 @@ export function loadEnvFile(): void {
   }
 }
 
-export function createTestApp(servicePool: pg.Pool, config: AppConfig): FastifyInstance {
+function createTestLogger() {
+  return createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+}
+
+export function createTestServiceStore(servicePool: pg.Pool): PgServiceStore {
+  return new PgServiceStore(servicePool, createTestLogger());
+}
+
+export function createTestApp(
+  servicePool: pg.Pool,
+  config: AppConfig,
+  serviceStore?: PgServiceStore
+): FastifyInstance {
   return buildApp({
     config,
-    logger: createLoggerFactory({
-      level: 'error',
-      environment: 'test',
-      version: 'test',
-      transports: [createMemoryTransport()],
-    }).create(),
+    logger: createTestLogger(),
     servicePool,
+    serviceStore,
   });
 }
 
@@ -70,13 +83,7 @@ export async function createDeveloper(
   pool: pg.Pool,
   email: string
 ): Promise<TestDeveloper> {
-  const logger = createLoggerFactory({
-    level: 'error',
-    environment: 'test',
-    version: 'test',
-    transports: [createMemoryTransport()],
-  }).create();
-  const store = new PgServiceStore(pool, logger);
+  const store = createTestServiceStore(pool);
   const user = await store.createUser(email, await hashPassword(TEST_PASSWORD));
   const generated = generateApiKey('live');
   await store.createApiKey(
