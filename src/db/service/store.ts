@@ -27,6 +27,7 @@ import type {
   UnlinkGoogleOutcome,
   User,
   ApiKey,
+  ApiKeyMetadata,
   IssuedApiKeyMaterial,
   CreditBalance,
   CreditMutationResult,
@@ -452,13 +453,14 @@ export class PgServiceStore implements ServiceStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata: ApiKeyMetadata = { label: null, description: null }
   ): Promise<ApiKey> {
     const result = await this.pool.query(
-      `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode`,
-      [userId, keyId, keyType, keyLast4, keyHash, expiresAt]
+      `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
+      [userId, keyId, keyType, keyLast4, keyHash, expiresAt, metadata.label, metadata.description]
     );
     return asApiKey(result.rows[0]);
   }
@@ -528,7 +530,7 @@ export class PgServiceStore implements ServiceStore {
       const inserted = await client.query(
         `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode`,
+         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
         [userId, issued.keyId, row.key_type, issued.keyLast4, issued.keyHash, row.expires_at]
       );
 

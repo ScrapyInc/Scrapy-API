@@ -330,3 +330,121 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
 
   await app.close();
 });
+
+test('key creation stores trimmed metadata and exposes it in create and list views', async () => {
+  const { app, store } = await harness();
+  const owner = store.addUser();
+  const secret = generateSessionSecret();
+  seedSession(store, owner, secret);
+  const headers = { ...sessionHeaders(secret), 'content-type': 'application/json' };
+  const emoji = '\u{1F600}';
+
+  const labelled = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers,
+    payload: {
+      key_type: 'live',
+      label: `  ${emoji.repeat(80)}  `,
+      description: '  Used by the checkout service  ',
+    },
+  });
+  assert.equal(labelled.statusCode, 201);
+  const labelledBody = labelled.json();
+  assert.equal(labelledBody.label, emoji.repeat(80));
+  assert.equal(labelledBody.description, 'Used by the checkout service');
+  assert.match(labelledBody.plaintext, /^sk_live_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
+  assert.equal(Object.hasOwn(labelledBody, 'key_hash'), false);
+
+  const blank = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers,
+    payload: { key_type: 'test', label: '   ', description: '' },
+  });
+  assert.equal(blank.statusCode, 201);
+  assert.equal(blank.json().label, null);
+  assert.equal(blank.json().description, null);
+
+  const explicitNull = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers,
+    payload: { key_type: 'test', label: null, description: null },
+  });
+  assert.equal(explicitNull.statusCode, 201);
+  assert.equal(explicitNull.json().label, null);
+  assert.equal(explicitNull.json().description, null);
+
+  const omitted = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers,
+    payload: { key_type: 'test' },
+  });
+  assert.equal(omitted.statusCode, 201);
+  assert.equal(omitted.json().label, null);
+  assert.equal(omitted.json().description, null);
+
+  const stored = store.apiKeys.find((key) => key.id === labelledBody.id);
+  assert.equal(stored?.label, emoji.repeat(80));
+  assert.equal(stored?.description, 'Used by the checkout service');
+
+  const list = await app.inject({
+    method: 'GET',
+    url: '/v1/auth/keys',
+    headers: { cookie: `scrapy-session-local=${secret}` },
+  });
+  assert.equal(list.statusCode, 200);
+  const listed = list.json().keys.find((key: { id: string }) => key.id === labelledBody.id);
+  assert.equal(listed.label, emoji.repeat(80));
+  assert.equal(listed.description, 'Used by the checkout service');
+  for (const key of list.json().keys) {
+    assert.equal(Object.hasOwn(key, 'plaintext'), false);
+    assert.equal(Object.hasOwn(key, 'key_hash'), false);
+    assert.equal(Object.hasOwn(key, 'label'), true);
+    assert.equal(Object.hasOwn(key, 'description'), true);
+  }
+
+  await app.close();
+});
+
+test('key creation rejects invalid or oversized metadata without creating a key', async () => {
+  const { app, store } = await harness();
+  const owner = store.addUser();
+  const secret = generateSessionSecret();
+  seedSession(store, owner, secret);
+  const headers = { ...sessionHeaders(secret), 'content-type': 'application/json' };
+  const emoji = '\u{1F600}';
+
+  const cases: Array<{ payload: Record<string, unknown>; path: string }> = [
+    { payload: { key_type: 'live', label: 'a'.repeat(81) }, path: 'label' },
+    { payload: { key_type: 'live', label: emoji.repeat(81) }, path: 'label' },
+    { payload: { key_type: 'live', label: 7 }, path: 'label' },
+    { payload: { key_type: 'live', label: ['x'] }, path: 'label' },
+    { payload: { key_type: 'live', description: 'd'.repeat(501) }, path: 'description' },
+    { payload: { key_type: 'live', description: emoji.repeat(501) }, path: 'description' },
+    { payload: { key_type: 'live', description: false }, path: 'description' },
+    { payload: { key_type: 'live', description: { text: 'x' } }, path: 'description' },
+  ];
+
+  for (const { payload, path } of cases) {
+    const response = await app.inject({ method: 'POST', url: '/v1/auth/keys', headers, payload });
+    assert.equal(response.statusCode, 400, JSON.stringify(payload).slice(0, 60));
+    const body = response.json();
+    assert.equal(body.error.code, 'VALIDATION_ERROR');
+    assert.deepEqual(body.error.details, [{ path }]);
+  }
+  assert.equal(store.apiKeys.length, 0);
+
+  const atLimit = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/keys',
+    headers,
+    payload: { key_type: 'live', label: 'a'.repeat(80), description: 'd'.repeat(500) },
+  });
+  assert.equal(atLimit.statusCode, 201);
+  assert.equal(store.apiKeys.length, 1);
+
+  await app.close();
+});

@@ -24,9 +24,17 @@ export interface ApiKey {
   revokedAt: Date | null;
   expiresAt: Date | null;
   createdAt: Date;
+  label: string | null;
+  description: string | null;
   allowedIps: string[] | null;
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
+}
+
+/** Optional user-entered key metadata. Values are already trimmed; blank is null. */
+export interface ApiKeyMetadata {
+  label: string | null;
+  description: string | null;
 }
 
 /** Material for a newly issued key. The plaintext never enters the store. */
@@ -381,7 +389,8 @@ export interface ServiceStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata?: ApiKeyMetadata
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
   revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;

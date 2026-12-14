@@ -68,7 +68,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeyByKeyId(keyId: string): Promise<ApiKey | null> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
        FROM api_keys WHERE key_id = $1`,
       [keyId]
     );
@@ -77,7 +77,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeysByUserId(userId: string): Promise<ApiKey[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
        FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC`,
       [userId]
     );
