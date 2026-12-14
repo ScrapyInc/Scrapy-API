@@ -39,6 +39,8 @@ interface MockApiKey {
   revokedAt: Date | null;
   expiresAt: Date | null;
   createdAt: Date;
+  label: string | null;
+  description: string | null;
   allowedIps: string[] | null;
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
@@ -116,6 +118,8 @@ function createMockPool() {
       revoked_at: key.revokedAt,
       expires_at: key.expiresAt,
       created_at: key.createdAt,
+      label: key.label,
+      description: key.description,
       allowed_ips: key.allowedIps,
       allowed_origins: key.allowedOrigins,
       restriction_mode: key.restrictionMode,
@@ -208,6 +212,8 @@ query(sql: string, params?: any[]) {
         const keyLast4 = params?.[3];
         const keyHash = params?.[4];
         const expiresAt = params?.[5];
+        const label = params?.[6];
+        const description = params?.[7];
         const id = crypto.randomUUID();
         const now = new Date();
         const apiKey: MockApiKey = {
@@ -221,6 +227,8 @@ query(sql: string, params?: any[]) {
           revokedAt: null,
           expiresAt,
           createdAt: now,
+          label,
+          description,
           allowedIps: null,
           allowedOrigins: null,
           restrictionMode: 'none',
@@ -475,6 +483,22 @@ test('PgServiceStore.createApiKey creates API key with all fields', async () => 
   assert.equal(apiKey.keyHash, 'keyhash');
   assert.equal(apiKey.isActive, true);
   assert.equal(apiKey.revokedAt, null);
+  assert.equal(apiKey.label, null);
+  assert.equal(apiKey.description, null);
+});
+
+test('PgServiceStore.createApiKey stores and returns label and description', async () => {
+  const mockPool = createMockPool();
+  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+
+  const user = await store.createUser('metadata@example.com', 'hashed-password');
+  const apiKey = await store.createApiKey(user.id, 'metakey123', 'test', 'wxyz', 'keyhash', null, {
+    label: 'Production',
+    description: 'Used by the checkout service',
+  });
+
+  assert.equal(apiKey.label, 'Production');
+  assert.equal(apiKey.description, 'Used by the checkout service');
 });
 
 test('PgServiceStore.revokeApiKey marks key as revoked', async () => {

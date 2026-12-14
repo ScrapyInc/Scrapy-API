@@ -58,6 +58,30 @@ export function parseFullName(value: unknown): string | null {
   return fullName;
 }
 
+const KEY_LABEL_MAX = 80;
+const KEY_DESCRIPTION_MAX = 500;
+
+function parseOptionalText(value: unknown, field: string, maxCodePoints: number): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw invalid(field, `Invalid ${field}`);
+  const text = value.trim();
+  if (text.length === 0) return null;
+  if ([...text].length > maxCodePoints) {
+    throw invalid(field, `${field} must be at most ${maxCodePoints} characters`);
+  }
+  return text;
+}
+
+/** Optional API key label: trimmed, at most 80 code points, blank stores as null. */
+export function parseKeyLabel(value: unknown): string | null {
+  return parseOptionalText(value, 'label', KEY_LABEL_MAX);
+}
+
+/** Optional API key description: trimmed, at most 500 code points, blank stores as null. */
+export function parseKeyDescription(value: unknown): string | null {
+  return parseOptionalText(value, 'description', KEY_DESCRIPTION_MAX);
+}
+
 export function parseSignupBody(body: unknown): SignupInput {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalid('', 'Invalid request');

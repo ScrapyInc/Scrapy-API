@@ -19,6 +19,8 @@ export interface PublicApiKey {
   revoked_at: string | null;
   expires_at: string | null;
   created_at: string;
+  label: string | null;
+  description: string | null;
 }
 
 export function toPublicKey(key: ApiKey): PublicApiKey {
@@ -35,6 +37,8 @@ export function toPublicKey(key: ApiKey): PublicApiKey {
     revoked_at: revokedAt,
     expires_at: expiresAt,
     created_at: key.createdAt.toISOString(),
+    label: key.label,
+    description: key.description,
   };
 }
 

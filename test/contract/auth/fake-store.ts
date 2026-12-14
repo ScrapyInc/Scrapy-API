@@ -4,6 +4,7 @@ import { tryParseEmail } from '../../../src/auth/validation.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 import type {
   ApiKey,
+  ApiKeyMetadata,
   IssuedApiKeyMaterial,
   AddPasswordInput,
   AddPasswordOutcome,
@@ -866,7 +867,8 @@ export class FakeAuthStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata: ApiKeyMetadata = { label: null, description: null }
   ): Promise<ApiKey> {
     this.keyClock += 1;
     const key: ApiKey = {
@@ -880,6 +882,8 @@ export class FakeAuthStore {
       revokedAt: null,
       expiresAt,
       createdAt: new Date(Date.parse('2026-12-09T10:00:00.000Z') + this.keyClock * 1000),
+      label: metadata.label,
+      description: metadata.description,
       allowedIps: null,
       allowedOrigins: null,
       restrictionMode: 'none',
