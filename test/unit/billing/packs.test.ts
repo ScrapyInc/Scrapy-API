@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { afterEach, test } from 'node:test';
+import { test } from 'node:test';
 import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
@@ -8,17 +8,7 @@ import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
 
-const ORIGINAL_MOCK_TOPUP_ENV = process.env.BILLING_MOCK_TOPUP_ENABLED;
-
-afterEach(() => {
-  if (ORIGINAL_MOCK_TOPUP_ENV === undefined) {
-    delete process.env.BILLING_MOCK_TOPUP_ENABLED;
-  } else {
-    process.env.BILLING_MOCK_TOPUP_ENABLED = ORIGINAL_MOCK_TOPUP_ENV;
-  }
-});
-
-function createPacksTestApp() {
+function createPacksTestApp(config = createTestConfig()) {
   const logger = createLoggerFactory({
     level: 'error',
     environment: 'test',
@@ -27,14 +17,13 @@ function createPacksTestApp() {
   }).create();
 
   return buildApp({
-    config: createTestConfig(),
+    config,
     logger,
     servicePool: {} as pg.Pool,
   });
 }
 
 test('GET /v1/billing/packs is public and returns packs in catalog order with mock_topup_enabled=true by default', async () => {
-  delete process.env.BILLING_MOCK_TOPUP_ENABLED;
   const app = createPacksTestApp();
 
   try {
@@ -60,17 +49,14 @@ test('GET /v1/billing/packs is public and returns packs in catalog order with mo
   }
 });
 
-test('GET /v1/billing/packs reflects BILLING_MOCK_TOPUP_ENABLED=false and 0', async () => {
-  const app = createPacksTestApp();
+test('GET /v1/billing/packs reflects disabled mock top-ups in app config', async () => {
+  const app = createPacksTestApp(createTestConfig({ billing: { mockTopUpEnabled: false } }));
 
   try {
-    for (const value of ['false', '0']) {
-      process.env.BILLING_MOCK_TOPUP_ENABLED = value;
-      const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
-      assert.equal(response.statusCode, 200);
-      const body = response.json<{ mock_topup_enabled: boolean }>();
-      assert.equal(body.mock_topup_enabled, false);
-    }
+    const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(response.statusCode, 200);
+    const body = response.json<{ mock_topup_enabled: boolean }>();
+    assert.equal(body.mock_topup_enabled, false);
   } finally {
     await app.close();
   }

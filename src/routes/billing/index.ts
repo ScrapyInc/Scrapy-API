@@ -1,17 +1,40 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
+import { SessionService } from '../../auth/session.ts';
+import type { AppConfig } from '../../config.ts';
+import type { RedisInstance } from '../../db/redis.ts';
+import type { ServiceStore } from '../../db/service/types.ts';
+import { createCsrfGuard } from '../../http/csrf-middleware.ts';
+import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
+import { registerBalance } from './balance.ts';
 import { registerPacks } from './packs.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
 
-export function registerBillingRoutes(
-  app: FastifyInstance,
-  servicePool: pg.Pool,
-  logger: Logger
-): void {
-  registerPacks(app);
+interface BillingRouteDeps {
+  servicePool: pg.Pool;
+  logger: Logger;
+  config: AppConfig;
+  serviceStore?: ServiceStore;
+  redis?: RedisInstance;
+  now?: () => Date;
+}
+
+export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
+  const { servicePool, logger, config, serviceStore, now } = deps;
+  registerPacks(app, config.billing.mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
+
+  if (serviceStore) {
+    const sessions = new SessionService(serviceStore, now);
+    const sessionRouteDeps = {
+      store: serviceStore,
+      guard: createSessionGuard({ resolver: sessions, config: config.auth }),
+      csrf: createCsrfGuard(config.auth),
+    };
+    registerBalance(app, sessionRouteDeps);
+  }
 }
