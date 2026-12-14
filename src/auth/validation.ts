@@ -61,6 +61,35 @@ export function parseFullName(value: unknown): string | null {
 
 const KEY_LABEL_MAX = 80;
 const KEY_DESCRIPTION_MAX = 500;
+const KEY_EXPIRY_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+
+export function parseKeyExpiresAt(value: unknown, now: Date): Date | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  const expiresAt = new Date(value);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  return expiresAt;
+}
+
+export function parseRotateKeyBody(body: unknown, now: Date): Date | null | undefined {
+  if (body === undefined) return undefined;
+  const { expires_at: value } = strictBody(body, ['expires_at']);
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || !KEY_EXPIRY_TIMESTAMP.test(value)) {
+    throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
+  }
+  // Date can normalize an impossible day into the following month.
+  const calendarDate = value.slice(0, 10);
+  if (new Date(calendarDate).getUTCDate() !== Number(calendarDate.slice(8))) {
+    throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
+  }
+  return parseKeyExpiresAt(value, now);
+}
 
 function parseOptionalText(value: unknown, field: string, maxCodePoints: number): string | null {
   if (value === undefined || value === null) return null;

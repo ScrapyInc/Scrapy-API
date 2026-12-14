@@ -104,8 +104,11 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   const suffix = randomUUID().slice(0, 8);
   const owner = await store.createUser(`keys-${suffix}-owner@example.com`, 'hashed-password');
   const other = await store.createUser(`keys-${suffix}-other@example.com`, 'hashed-password');
-  const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+  const now = new Date('2026-12-09T10:00:00.000Z');
+  const storedExpiry = '2027-01-01T00:00:00.000321Z';
+  const expiresAt = new Date(storedExpiry);
   const original = await store.createApiKey(owner.id, `own${suffix}`, 'live', 'abcd', 'hash-old', expiresAt);
+  await servicePool.query('UPDATE api_keys SET expires_at = $2 WHERE id = $1', [original.id, storedExpiry]);
 
   assert.equal(await store.revokeOwnedApiKey(other.id, original.id), 'not_found');
   assert.equal(await store.revokeOwnedApiKey(owner.id, 'not-a-uuid'), 'not_found');
@@ -114,7 +117,7 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
 
   await assert.rejects(
     () =>
-      store.rotateOwnedApiKey(owner.id, original.id, () => {
+      store.rotateOwnedApiKey(owner.id, original.id, { now }, () => {
         throw new Error('issue failed');
       }),
     (error: unknown) => error instanceof HttpError && error.statusCode === 503
@@ -123,7 +126,7 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   assert.equal(afterFailure?.isActive, true);
   assert.equal(afterFailure?.revokedAt, null);
 
-  const rotated = await store.rotateOwnedApiKey(owner.id, original.id, () => ({
+  const rotated = await store.rotateOwnedApiKey(owner.id, original.id, { now }, () => ({
     keyId: `rot${suffix}`,
     keyLast4: 'wxyz',
     keyHash: 'hash-new',
@@ -138,6 +141,11 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   const retired = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(original.keyId));
   assert.equal(retired?.isActive, false);
   assert.ok(retired?.revokedAt);
+  const matchingExpiries = await servicePool.query(
+    'SELECT id FROM api_keys WHERE user_id = $1 AND expires_at = $2',
+    [owner.id, storedExpiry]
+  );
+  assert.equal(matchingExpiries.rowCount, 2);
 });
 
 test('cleanup deletes expired auth rows and keeps live ones', async () => {
