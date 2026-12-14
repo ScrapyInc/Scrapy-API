@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 
+import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import type { PaddlePaidTier } from '../../billing/paddle-prices.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
 import {
   createSubscriptionCheckoutService,
   type CheckoutVerifyInput,
-  type SubscriptionPaddleHttpClient,
   type SubscriptionPaddleProjector,
 } from '../../billing/subscription-checkout.ts';
+import { createSubscriptionUpgradeService } from '../../billing/subscription-upgrade.ts';
 import type { PaddleConfig } from '../../config.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
@@ -27,7 +28,7 @@ export interface SubscriptionRouteDeps {
   guard: SessionGuard;
   csrf: CsrfGuard;
   logger: Pick<Logger, 'warn'>;
-  paddleHttp?: SubscriptionPaddleHttpClient;
+  paddleHttp?: PaddleHttpClient;
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   now?: () => Date;
@@ -74,6 +75,13 @@ function parseVerifyBody(body: unknown): CheckoutVerifyInput {
     result.transactionId = body.transaction_id;
   }
   return result;
+}
+
+function parseUpgradeId(body: unknown): string {
+  if (!isPlainObject(body) || typeof body.id !== 'string' || !UUID_PATTERN.test(body.id)) {
+    throw new HttpError(400, 'INVALID_UPGRADE_ID', 'id must be a valid UUID');
+  }
+  return body.id.toLowerCase();
 }
 
 export function registerSubscriptionRoutes(
@@ -127,5 +135,24 @@ export function registerSubscriptionRoutes(
       const input = parseVerifyBody(request.body);
       return service.verifyCheckout(user.id, input);
     },
+  );
+
+  const upgrade = createSubscriptionUpgradeService(deps);
+  app.post(
+    '/v1/billing/subscription/upgrade/preview',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => upgrade.preview(requireRequestAuth(request).user.id),
+  );
+
+  app.post(
+    '/v1/billing/subscription/upgrade/confirm',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => upgrade.confirm(requireRequestAuth(request).user.id, parseUpgradeId(request.body)),
   );
 }

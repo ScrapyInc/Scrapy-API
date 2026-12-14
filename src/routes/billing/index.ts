@@ -2,11 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { SessionService } from '../../auth/session.ts';
+import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
-import type {
-  SubscriptionPaddleHttpClient,
-  SubscriptionPaddleProjector,
-} from '../../billing/subscription-checkout.ts';
+import type { SubscriptionPaddleProjector } from '../../billing/subscription-checkout.ts';
 import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
@@ -31,7 +29,7 @@ interface BillingRouteDeps {
   logger: Logger;
   config: AppConfig;
   paddleStore: PaddleStore;
-  paddleHttp?: SubscriptionPaddleHttpClient;
+  paddleHttp?: PaddleHttpClient;
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   serviceStore?: ServiceStore;

@@ -8,14 +8,15 @@ import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
+  createPaddleHttpClient,
   PaddleHttpError,
+  type PaddleHttpClient,
   type PaddleSubscription,
   type PaddleTransaction,
 } from '../../../src/billing/paddle-http.ts';
 import { PADDLE_CHECKOUT_REFERENCE } from '../../../src/billing/paddle-reader.ts';
 import type {
   CheckoutStartResult,
-  SubscriptionPaddleHttpClient,
   SubscriptionView,
 } from '../../../src/billing/subscription-checkout.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
@@ -200,6 +201,9 @@ function createHarness(
     async claimDueSubscriptionReconciliation() {
       return false;
     },
+    async scheduleSubscriptionReconciliation() {
+      assert.fail('Unexpected subscription change');
+    },
     async getOpenCheckoutIntent(userId) {
       return openIntent && openIntent.userId === userId && openIntent.closedAt === null ? openIntent : null;
     },
@@ -313,7 +317,10 @@ function createHarness(
   let shouldFailGetTransaction = options.failNextGetTransaction ?? false;
   const environment: PaddleEnvironment = paddleConfig.checkoutEnvironment ?? 'sandbox';
 
-  const paddleHttp: SubscriptionPaddleHttpClient = {
+  const paddleHttp: PaddleHttpClient = {
+    ...createPaddleHttpClient(environment, SECRET_API_KEY, {
+      fetch: () => assert.fail('Unexpected Paddle request'),
+    }),
     environment,
     async createCustomer(body) {
       customerCount += 1;

@@ -43,6 +43,7 @@ export interface PaddleStore {
   ): Promise<UserSubscription | null>;
   listDueSubscriptionReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<UserSubscription[]>;
   claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean>;
+  scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void>;
 
   getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null>;
   /** Returns null if the user already has an open intent. */
@@ -231,6 +232,15 @@ export class PgPaddleStore implements PaddleStore {
        ORDER BY reconcile_at, user_id LIMIT $2`, [now, limit, environment],
     );
     return rows;
+  }
+
+  async scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void> {
+    // Invalidate any provider snapshot read before the subscription change was claimed.
+    await this.db.query(
+      `UPDATE user_subscriptions SET reconcile_at = LEAST(reconcile_at, $2),
+         projection_version = projection_version + 1, updated_at = now()
+       WHERE user_id = $1`, [userId, at],
+    );
   }
 
   async claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean> {
