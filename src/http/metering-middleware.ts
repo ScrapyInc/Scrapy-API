@@ -83,7 +83,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     const now = deps.now?.() ?? new Date();
     const release = async (): Promise<boolean> => {
       try {
-        await decrementCounters(deps.redis, apiKeyUser.apiKeyId, tier, now);
+        await decrementCounters(deps.redis, apiKeyUser.id, tier, now);
         return true;
       } catch (error) {
         deps.logger.error('Failed to release metering reservation', {
@@ -98,7 +98,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     try {
       counters = await checkAndIncrementCounters({
         redis: deps.redis,
-        apiKeyId: apiKeyUser.apiKeyId,
+        userId: apiKeyUser.id,
         tier,
         now: () => now,
       });

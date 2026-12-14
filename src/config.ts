@@ -28,6 +28,11 @@ export interface AuthConfig {
   googleOAuthFlowKey: Buffer;
 }
 
+/** Billing settings; every runtime config has them. */
+export interface BillingConfig {
+  mockTopUpEnabled: boolean;
+}
+
 export interface AppConfig {
   port: number;
   host: '0.0.0.0';
@@ -51,6 +56,7 @@ export interface AppConfig {
   dbConcurrency: number;
   sandboxPayments?: SandboxPaymentConfig;
   auth: AuthConfig;
+  billing: BillingConfig;
 }
 
 export class ConfigError extends Error {
@@ -133,6 +139,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
   const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
   const auth = readAuthConfig(env, production, missing, invalid);
+  const billing = readBillingConfig(env, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -156,6 +163,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     auth,
+    billing,
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
@@ -418,6 +426,24 @@ function readAuthConfig(
     googleClientSecret,
     googleOAuthFlowKey,
   };
+}
+
+function readBillingConfig(env: Env, invalid: string[]): BillingConfig {
+  return {
+    mockTopUpEnabled: isMockTopUpEnabled(env.BILLING_MOCK_TOPUP_ENABLED, invalid),
+  };
+}
+
+/**
+ * Parses BILLING_MOCK_TOPUP_ENABLED. Unset defaults to true; 'false' and '0'
+ * disable it; 'true' and '1' enable it; any other value records an invalid env key.
+ */
+export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]): boolean {
+  if (value === undefined) return true;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  invalid?.push('BILLING_MOCK_TOPUP_ENABLED');
+  return true;
 }
 
 function readAppOrigin(

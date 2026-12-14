@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import type pg from 'pg';
+
+import { buildApp } from '../../../src/app.ts';
+import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
+import { generateSessionSecret } from '../../../src/auth/session.ts';
+import { sessionCookieName } from '../../../src/auth/session-http.ts';
+import type {
+  CreditMutationResult,
+  CreditTransactionReason,
+  ResolvedSession,
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
+import { HttpError } from '../../../src/http/errors.ts';
+import { createLoggerFactory } from '../../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import { createTestConfig } from '../../fixtures/config.ts';
+
+const NOW = new Date('2026-12-14T10:00:00.000Z');
+
+interface MockTopUpHarness {
+  app: ReturnType<typeof buildApp>;
+  cookieHeader: string;
+  csrfToken: string;
+  origin: string;
+  getBalance: () => number;
+  getApplyCalls: () => Array<{
+    userId: string;
+    amount: number;
+    reason: CreditTransactionReason;
+    referenceId: string | null;
+  }>;
+}
+
+function makeUser(): User {
+  return {
+    id: 'user-1',
+    email: 'dev@example.com',
+    tierId: 'free',
+    passwordHash: null,
+    securityVersion: 0,
+    googleLinkRevision: 0,
+    fullName: null,
+    avatarUrl: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+}
+
+function makeSession(): UserSession {
+  return {
+    id: 'session-1',
+    userId: 'user-1',
+    securityVersion: 0,
+    signInMethod: 'password',
+    createdAt: NOW,
+    lastActivityAt: NOW,
+    idleExpiresAt: new Date(NOW.getTime() + 3600_000),
+    absoluteExpiresAt: new Date(NOW.getTime() + 86400_000),
+    revokedAt: null,
+    revocationReason: null,
+    deviceLabel: 'Windows',
+  };
+}
+
+function createHarness(options: { mockTopUpEnabled?: boolean } = {}): MockTopUpHarness {
+  const config = createTestConfig({
+    billing: { mockTopUpEnabled: options.mockTopUpEnabled ?? true },
+  });
+  const secret = generateSessionSecret();
+  const user = makeUser();
+  const session = makeSession();
+  const resolved: ResolvedSession = { session, user };
+
+  let balance = 0;
+  const seenRefs = new Set<string>();
+  const applyCalls: Array<{
+    userId: string;
+    amount: number;
+    reason: CreditTransactionReason;
+    referenceId: string | null;
+  }> = [];
+
+  const store = {
+    async resolveSession(): Promise<ResolvedSession | null> {
+      return resolved;
+    },
+    async renewSession(): Promise<UserSession | null> {
+      return session;
+    },
+    async applyCreditTransaction(
+      userId: string,
+      amount: number,
+      reason: CreditTransactionReason,
+      referenceId: string | null
+    ): Promise<CreditMutationResult> {
+      applyCalls.push({ userId, amount, reason, referenceId });
+      if (referenceId !== null && seenRefs.has(referenceId)) {
+        throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'Duplicate credit transaction');
+      }
+      if (referenceId !== null) {
+        seenRefs.add(referenceId);
+      }
+      const previousBalance = balance;
+      balance += amount;
+      return {
+        transaction: {
+          id: `tx-${randomUUID()}`,
+          userId,
+          amount,
+          reason,
+          referenceId,
+          createdAt: NOW,
+        },
+        previousBalance,
+        newBalance: balance,
+      };
+    },
+  } as unknown as ServiceStore;
+
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+
+  const app = buildApp({
+    config,
+    logger,
+    servicePool: {} as pg.Pool,
+    serviceStore: store,
+    now: () => NOW,
+  });
+
+  return {
+    app,
+    cookieHeader: `${sessionCookieName(config.auth)}=${secret}`,
+    csrfToken: csrfProof(secret, 'session'),
+    origin: config.auth.appOrigin,
+    getBalance: () => balance,
+    getApplyCalls: () => applyCalls,
+  };
+}
+
+test('POST /v1/billing/credits/mock-topup returns 401 without a session', async () => {
+  const { app } = createHarness();
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 401);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup returns 403 when CSRF token is missing', async () => {
+  const { app, cookieHeader, origin, getApplyCalls } = createHarness();
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+      },
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 403);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'FORBIDDEN');
+    assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when flag is false', async () => {
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness({
+    mockTopUpEnabled: false,
+  });
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 403);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
+    assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup returns 400 INVALID_PACK for unknown pack', async () => {
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness();
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'unknown-pack' },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_PACK');
+    assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup rejects bad reference_id before calling service', async () => {
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness();
+  const badReferences: unknown[] = ['', 'has space', 'a'.repeat(129), 123, null];
+
+  try {
+    for (const referenceId of badReferences) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/billing/credits/mock-topup',
+        headers: {
+          cookie: cookieHeader,
+          origin,
+          [CSRF_HEADER]: csrfToken,
+        },
+        payload: { pack_id: 'pack_10usd', reference_id: referenceId },
+      });
+
+      assert.equal(response.statusCode, 400);
+      assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_REFERENCE_ID');
+    }
+    assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup succeeds when reference_id is omitted and generates mock:<uuid>', async () => {
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls, getBalance } = createHarness();
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = response.json<{
+      developer_id: string;
+      previous_balance: number;
+      added_credits: number;
+      new_balance: number;
+      transaction_id: string;
+    }>();
+
+    assert.equal(body.developer_id, 'user-1');
+    assert.equal(body.previous_balance, 0);
+    assert.equal(body.added_credits, 10000);
+    assert.equal(body.new_balance, 10000);
+    assert.match(body.transaction_id, /^tx-/);
+    assert.equal(getBalance(), 10000);
+
+    const calls = getApplyCalls();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.reason, 'mock_topup');
+    assert.match(calls[0]!.referenceId ?? '', /^mock:[0-9a-f-]{36}$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION on replay and leaves balance unchanged', async () => {
+  const { app, cookieHeader, csrfToken, origin, getBalance } = createHarness();
+  try {
+    const first = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd', reference_id: 'ui-click:1' },
+    });
+
+    assert.equal(first.statusCode, 200);
+    assert.equal(getBalance(), 10000);
+
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd', reference_id: 'ui-click:1' },
+    });
+
+    assert.equal(replay.statusCode, 409);
+    assert.equal(replay.json<{ error: { code: string } }>().error.code, 'DUPLICATE_TRANSACTION');
+    assert.equal(getBalance(), 10000);
+  } finally {
+    await app.close();
+  }
+});

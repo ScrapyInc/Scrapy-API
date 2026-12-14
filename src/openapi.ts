@@ -170,6 +170,144 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/v1/billing/packs': {
+        get: {
+          operationId: 'listBillingPacks',
+          description:
+            'List available credit packs (pack_10usd: $10 / 10000 credits, pack_50usd: $50 / 55000 credits, pack_100usd: $100 / 115000 credits) and whether mock top-up is enabled.',
+          responses: {
+            '200': {
+              description: 'Available credit packs and mock top-up flag',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['packs', 'mock_topup_enabled'],
+                    properties: {
+                      packs: { type: 'array', items: { $ref: '#/components/schemas/BillingPack' } },
+                      mock_topup_enabled: { type: 'boolean' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/v1/billing/balance': {
+        get: {
+          operationId: 'getBillingBalance',
+          description:
+            'Return the signed-in developer credit balance. When no balance row exists, returns { balance: 0, updated_at: null }.',
+          security: [{ cookieAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Current credit balance',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/BillingBalance' },
+                },
+              },
+            },
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/transactions': {
+        get: {
+          operationId: 'listBillingTransactions',
+          description: 'List credit ledger transactions for the signed-in developer.',
+          security: [{ cookieAuth: [] }],
+          parameters: [
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
+            { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+          ],
+          responses: {
+            '200': {
+              description: 'Paginated credit transactions',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/BillingTransactionsResponse' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/usage': {
+        get: {
+          operationId: 'getUsage',
+          description:
+            'Return account-level daily and monthly search counts and tier caps for the signed-in developer. Returns 503 USAGE_UNAVAILABLE when Redis is not configured.',
+          security: [{ cookieAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Account-level usage and tier caps',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/UsageResponse' },
+                },
+              },
+            },
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/credits/mock-topup': {
+        post: {
+          operationId: 'mockTopUpCredits',
+          summary: 'Console mock top-up',
+          description:
+            'Grants real credits to the signed-in developer account and charges nothing. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PACK, 400 INVALID_REFERENCE_ID, 401 UNAUTHORIZED, 403 MOCK_TOPUP_DISABLED, 409 DUPLICATE_TRANSACTION, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['pack_id'],
+                  properties: {
+                    pack_id: {
+                      type: 'string',
+                      enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'],
+                    },
+                    reference_id: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 128,
+                      pattern: '^[A-Za-z0-9_.:-]+$',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Mock top-up succeeded; real credits granted and nothing charged',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/TopUpResult' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
     },
     components: {
       schemas: {
@@ -286,6 +424,89 @@ export function openApiDocument(): Record<string, unknown> {
             credits_added: { type: 'integer' },
             previous_balance: { type: 'integer' },
             new_balance: { type: 'integer' },
+          },
+        },
+        BillingPack: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'amount_usd', 'credits'],
+          properties: {
+            id: { type: 'string', enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'] },
+            amount_usd: { type: 'integer', enum: [10, 50, 100] },
+            credits: { type: 'integer', enum: [10000, 55000, 115000] },
+          },
+        },
+        BillingBalance: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['balance', 'updated_at'],
+          properties: {
+            balance: { type: 'integer', minimum: 0 },
+            updated_at: { type: 'string', format: 'date-time', nullable: true },
+          },
+        },
+        BillingTransaction: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'amount', 'reason', 'reference_id', 'created_at'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            amount: { type: 'integer' },
+            reason: { type: 'string' },
+            reference_id: { type: 'string', nullable: true },
+            created_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        BillingTransactionsResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['transactions', 'limit', 'offset', 'has_more'],
+          properties: {
+            transactions: { type: 'array', items: { $ref: '#/components/schemas/BillingTransaction' } },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+            offset: { type: 'integer', minimum: 0 },
+            has_more: { type: 'boolean' },
+          },
+        },
+        UsageTier: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'name', 'daily_search_cap', 'monthly_search_cap'],
+          properties: {
+            id: { type: 'string', enum: ['free', 'paid_starter', 'paid_pro'] },
+            name: { type: 'string' },
+            daily_search_cap: { type: 'integer', nullable: true },
+            monthly_search_cap: { type: 'integer', nullable: true },
+          },
+        },
+        UsageResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['tier', 'daily_count', 'monthly_count', 'daily_reset_at', 'monthly_reset_at'],
+          properties: {
+            tier: { $ref: '#/components/schemas/UsageTier' },
+            daily_count: { type: 'integer', minimum: 0 },
+            monthly_count: { type: 'integer', minimum: 0 },
+            daily_reset_at: { type: 'string', format: 'date-time' },
+            monthly_reset_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        TopUpResult: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'developer_id',
+            'previous_balance',
+            'added_credits',
+            'new_balance',
+            'transaction_id',
+          ],
+          properties: {
+            developer_id: { type: 'string', format: 'uuid' },
+            previous_balance: { type: 'integer' },
+            added_credits: { type: 'integer' },
+            new_balance: { type: 'integer' },
+            transaction_id: { type: 'string', format: 'uuid' },
           },
         },
       },

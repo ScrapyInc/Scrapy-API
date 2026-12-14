@@ -498,3 +498,39 @@ test('AUTH_RATE_LIMIT_KEY_SECRET rejects short values and whitespace', () => {
     );
   }
 });
+
+test('BILLING_MOCK_TOPUP_ENABLED defaults to true and accepts false, 0, true, and 1', () => {
+  assert.equal(loadConfig(baseEnv()).billing.mockTopUpEnabled, true);
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: undefined as unknown as string }).billing
+      .mockTopUpEnabled,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'true' }).billing.mockTopUpEnabled,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '1' }).billing.mockTopUpEnabled,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'false' }).billing.mockTopUpEnabled,
+    false,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '0' }).billing.mockTopUpEnabled,
+    false,
+  );
+});
+
+test('BILLING_MOCK_TOPUP_ENABLED rejects any other value with ConfigError', () => {
+  for (const value of ['', 'yes', 'no', '2', 'TRUE', 'FALSE', 'on']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: value }),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
+      value,
+    );
+  }
+});

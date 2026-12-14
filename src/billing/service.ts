@@ -28,9 +28,16 @@ export interface TopUpResult {
   transaction_id: string;
 }
 
+export interface MockTopUpRequest {
+  userId: string;
+  packId: string;
+  referenceId?: string;
+}
+
 export interface BillingService {
   getTiers(): Promise<Tier[]>;
   topUpCredits(request: TopUpRequest): Promise<TopUpResult>;
+  mockTopUpCredits(request: MockTopUpRequest): Promise<TopUpResult>;
 }
 
 export function createBillingService(store: ServiceStore): BillingService {
@@ -58,6 +65,29 @@ export function createBillingService(store: ServiceStore): BillingService {
         request.userId,
         pack.credits,
         'topup',
+        referenceId
+      );
+
+      return {
+        developer_id: request.userId,
+        previous_balance: mutation.previousBalance,
+        added_credits: pack.credits,
+        new_balance: mutation.newBalance,
+        transaction_id: mutation.transaction.id,
+      };
+    },
+
+    async mockTopUpCredits(request: MockTopUpRequest): Promise<TopUpResult> {
+      const pack = getCreditPack(request.packId);
+      if (!pack) {
+        throw new HttpError(400, 'INVALID_PACK', `Unknown credit pack: ${request.packId}`);
+      }
+
+      const referenceId = request.referenceId ?? `mock:${randomUUID()}`;
+      const mutation = await store.applyCreditTransaction(
+        request.userId,
+        pack.credits,
+        'mock_topup',
         referenceId
       );
 

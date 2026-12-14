@@ -65,7 +65,7 @@ async function releaseReservation(
   metering: MeteringRequestContext,
 ): Promise<void> {
   try {
-    await decrementCounters(deps.redis, metering.apiKeyId, metering.tier, metering.counterDate);
+    await decrementCounters(deps.redis, metering.userId, metering.tier, metering.counterDate);
     // Not charged: show the balance and cap space the caller still has.
     reply.header('x-credits-remaining', String(metering.creditsRemaining + metering.cost));
     if (metering.tierCapRemaining >= 0) {

@@ -6,12 +6,12 @@ export interface CounterValues {
   monthlyCount: number;
 }
 
-export function getDailyCounterKey(apiKeyId: string, date: Date = new Date()): string {
-  return `metering:daily:${apiKeyId}:${date.toISOString().slice(0, 10)}`;
+export function getDailyCounterKey(userId: string, date: Date = new Date()): string {
+  return `metering:daily:user:${userId}:${date.toISOString().slice(0, 10)}`;
 }
 
-export function getMonthlyCounterKey(apiKeyId: string, date: Date = new Date()): string {
-  return `metering:monthly:${apiKeyId}:${date.toISOString().slice(0, 7)}`;
+export function getMonthlyCounterKey(userId: string, date: Date = new Date()): string {
+  return `metering:monthly:user:${userId}:${date.toISOString().slice(0, 7)}`;
 }
 
 export function getNextDailyReset(date: Date = new Date()): Date {
@@ -72,7 +72,7 @@ export function getEndOfMonth(date: Date = new Date()): string {
  */
 export async function incrementCounters(
   redis: RedisInstance,
-  apiKeyId: string,
+  userId: string,
   tier: Tier,
   date: Date = new Date()
 ): Promise<CounterValues> {
@@ -81,12 +81,12 @@ export async function incrementCounters(
   const pipeline = redis.pipeline();
 
   if (hasDaily) {
-    const key = getDailyCounterKey(apiKeyId, date);
+    const key = getDailyCounterKey(userId, date);
     pipeline.incr(key);
     pipeline.expire(key, getDailyTtl(date));
   }
   if (hasMonthly) {
-    const key = getMonthlyCounterKey(apiKeyId, date);
+    const key = getMonthlyCounterKey(userId, date);
     pipeline.incr(key);
     pipeline.expire(key, getMonthlyTtl(date));
   }
@@ -106,7 +106,7 @@ export async function incrementCounters(
  */
 export async function decrementCounters(
   redis: RedisInstance,
-  apiKeyId: string,
+  userId: string,
   tier: Tier,
   date: Date = new Date()
 ): Promise<CounterValues> {
@@ -114,8 +114,8 @@ export async function decrementCounters(
   const hasMonthly = tier.monthlySearchCap !== null;
   const pipeline = redis.pipeline();
 
-  if (hasDaily) pipeline.decr(getDailyCounterKey(apiKeyId, date));
-  if (hasMonthly) pipeline.decr(getMonthlyCounterKey(apiKeyId, date));
+  if (hasDaily) pipeline.decr(getDailyCounterKey(userId, date));
+  if (hasMonthly) pipeline.decr(getMonthlyCounterKey(userId, date));
 
   const results = await pipeline.exec();
   let index = 0;
@@ -127,7 +127,7 @@ export async function decrementCounters(
 /** Reads counters without incrementing them. */
 export async function getCounters(
   redis: RedisInstance,
-  apiKeyId: string,
+  userId: string,
   tier: Tier,
   date: Date = new Date()
 ): Promise<CounterValues> {
@@ -135,8 +135,8 @@ export async function getCounters(
   const hasMonthly = tier.monthlySearchCap !== null;
   const pipeline = redis.pipeline();
 
-  if (hasDaily) pipeline.get(getDailyCounterKey(apiKeyId, date));
-  if (hasMonthly) pipeline.get(getMonthlyCounterKey(apiKeyId, date));
+  if (hasDaily) pipeline.get(getDailyCounterKey(userId, date));
+  if (hasMonthly) pipeline.get(getMonthlyCounterKey(userId, date));
 
   const results = await pipeline.exec();
   let index = 0;

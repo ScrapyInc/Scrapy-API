@@ -197,7 +197,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   if (options.servicePool) {
-    registerBillingRoutes(app, options.servicePool, logger);
+    registerBillingRoutes(app, {
+      servicePool: options.servicePool,
+      logger,
+      config: options.config,
+      serviceStore: options.serviceStore,
+      redis: options.redis,
+      now,
+    });
   }
 
   if (options.serviceStore) {

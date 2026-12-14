@@ -153,6 +153,104 @@ When reranking is configured, name search fuses ranked candidates from the enabl
   }
   ```
 
+## Billing
+
+### `GET /v1/billing/packs`
+- **Auth:** public (none)
+- **Params:** none
+- **Response 200:**
+  ```json
+  {
+    "packs": [
+      { "id": "pack_10usd", "amount_usd": 10, "credits": 10000 },
+      { "id": "pack_50usd", "amount_usd": 50, "credits": 55000 },
+      { "id": "pack_100usd", "amount_usd": 100, "credits": 115000 }
+    ],
+    "mock_topup_enabled": true
+  }
+  ```
+
+### `GET /v1/billing/balance`
+- **Auth:** session cookie
+- **Params:** none
+- **Response 200:** returns `{ "balance": 0, "updated_at": null }` when no balance row exists.
+  ```json
+  {
+    "balance": "integer",
+    "updated_at": "ISO timestamp | null"
+  }
+  ```
+- **Errors:** 401 `UNAUTHORIZED`, 503 `UNAVAILABLE`.
+
+### `GET /v1/billing/transactions`
+- **Auth:** session cookie
+- **Query params:**
+  - `limit` (optional): integer, 1–100, default `20`
+  - `offset` (optional): integer, `>= 0`, default `0`
+- **Response 200:**
+  ```json
+  {
+    "transactions": [
+      {
+        "id": "uuid",
+        "amount": "integer",
+        "reason": "string",
+        "reference_id": "string | null",
+        "created_at": "ISO timestamp"
+      }
+    ],
+    "limit": "integer",
+    "offset": "integer",
+    "has_more": "boolean"
+  }
+  ```
+- **Errors:** 400 `VALIDATION_ERROR`, 401 `UNAUTHORIZED`, 503 `UNAVAILABLE`.
+
+### `POST /v1/billing/credits/mock-topup`
+- **Auth:** session cookie + `X-CSRF-Token` header
+- **Notes:** Grants real credits to the signed-in developer account and charges nothing.
+- **Body:**
+  ```json
+  {
+    "pack_id": "pack_10usd | pack_50usd | pack_100usd",
+    "reference_id": "string (optional, 1-128 chars of [A-Za-z0-9_.:-])"
+  }
+  ```
+- **Response 200:**
+  ```json
+  {
+    "developer_id": "uuid",
+    "previous_balance": "integer",
+    "added_credits": "integer",
+    "new_balance": "integer",
+    "transaction_id": "uuid"
+  }
+  ```
+- **Errors:** 400 `INVALID_PACK` or `INVALID_REFERENCE_ID`, 401 `UNAUTHORIZED`, 403 `MOCK_TOPUP_DISABLED` (or CSRF error), 409 `DUPLICATE_TRANSACTION`, 503 `UNAVAILABLE`.
+
+## Usage
+
+### `GET /v1/usage`
+- **Auth:** session cookie
+- **Params:** none
+- **Notes:** Counts are account-level. Returns 503 `USAGE_UNAVAILABLE` when Redis is not configured.
+- **Response 200:**
+  ```json
+  {
+    "tier": {
+      "id": "free | paid_starter | paid_pro",
+      "name": "string",
+      "daily_search_cap": "integer | null",
+      "monthly_search_cap": "integer | null"
+    },
+    "daily_count": "integer",
+    "monthly_count": "integer",
+    "daily_reset_at": "ISO timestamp",
+    "monthly_reset_at": "ISO timestamp"
+  }
+  ```
+- **Errors:** 401 `UNAUTHORIZED`, 503 `USAGE_UNAVAILABLE`.
+
 ## Error Envelope
 
 All errors return:

@@ -56,7 +56,7 @@ export interface CreditBalance {
   updatedAt: Date;
 }
 
-export type CreditTransactionReason = 'topup' | 'x402_topup' | 'api_call';
+export type CreditTransactionReason = 'topup' | 'x402_topup' | 'mock_topup' | 'api_call';
 
 export interface CreditTransaction {
   id: string;
