@@ -104,3 +104,17 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
   });
   await assert.rejects(malformed.getSubscription('sub_a'), { message: 'Invalid Paddle response' });
 });
+
+test('times out an outstanding Paddle request', async () => {
+  const client = createPaddleHttpClient('sandbox', sandbox.apiKey, {
+    timeoutMs: 5,
+    fetch: async (_input, init) => new Promise<Response>((resolve, reject) => {
+      const fallback = setTimeout(() => resolve(Response.json({ data: {} })), 1000);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(fallback);
+        reject(init.signal?.reason);
+      }, { once: true });
+    }),
+  });
+  await assert.rejects(client.getSubscription('sub_a'), { message: 'Paddle request timed out' });
+});

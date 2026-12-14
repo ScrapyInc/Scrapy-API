@@ -13,6 +13,7 @@ export interface PaddleBillingPeriod {
 interface PaddleItem {
   price: { id: string };
   quantity: number;
+  trial_dates?: PaddleBillingPeriod | null;
 }
 
 export interface PaddleSubscription {
