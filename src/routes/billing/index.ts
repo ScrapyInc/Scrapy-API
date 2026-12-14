@@ -12,6 +12,7 @@ import { registerBalance } from './balance.ts';
 import { registerPacks } from './packs.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
+import { registerTransactions } from './transactions.ts';
 
 interface BillingRouteDeps {
   servicePool: pg.Pool;
@@ -36,5 +37,6 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
       csrf: createCsrfGuard(config.auth),
     };
     registerBalance(app, sessionRouteDeps);
+    registerTransactions(app, sessionRouteDeps);
   }
 }
