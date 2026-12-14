@@ -8,6 +8,9 @@ import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 
 import { generateApiKey } from '../../src/auth/api-keys.ts';
+import { CSRF_HEADER, csrfProof } from '../../src/auth/csrf.ts';
+import { SessionService } from '../../src/auth/session.ts';
+import { sessionCookieName } from '../../src/auth/session-http.ts';
 import { buildApp } from '../../src/app.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
@@ -15,6 +18,7 @@ import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import type { Logger } from '../../src/logger/types.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -22,13 +26,16 @@ const __dirname = path.dirname(__filename);
 
 let servicePool: pg.Pool;
 let store: PgServiceStore;
+let logger: Logger;
+let catalogUrl: string;
+let serviceUrl: string;
 let app: FastifyInstance;
 
 before(async () => {
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
 
-  const catalogUrl = await localTestDatabase();
-  const serviceUrl = catalogUrl.replace(
+  catalogUrl = await localTestDatabase();
+  serviceUrl = catalogUrl.replace(
     '/supermarket_api_test',
     '/supermarket_api_test_service'
   );
@@ -63,7 +70,7 @@ before(async () => {
     serviceDatabaseUrl: serviceUrl,
   });
 
-  const logger = createLoggerFactory({
+  logger = createLoggerFactory({
     level: 'error',
     environment: 'test',
     version: 'test',
@@ -75,6 +82,7 @@ before(async () => {
     config,
     logger,
     servicePool,
+    serviceStore: store,
   });
 });
 
@@ -164,4 +172,154 @@ test('tiers → top-up updates the balance and ledger', async () => {
 
   // The balance can cover at least one search at the free tier's rate.
   assert.ok(Number(balance.rows[0]!.balance) >= 1);
+});
+
+test('console mock top-up persists catalog cents, enforces policy, and rejects reference conflicts', async () => {
+  const email = `billing-console-flow-${process.pid}@example.com`;
+  const user = await store.createUser(email, null);
+  const session = await new SessionService(store).issue({
+    userId: user.id,
+    securityVersion: user.securityVersion,
+    signInMethod: 'password',
+  });
+  const generated = generateApiKey('live');
+  await store.createApiKey(
+    user.id,
+    generated.keyId,
+    generated.keyType,
+    generated.keyLast4,
+    generated.keyHash,
+    null
+  );
+
+  // Default test config leaves console mock top-up disabled.
+  const defaultPacks = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+  assert.equal(defaultPacks.statusCode, 200);
+  assert.equal(defaultPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+
+  const stagingConfig = createTestConfig({
+    databaseUrl: catalogUrl,
+    serviceDatabaseUrl: serviceUrl,
+    logEnv: 'staging',
+    billing: { mockTopUpEnabled: true },
+  });
+  const stagingApp = buildApp({
+    config: stagingConfig,
+    logger,
+    servicePool,
+    serviceStore: store,
+  });
+
+  const productionConfig = createTestConfig({
+    databaseUrl: catalogUrl,
+    serviceDatabaseUrl: serviceUrl,
+    logEnv: 'production',
+    billing: { mockTopUpEnabled: true },
+  });
+  const productionApp = buildApp({
+    config: productionConfig,
+    logger,
+    servicePool,
+    serviceStore: store,
+  });
+
+  try {
+    const stagingPacks = await stagingApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(stagingPacks.statusCode, 200);
+    assert.equal(stagingPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, true);
+
+    const sessionHeaders = {
+      cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}`,
+      origin: stagingConfig.auth.appOrigin,
+      [CSRF_HEADER]: csrfProof(session.secret, 'session'),
+    };
+    const purchase = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: sessionHeaders,
+      payload: { pack_id: 'pack_10usd', reference_id: 'staging-ref-1' },
+    });
+    assert.equal(purchase.statusCode, 200);
+    assert.equal(purchase.json<{ new_balance: number }>().new_balance, 10000);
+
+    const exactReplay = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: sessionHeaders,
+      payload: { pack_id: 'pack_10usd', reference_id: 'staging-ref-1' },
+    });
+    assert.equal(exactReplay.statusCode, 409);
+    assert.equal(
+      exactReplay.json<{ error: { code: string } }>().error.code,
+      'DUPLICATE_TRANSACTION'
+    );
+
+    const conflictingReplay = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: sessionHeaders,
+      payload: { pack_id: 'pack_50usd', reference_id: 'staging-ref-1' },
+    });
+    assert.equal(conflictingReplay.statusCode, 409);
+    assert.equal(
+      conflictingReplay.json<{ error: { code: string } }>().error.code,
+      'PAYMENT_REFERENCE_CONFLICT'
+    );
+
+    // Production blocks console mock top-up even when flagged on, but retains standard API top-up.
+    const productionPacks = await productionApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(productionPacks.statusCode, 200);
+    assert.equal(
+      productionPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      false
+    );
+
+    const productionMock = await productionApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(productionConfig.auth)}=${session.secret}`,
+        origin: productionConfig.auth.appOrigin,
+        [CSRF_HEADER]: csrfProof(session.secret, 'session'),
+      },
+      payload: { pack_id: 'pack_50usd', reference_id: 'prod-ref-1' },
+    });
+    assert.equal(productionMock.statusCode, 403);
+    assert.equal(
+      productionMock.json<{ error: { code: string } }>().error.code,
+      'MOCK_TOPUP_DISABLED'
+    );
+
+    const productionApiTopUp = await productionApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/topup',
+      headers: { authorization: `Bearer ${generated.plaintext}` },
+      payload: { pack_id: 'pack_50usd', reference_id: 'prod-api-ref-1' },
+    });
+    assert.equal(productionApiTopUp.statusCode, 200);
+
+    const balance = await servicePool.query(
+      'SELECT balance FROM credit_balances WHERE user_id = $1',
+      [user.id]
+    );
+    assert.equal(Number(balance.rows[0]!.balance), 65000);
+
+    const transactions = await servicePool.query(
+      `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
+       WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
+      [user.id]
+    );
+    assert.equal(transactions.rows.length, 2);
+    assert.equal(Number(transactions.rows[0]!.amount), 10000);
+    assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
+    assert.equal(transactions.rows[0]!.reason, 'mock_topup');
+    assert.equal(transactions.rows[0]!.reference_id, 'staging-ref-1');
+    assert.equal(Number(transactions.rows[1]!.amount), 55000);
+    assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
+    assert.equal(transactions.rows[1]!.reason, 'topup');
+    assert.equal(transactions.rows[1]!.reference_id, 'prod-api-ref-1');
+  } finally {
+    await stagingApp.close();
+    await productionApp.close();
+  }
 });

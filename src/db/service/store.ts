@@ -627,11 +627,25 @@ export class PgServiceStore implements ServiceStore {
 
       if (referenceId !== null) {
         const duplicate = await client.query(
-          `SELECT id FROM credit_transactions
+          `SELECT id, amount, amount_cents FROM credit_transactions
            WHERE user_id = $1 AND reason = $2 AND reference_id = $3 LIMIT 1`,
           [userId, reason, referenceId]
         );
-        if (duplicate.rows.length > 0) {
+        const existing = duplicate.rows[0];
+        if (existing) {
+          const existingAmount = Number(existing.amount);
+          const rawExistingCents = existing.amount_cents;
+          const existingAmountCents =
+            rawExistingCents === null || rawExistingCents === undefined
+              ? null
+              : Number(rawExistingCents);
+          if (existingAmount !== amount || existingAmountCents !== amountCents) {
+            throw new HttpError(
+              409,
+              'PAYMENT_REFERENCE_CONFLICT',
+              'Reference was already used for a different purchase'
+            );
+          }
           throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'This transaction was already applied');
         }
       }

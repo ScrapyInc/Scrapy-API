@@ -139,7 +139,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
   const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
   const auth = readAuthConfig(env, production, missing, invalid);
-  const billing = readBillingConfig(env, invalid);
+  const billing = readBillingConfig(env, logEnv, Boolean(sandboxPayments), invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -428,22 +428,73 @@ function readAuthConfig(
   };
 }
 
-function readBillingConfig(env: Env, invalid: string[]): BillingConfig {
+const CONSOLE_MOCK_TOPUP_ELIGIBLE_ENVS: ReadonlySet<string> = new Set([
+  'development',
+  'local',
+  'test',
+  'staging',
+  'sandbox',
+]);
+
+/**
+ * Returns whether the given deployment environment is eligible for console mock
+ * top-ups. Live production is always blocked, even if an enable flag is set.
+ */
+export function isConsoleMockTopUpEnvironmentEligible(
+  logEnv: string,
+  sandboxPaymentsEnabled = false,
+): boolean {
+  const normalized = logEnv.trim().toLowerCase();
+  if (normalized === 'production' || normalized === 'prod') {
+    return false;
+  }
+  if (sandboxPaymentsEnabled) {
+    return true;
+  }
+  return CONSOLE_MOCK_TOPUP_ELIGIBLE_ENVS.has(normalized);
+}
+
+/**
+ * Single source of truth for console mock top-up availability, shared by
+ * GET /v1/billing/packs and POST /v1/billing/credits/mock-topup so advertised
+ * availability always matches backend enforcement.
+ */
+export function isConsoleMockTopUpAvailable(
+  config: Pick<AppConfig, 'logEnv' | 'billing' | 'sandboxPayments'>,
+): boolean {
+  if (!config.billing.mockTopUpEnabled) {
+    return false;
+  }
+  return isConsoleMockTopUpEnvironmentEligible(
+    config.logEnv,
+    Boolean(config.sandboxPayments?.enabled),
+  );
+}
+
+function readBillingConfig(
+  env: Env,
+  logEnv: string,
+  sandboxPaymentsEnabled: boolean,
+  invalid: string[],
+): BillingConfig {
+  const requested = isMockTopUpEnabled(env.BILLING_MOCK_TOPUP_ENABLED, invalid);
+  const eligible = isConsoleMockTopUpEnvironmentEligible(logEnv, sandboxPaymentsEnabled);
   return {
-    mockTopUpEnabled: isMockTopUpEnabled(env.BILLING_MOCK_TOPUP_ENABLED, invalid),
+    mockTopUpEnabled: requested && eligible,
   };
 }
 
 /**
- * Parses BILLING_MOCK_TOPUP_ENABLED. Unset defaults to true; 'false' and '0'
- * disable it; 'true' and '1' enable it; any other value records an invalid env key.
+ * Parses BILLING_MOCK_TOPUP_ENABLED. Explicit enablement is required: unset
+ * defaults to false; 'true' and '1' enable it; 'false' and '0' disable it; any
+ * other value records an invalid env key.
  */
 export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]): boolean {
-  if (value === undefined) return true;
+  if (value === undefined) return false;
   if (value === 'true' || value === '1') return true;
   if (value === 'false' || value === '0') return false;
   invalid?.push('BILLING_MOCK_TOPUP_ENABLED');
-  return true;
+  return false;
 }
 
 function readAppOrigin(

@@ -23,7 +23,7 @@ function createPacksTestApp(config = createTestConfig()) {
   });
 }
 
-test('GET /v1/billing/packs is public and returns packs in catalog order with mock_topup_enabled=true by default', async () => {
+test('GET /v1/billing/packs is public and returns packs in catalog order with mock_topup_enabled=false by default', async () => {
   const app = createPacksTestApp();
 
   try {
@@ -35,7 +35,7 @@ test('GET /v1/billing/packs is public and returns packs in catalog order with mo
       mock_topup_enabled: boolean;
     }>();
 
-    assert.equal(body.mock_topup_enabled, true);
+    assert.equal(body.mock_topup_enabled, false);
     assert.deepEqual(
       body.packs,
       listCreditPacks().map((pack) => ({
@@ -49,15 +49,34 @@ test('GET /v1/billing/packs is public and returns packs in catalog order with mo
   }
 });
 
-test('GET /v1/billing/packs reflects disabled mock top-ups in app config', async () => {
-  const app = createPacksTestApp(createTestConfig({ billing: { mockTopUpEnabled: false } }));
+test('GET /v1/billing/packs advertises mock_topup_enabled=true when explicitly enabled in eligible environments', async () => {
+  for (const logEnv of ['development', 'local', 'test', 'staging', 'sandbox']) {
+    const app = createPacksTestApp(
+      createTestConfig({ logEnv, billing: { mockTopUpEnabled: true } }),
+    );
+    try {
+      const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+      assert.equal(response.statusCode, 200);
+      const body = response.json<{ mock_topup_enabled: boolean }>();
+      assert.equal(body.mock_topup_enabled, true, logEnv);
+    } finally {
+      await app.close();
+    }
+  }
+});
 
-  try {
-    const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
-    assert.equal(response.statusCode, 200);
-    const body = response.json<{ mock_topup_enabled: boolean }>();
-    assert.equal(body.mock_topup_enabled, false);
-  } finally {
-    await app.close();
+test('GET /v1/billing/packs advertises mock_topup_enabled=false in production and ineligible environments even when flagged on', async () => {
+  for (const logEnv of ['production', 'PRODUCTION', 'prod', 'live']) {
+    const app = createPacksTestApp(
+      createTestConfig({ logEnv, billing: { mockTopUpEnabled: true } }),
+    );
+    try {
+      const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+      assert.equal(response.statusCode, 200);
+      const body = response.json<{ mock_topup_enabled: boolean }>();
+      assert.equal(body.mock_topup_enabled, false, logEnv);
+    } finally {
+      await app.close();
+    }
   }
 });

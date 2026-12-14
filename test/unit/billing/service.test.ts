@@ -70,7 +70,7 @@ interface HarnessOptions {
 
 function createHarness(options: HarnessOptions = {}) {
   const applied: AppliedCall[] = [];
-  const references = new Set<string>();
+  const references = new Map<string, { amount: number; amountCents: number | null }>();
   const balances = new Map<string, number>();
   if (options.initialBalance !== undefined) {
     balances.set(USER.id, options.initialBalance);
@@ -94,10 +94,18 @@ function createHarness(options: HarnessOptions = {}) {
     ): Promise<CreditMutationResult> => {
       if (referenceId !== null) {
         const key = `${userId}:${reason}:${referenceId}`;
-        if (references.has(key)) {
+        const existing = references.get(key);
+        if (existing) {
+          if (existing.amount !== amount || existing.amountCents !== amountCents) {
+            throw new HttpError(
+              409,
+              'PAYMENT_REFERENCE_CONFLICT',
+              'Reference was already used for a different purchase'
+            );
+          }
           throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'This transaction was already applied');
         }
-        references.add(key);
+        references.set(key, { amount, amountCents });
       }
 
       const previousBalance = balances.get(userId) ?? 0;
@@ -324,6 +332,7 @@ test('mockTopUpCredits writes mock_topup with mock:<uuid> when referenceId is om
   assert.equal(applied.length, 1);
   assert.equal(applied[0]!.userId, USER.id);
   assert.equal(applied[0]!.amount, 55000);
+  assert.equal(applied[0]!.amountCents, 5000);
   assert.equal(applied[0]!.reason, 'mock_topup');
   assert.match(
     applied[0]!.referenceId ?? '',
@@ -343,6 +352,7 @@ test('mockTopUpCredits passes the exact referenceId when provided', async () => 
 
   assert.equal(applied.length, 1);
   assert.equal(applied[0]!.reason, 'mock_topup');
+  assert.equal(applied[0]!.amountCents, 10000);
   assert.equal(applied[0]!.referenceId, '  console-topup-1  ');
 });
 
@@ -367,4 +377,41 @@ test('mockTopUpCredits without referenceId generates distinct references across 
   assert.equal(applied.length, 2);
   assert.notEqual(applied[0]!.referenceId, applied[1]!.referenceId);
   assert.equal(balances.get(USER.id), 20000);
+  assert.equal(applied[0]!.amountCents, 1000);
+  assert.equal(applied[1]!.amountCents, 1000);
+});
+
+test('mockTopUpCredits distinguishes a matching replay from a conflicting pack reference', async () => {
+  const { store, applied, balances } = createHarness();
+  const service = createBillingService(store);
+
+  await service.mockTopUpCredits({
+    userId: USER.id,
+    packId: 'pack_10usd',
+    referenceId: 'console-purchase-1',
+  });
+
+  await assert.rejects(
+    () =>
+      service.mockTopUpCredits({
+        userId: USER.id,
+        packId: 'pack_10usd',
+        referenceId: 'console-purchase-1',
+      }),
+    expectHttpError(409, 'DUPLICATE_TRANSACTION')
+  );
+
+  await assert.rejects(
+    () =>
+      service.mockTopUpCredits({
+        userId: USER.id,
+        packId: 'pack_50usd',
+        referenceId: 'console-purchase-1',
+      }),
+    expectHttpError(409, 'PAYMENT_REFERENCE_CONFLICT')
+  );
+
+  assert.equal(applied.length, 1);
+  assert.equal(balances.get(USER.id), 10000);
+  assert.equal(applied[0]!.amountCents, 1000);
 });

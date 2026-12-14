@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { SessionService } from '../../auth/session.ts';
-import type { AppConfig } from '../../config.ts';
+import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
@@ -27,7 +27,8 @@ interface BillingRouteDeps {
 
 export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
   const { servicePool, logger, config, serviceStore, redis, now } = deps;
-  registerPacks(app, config.billing.mockTopUpEnabled);
+  const mockTopUpEnabled = isConsoleMockTopUpAvailable(config);
+  registerPacks(app, mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
 
@@ -41,7 +42,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
     registerBalance(app, sessionRouteDeps);
     registerMockTopUp(app, {
       ...sessionRouteDeps,
-      mockTopUpEnabled: config.billing.mockTopUpEnabled,
+      mockTopUpEnabled,
     });
     registerTransactions(app, sessionRouteDeps);
     registerUsage(app, {
