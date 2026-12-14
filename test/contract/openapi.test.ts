@@ -91,10 +91,31 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     ['/v1/auth/google/complete', 'post'],
     ['/v1/auth/google/link', 'delete'],
     ['/v1/auth/keys', 'get'],
+    ['/v1/billing/balance', 'get'],
+    ['/v1/billing/transactions', 'get'],
+    ['/v1/usage', 'get'],
+    ['/v1/billing/credits/mock-topup', 'post'],
   ] as const;
   for (const [path, method] of consoleRoutes) {
     assert.equal(typeof document.paths[path]?.[method], 'object', `${method} ${path}`);
   }
+  assert.equal(typeof document.paths['/v1/billing/packs']?.get, 'object');
+  assert.equal(document.paths['/v1/billing/packs']?.get?.security, undefined);
+
+  for (const path of ['/v1/billing/balance', '/v1/billing/transactions', '/v1/usage']) {
+    assert.deepEqual(document.paths[path]?.get?.security, [{ cookieAuth: [] }]);
+  }
+  const mockTopUp = document.paths['/v1/billing/credits/mock-topup']?.post;
+  assert.deepEqual(mockTopUp?.security, [{ cookieAuth: [] }]);
+  assert.equal(
+    mockTopUp?.parameters?.some((parameter) => parameter.$ref === '#/components/parameters/CsrfToken'),
+    true,
+  );
+  assert.ok(document.components.schemas?.BillingPack);
+  assert.ok(document.components.schemas?.BillingBalance);
+  assert.ok(document.components.schemas?.BillingTransactionsResponse);
+  assert.ok(document.components.schemas?.UsageResponse);
+  assert.ok(document.components.schemas?.TopUpResult);
   const createKey = document.paths['/v1/auth/keys']?.post;
   assert.deepEqual(createKey?.security, [{ cookieAuth: [] }]);
   assert.equal(
