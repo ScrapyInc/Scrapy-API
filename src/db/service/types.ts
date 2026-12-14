@@ -103,6 +103,14 @@ export interface BillingPeriodTotals {
   hasUnpricedPurchases: boolean;
 }
 
+export interface BillingKeyUsage extends Pick<
+  ApiKey,
+  'id' | 'keyId' | 'label' | 'keyType' | 'isActive' | 'revokedAt' | 'createdAt' | 'lastUsedAt'
+> {
+  callsCount: number;
+  creditsUsed: number;
+}
+
 export interface BillingTransactionPage {
   /** Exact number of window rows, even when the requested offset has no rows. */
   total: number;
@@ -414,6 +422,8 @@ export interface ServiceReader {
   ): Promise<CreditTransaction[]>;
   /** Totals for one user's ledger rows with `start <= created_at < end`. */
   summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
+  /** All of the user's keys with attributed usage for `start <= created_at < end`. */
+  readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]>;
   /**
    * One user's ledger page plus its exact total count for `start <= created_at < end`.
    * Both numbers come from one database snapshot.

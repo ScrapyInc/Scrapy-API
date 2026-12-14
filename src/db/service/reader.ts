@@ -2,6 +2,7 @@ import type pg from 'pg';
 
 import type {
   ServiceReader,
+  BillingKeyUsage,
   BillingPeriodTotals,
   BillingTransactionPage,
   User,
@@ -205,6 +206,26 @@ export class PgReader implements ServiceReader {
       moneySpentCents: Number(row.money_spent_cents),
       hasUnpricedPurchases: row.has_unpriced_purchases === true,
     };
+  }
+
+  async readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]> {
+    const result = await this.client.query(
+      `SELECT k.id, k.key_id, k.label, k.key_type, k.is_active, k.revoked_at, k.created_at,
+              k.last_used_at, COALESCE(usage.calls_count, 0)::int AS calls_count,
+              COALESCE(usage.credits_used, 0)::int AS credits_used
+       FROM api_keys k
+       LEFT JOIN (
+         SELECT api_key_id, COUNT(*) AS calls_count, SUM(ABS(amount)) AS credits_used
+         FROM credit_transactions
+         WHERE user_id = $1 AND reason = 'api_call' AND api_key_id IS NOT NULL
+           AND created_at >= $2 AND created_at < $3
+         GROUP BY api_key_id
+       ) usage ON usage.api_key_id = k.id
+       WHERE k.user_id = $1
+       ORDER BY k.created_at DESC, k.id DESC`,
+      [userId, start, end]
+    );
+    return result.rows.map((row) => camelizeRow(row) as unknown as BillingKeyUsage);
   }
 
   /**

@@ -9,6 +9,7 @@ import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
+import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
 import { registerPacks } from './packs.ts';
 import { registerSummary } from './summary.ts';
@@ -47,6 +48,7 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
     });
     registerSummary(app, { ...sessionRouteDeps, now });
     registerTransactions(app, { ...sessionRouteDeps, now });
+    registerKeyUsage(app, { ...sessionRouteDeps, now });
     registerUsage(app, {
       store: serviceStore,
       guard: sessionRouteDeps.guard,
