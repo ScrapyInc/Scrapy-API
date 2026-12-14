@@ -13,6 +13,7 @@ import { registerPacks } from './packs.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
 import { registerTransactions } from './transactions.ts';
+import { registerUsage } from './usage.ts';
 
 interface BillingRouteDeps {
   servicePool: pg.Pool;
@@ -24,7 +25,7 @@ interface BillingRouteDeps {
 }
 
 export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
-  const { servicePool, logger, config, serviceStore, now } = deps;
+  const { servicePool, logger, config, serviceStore, redis, now } = deps;
   registerPacks(app, config.billing.mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
@@ -38,5 +39,11 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
     };
     registerBalance(app, sessionRouteDeps);
     registerTransactions(app, sessionRouteDeps);
+    registerUsage(app, {
+      store: serviceStore,
+      guard: sessionRouteDeps.guard,
+      redis,
+      now,
+    });
   }
 }
