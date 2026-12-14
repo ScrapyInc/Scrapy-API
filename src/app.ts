@@ -7,10 +7,15 @@ import type pg from 'pg';
 
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
+import type { PaddleReader } from './billing/paddle-reader.ts';
+import type {
+  SubscriptionPaddleHttpClient,
+  SubscriptionPaddleProjector,
+} from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
 import { createServiceStore } from './db/service/index.ts';
-import { PgPaddleStore } from './db/service/paddle-store.ts';
+import { PgPaddleStore, type PaddleStore } from './db/service/paddle-store.ts';
 import type { ServiceStore } from './db/service/types.ts';
 import type { RedisInstance } from './db/redis.ts';
 import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.ts';
@@ -26,6 +31,13 @@ import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
 import { openApiDocument } from './openapi.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
+
+export interface PaddleAppDeps {
+  store?: PaddleStore;
+  http?: SubscriptionPaddleHttpClient;
+  reader?: PaddleReader;
+  projector?: SubscriptionPaddleProjector;
+}
 
 interface CommonAppOptions {
   config: AppConfig;
@@ -46,6 +58,7 @@ interface CommonAppOptions {
   rateLimit?: RateLimiter;
   now?: () => Date;
   googleOidc?: GoogleOidcClientOptions;
+  paddle?: PaddleAppDeps;
 }
 
 export type BuildAppOptions = CommonAppOptions & (
@@ -207,7 +220,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       logger,
       config: options.config,
       serviceStore: options.serviceStore,
-      paddleStore: new PgPaddleStore(options.servicePool),
+      paddleStore: options.paddle?.store ?? new PgPaddleStore(options.servicePool),
+      paddleHttp: options.paddle?.http,
+      paddleReader: options.paddle?.reader,
+      paddleProjector: options.paddle?.projector,
       redis: options.redis,
       now,
     });
