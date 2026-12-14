@@ -86,7 +86,17 @@ function createMockPool() {
           (row) =>
             row.userId === userId && row.reason === reason && row.referenceId === referenceId
         );
-        return { rows: duplicate ? [{ id: duplicate.id }] : [] };
+        return {
+          rows: duplicate
+            ? [
+                {
+                  id: duplicate.id,
+                  amount: duplicate.amount,
+                  amount_cents: duplicate.amountCents,
+                },
+              ]
+            : [],
+        };
       }
 
       if (normalized.startsWith('insert into credit_transactions')) {
@@ -266,4 +276,57 @@ test('applyCreditTransaction rejects non-integer or negative amountCents without
 
   assert.equal(pool.balances.size, 0);
   assert.equal(pool.transactions.length, 0);
+});
+
+test('applyCreditTransaction rejects a matching priced replay with DUPLICATE_TRANSACTION', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  await store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-1', 1000);
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-1', 1000),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'DUPLICATE_TRANSACTION');
+      return true;
+    }
+  );
+
+  assert.equal(pool.balances.get('user-1')?.balance, 10000);
+  assert.equal(pool.transactions.length, 1);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
+});
+
+test('applyCreditTransaction rejects a reference reused with a different pack or price as PAYMENT_REFERENCE_CONFLICT', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  await store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-conflict', 1000);
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 55000, 'mock_topup', 'console-ref-conflict', 5000),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PAYMENT_REFERENCE_CONFLICT');
+      return true;
+    }
+  );
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-conflict', 1200),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PAYMENT_REFERENCE_CONFLICT');
+      return true;
+    }
+  );
+
+  assert.equal(pool.balances.get('user-1')?.balance, 10000);
+  assert.equal(pool.transactions.length, 1);
+  assert.equal(pool.transactions[0]?.amount, 10000);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
 });

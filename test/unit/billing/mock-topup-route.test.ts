@@ -31,6 +31,7 @@ interface MockTopUpHarness {
   getApplyCalls: () => Array<{
     userId: string;
     amount: number;
+    amountCents: number | null;
     reason: CreditTransactionReason;
     referenceId: string | null;
   }>;
@@ -80,10 +81,11 @@ function createHarness(
   const resolved: ResolvedSession = { session, user };
 
   let balance = 0;
-  const seenRefs = new Set<string>();
+  const seenRefs = new Map<string, { amount: number; amountCents: number | null }>();
   const applyCalls: Array<{
     userId: string;
     amount: number;
+    amountCents: number | null;
     reason: CreditTransactionReason;
     referenceId: string | null;
   }> = [];
@@ -99,14 +101,23 @@ function createHarness(
       userId: string,
       amount: number,
       reason: CreditTransactionReason,
-      referenceId: string | null
+      referenceId: string | null,
+      amountCents: number | null = null
     ): Promise<CreditMutationResult> {
-      applyCalls.push({ userId, amount, reason, referenceId });
-      if (referenceId !== null && seenRefs.has(referenceId)) {
-        throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'Duplicate credit transaction');
-      }
+      applyCalls.push({ userId, amount, amountCents, reason, referenceId });
       if (referenceId !== null) {
-        seenRefs.add(referenceId);
+        const existing = seenRefs.get(referenceId);
+        if (existing) {
+          if (existing.amount !== amount || existing.amountCents !== amountCents) {
+            throw new HttpError(
+              409,
+              'PAYMENT_REFERENCE_CONFLICT',
+              'Reference was already used for a different purchase'
+            );
+          }
+          throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'Duplicate credit transaction');
+        }
+        seenRefs.set(referenceId, { amount, amountCents });
       }
       const previousBalance = balance;
       balance += amount;
@@ -115,7 +126,7 @@ function createHarness(
           id: `tx-${randomUUID()}`,
           userId,
           amount,
-          amountCents: null,
+          amountCents,
           reason,
           referenceId,
           createdAt: NOW,
@@ -349,13 +360,14 @@ test('POST /v1/billing/credits/mock-topup succeeds when reference_id is omitted 
     const calls = getApplyCalls();
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.reason, 'mock_topup');
+    assert.equal(calls[0]!.amountCents, 1000);
     assert.match(calls[0]!.referenceId ?? '', /^mock:[0-9a-f-]{36}$/);
   } finally {
     await app.close();
   }
 });
 
-test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION on replay and leaves balance unchanged', async () => {
+test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION on matching replay and 409 PAYMENT_REFERENCE_CONFLICT on conflicting pack', async () => {
   const { app, cookieHeader, csrfToken, origin, getBalance } = createHarness();
   try {
     const first = await app.inject({
@@ -385,6 +397,24 @@ test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION o
 
     assert.equal(replay.statusCode, 409);
     assert.equal(replay.json<{ error: { code: string } }>().error.code, 'DUPLICATE_TRANSACTION');
+    assert.equal(getBalance(), 10000);
+
+    const conflict = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_50usd', reference_id: 'ui-click:1' },
+    });
+
+    assert.equal(conflict.statusCode, 409);
+    assert.equal(
+      conflict.json<{ error: { code: string } }>().error.code,
+      'PAYMENT_REFERENCE_CONFLICT'
+    );
     assert.equal(getBalance(), 10000);
   } finally {
     await app.close();

@@ -89,7 +89,8 @@ export function createBillingService(store: ServiceStore): BillingService {
         request.userId,
         pack.credits,
         'mock_topup',
-        referenceId
+        referenceId,
+        pack.amountCents
       );
 
       return {

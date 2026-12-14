@@ -174,7 +174,7 @@ export function openApiDocument(): Record<string, unknown> {
         get: {
           operationId: 'listBillingPacks',
           description:
-            'List available credit packs (pack_10usd: $10 / 10000 credits, pack_50usd: $50 / 55000 credits, pack_100usd: $100 / 115000 credits) and whether mock top-up is enabled.',
+            'List available credit packs (pack_10usd: $10 / 10000 credits, pack_50usd: $50 / 55000 credits, pack_100usd: $100 / 115000 credits) and whether console mock top-up is available in the current environment.',
           responses: {
             '200': {
               description: 'Available credit packs and mock top-up flag',
@@ -264,7 +264,7 @@ export function openApiDocument(): Record<string, unknown> {
           operationId: 'mockTopUpCredits',
           summary: 'Console mock top-up',
           description:
-            'Grants real credits to the signed-in developer account and charges nothing. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PACK, 400 INVALID_REFERENCE_ID, 401 UNAUTHORIZED, 403 MOCK_TOPUP_DISABLED, 409 DUPLICATE_TRANSACTION, 503 UNAVAILABLE.',
+            'Grants credits and records catalog USD cents on a mock_topup ledger entry without charging real money. Available only when explicitly enabled in an eligible non-production environment (local, staging, or sandbox); blocked in live production even when an enable flag is set. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PACK, 400 INVALID_REFERENCE_ID, 401 UNAUTHORIZED, 403 MOCK_TOPUP_DISABLED, 409 DUPLICATE_TRANSACTION (exact replay), 409 PAYMENT_REFERENCE_CONFLICT (conflicting pack or amount), 503 UNAVAILABLE.',
           security: [{ cookieAuth: [] }],
           parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
           requestBody: {
