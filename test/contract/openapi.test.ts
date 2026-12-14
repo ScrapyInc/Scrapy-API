@@ -145,6 +145,39 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.deepEqual(summaryPeriod?.schema?.enum, ['30d', '60d', '90d', 'ytd']);
   assert.equal(summaryPeriod?.schema?.default, '30d');
   assert.ok(document.components.schemas?.BillingTransactionsResponse);
+  const transactionsOperation = document.paths['/v1/billing/transactions']?.get;
+  const transactionsParameters = transactionsOperation?.parameters ?? [];
+  assert.deepEqual(
+    transactionsParameters.map((parameter) => parameter.name),
+    ['period', 'as_of', 'limit', 'offset']
+  );
+  const transactionsPeriod = transactionsParameters.find((parameter) => parameter.name === 'period');
+  assert.deepEqual(transactionsPeriod?.schema?.enum, ['30d', '60d', '90d', 'ytd']);
+  assert.equal(transactionsPeriod?.schema?.default, '30d');
+  const transactionSchema = document.components.schemas?.BillingTransaction as
+    | { required?: string[]; properties?: Record<string, { nullable?: boolean }> }
+    | undefined;
+  assert.deepEqual(transactionSchema?.required, [
+    'id',
+    'amount',
+    'amount_cents',
+    'reason',
+    'reference_id',
+    'created_at',
+  ]);
+  assert.equal(transactionSchema?.properties?.amount_cents?.nullable, true);
+  const transactionsResponse = document.components.schemas?.BillingTransactionsResponse as
+    | { required?: string[] }
+    | undefined;
+  assert.deepEqual(transactionsResponse?.required, [
+    'period',
+    'as_of',
+    'transactions',
+    'limit',
+    'offset',
+    'total',
+    'has_more',
+  ]);
   assert.ok(document.components.schemas?.UsageResponse);
   assert.ok(document.components.schemas?.TopUpResult);
   const createKey = document.paths['/v1/auth/keys']?.post;

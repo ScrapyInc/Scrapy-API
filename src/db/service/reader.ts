@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type {
   ServiceReader,
   BillingPeriodTotals,
+  BillingTransactionPage,
   User,
   ApiKey,
   Tier,
@@ -203,6 +204,45 @@ export class PgReader implements ServiceReader {
       moneySpentCents: Number(row.money_spent_cents),
       hasUnpricedPurchases: row.has_unpriced_purchases === true,
     };
+  }
+
+  /**
+   * Counts and pages in one statement so both share a single snapshot. The
+   * left join keeps the exact total visible when the offset lands past the
+   * last row, in which case the page columns come back null.
+   */
+  async readBillingTransactionPage(
+    userId: string,
+    start: Date,
+    end: Date,
+    limit: number,
+    offset: number
+  ): Promise<BillingTransactionPage> {
+    const result = await this.client.query(
+      `WITH filtered AS (
+         SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+         FROM credit_transactions
+         WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
+       ),
+       total AS (
+         SELECT COUNT(*) AS total FROM filtered
+       ),
+       page AS (
+         SELECT * FROM filtered
+         ORDER BY created_at DESC, id DESC
+         LIMIT $4 OFFSET $5
+       )
+       SELECT total.total AS total, page.*
+       FROM total
+       LEFT JOIN page ON true`,
+      [userId, start, end, limit, offset]
+    );
+    const rows = result.rows as Array<Record<string, unknown>>;
+    const total = Number(rows[0]?.total ?? 0);
+    const transactions = rows
+      .filter((row) => row.id !== null && row.id !== undefined)
+      .map(asCreditTransaction);
+    return { total, transactions };
   }
 
   async findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null> {

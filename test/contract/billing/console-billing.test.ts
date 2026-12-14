@@ -155,14 +155,20 @@ test('GET /v1/billing/transactions returns empty page for user with no transacti
 
     assert.equal(response.statusCode, 200);
     const body = response.json<{
+      period: string;
+      as_of: string;
       transactions: Array<{ id: string; amount: number; reason: string; reference_id: string | null; created_at: string }>;
       limit: number;
       offset: number;
+      total: number;
       has_more: boolean;
     }>()!;
     assert.deepEqual(body.transactions, []);
+    assert.equal(body.period, '30d');
+    assert.match(body.as_of, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     assert.equal(body.limit, 20);
     assert.equal(body.offset, 0);
+    assert.equal(body.total, 0);
     assert.equal(body.has_more, false);
   } finally {
     await cleanupBillingTestData(pool, email);
@@ -598,6 +604,21 @@ async function insertLedgerRow(
   );
 }
 
+async function insertLedgerRowWithId(
+  id: string,
+  userId: string,
+  amount: number,
+  reason: string,
+  amountCents: number | null,
+  createdAt: Date
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO credit_transactions (id, user_id, amount, amount_cents, reason, reference_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, userId, amount, amountCents, reason, randomUUID(), createdAt]
+  );
+}
+
 interface SummaryBody {
   period: string;
   as_of: string;
@@ -796,6 +817,205 @@ test('GET /v1/billing/summary flags unpriced purchases without adding money', as
     const afterPricing = await fixedApp.inject({ method: 'GET', url: '/v1/billing/summary', headers });
     assert.equal(afterPricing.json<SummaryBody>().has_unpriced_purchases, false);
     assert.equal(afterPricing.json<SummaryBody>().money_spent_cents, 1001);
+  } finally {
+    await fixedApp.close();
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+interface TransactionsBody {
+  period: string;
+  as_of: string;
+  transactions: Array<{
+    id: string;
+    amount: number;
+    amount_cents: number | null;
+    reason: string;
+    reference_id: string | null;
+    created_at: string;
+  }>;
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+}
+
+test('GET /v1/billing/transactions shares the summary window, echoes as_of, and reports the exact count', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const otherEmail = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const other = await store.createUser(otherEmail, null);
+  const now = new Date();
+  const fixedApp = createFixedClockApp(now);
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+
+    // Inclusive 30d start, exclusive as_of, and one row just outside each bound.
+    await insertLedgerRow(user.id, 10000, 'topup', 1000, at(-30 * DAY_MS));
+    await insertLedgerRow(user.id, -20, 'api_call', null, at(-29 * DAY_MS));
+    await insertLedgerRow(user.id, -3, 'api_call', null, at(-1));
+    await insertLedgerRow(user.id, 55000, 'mock_topup', 5000, at(-30 * DAY_MS - 1));
+    await insertLedgerRow(user.id, -1000, 'api_call', null, at(0));
+    await insertLedgerRow(other.id, 10000, 'topup', 99999, at(-1));
+    await insertLedgerRow(other.id, -9999, 'api_call', null, at(-1));
+
+    const read = async (query: string): Promise<TransactionsBody> => {
+      const response = await fixedApp.inject({
+        method: 'GET',
+        url: `/v1/billing/transactions${query}`,
+        headers,
+      });
+      assert.equal(response.statusCode, 200, query);
+      assert.equal(response.headers['cache-control'], 'no-store', query);
+      return response.json<TransactionsBody>();
+    };
+
+    const thirtyDays = await read('');
+    assert.deepEqual(
+      { period: thirtyDays.period, as_of: thirtyDays.as_of },
+      { period: '30d', as_of: now.toISOString() }
+    );
+    assert.equal(thirtyDays.total, 3);
+    assert.equal(thirtyDays.transactions.length, 3);
+    assert.equal(thirtyDays.has_more, false);
+    assert.deepEqual(
+      thirtyDays.transactions.map((row) => [row.reason, row.amount, row.amount_cents]),
+      [
+        ['api_call', -3, null],
+        ['api_call', -20, null],
+        ['topup', 10000, 1000],
+      ]
+    );
+
+    const sixtyDays = await read('?period=60d');
+    assert.equal(sixtyDays.period, '60d');
+    assert.equal(sixtyDays.total, 4);
+    assert.deepEqual(
+      sixtyDays.transactions.map((row) => row.reason),
+      ['api_call', 'api_call', 'topup', 'mock_topup']
+    );
+
+    // A supplied summary cutoff narrows the window and is echoed back unchanged.
+    const cutoff = at(-29.5 * DAY_MS);
+    const narrowed = await read(`?period=30d&as_of=${encodeURIComponent(cutoff.toISOString())}`);
+    assert.equal(narrowed.as_of, cutoff.toISOString());
+    assert.equal(narrowed.total, 2);
+    assert.deepEqual(
+      narrowed.transactions.map((row) => row.reason),
+      ['topup', 'mock_topup']
+    );
+    assert.ok(narrowed.transactions.every((row) => Date.parse(row.created_at) < cutoff.getTime()));
+  } finally {
+    await fixedApp.close();
+    await cleanupBillingTestData(pool, email);
+    await cleanupBillingTestData(pool, otherEmail);
+  }
+});
+
+test('GET /v1/billing/transactions orders ties by id and keeps the total past the last page', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const now = new Date();
+  const fixedApp = createFixedClockApp(now);
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+  const tiedAt = at(-1000);
+  const ids = {
+    newest: '00000000-0000-4000-8000-000000000009',
+    tieHigh: '00000000-0000-4000-8000-000000000003',
+    tieMiddle: '00000000-0000-4000-8000-000000000002',
+    tieLow: '00000000-0000-4000-8000-000000000001',
+    oldest: '00000000-0000-4000-8000-000000000008',
+  };
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+
+    await insertLedgerRowWithId(ids.newest, user.id, 10, 'api_call', null, at(-500));
+    await insertLedgerRowWithId(ids.tieHigh, user.id, 20, 'api_call', null, tiedAt);
+    await insertLedgerRowWithId(ids.tieMiddle, user.id, 30, 'api_call', null, tiedAt);
+    await insertLedgerRowWithId(ids.tieLow, user.id, 40, 'api_call', null, tiedAt);
+    await insertLedgerRowWithId(ids.oldest, user.id, 50, 'api_call', null, at(-2000));
+
+    const readPage = async (offset: number, limit: number): Promise<TransactionsBody> => {
+      const response = await fixedApp.inject({
+        method: 'GET',
+        url: `/v1/billing/transactions?limit=${limit}&offset=${offset}`,
+        headers,
+      });
+      assert.equal(response.statusCode, 200);
+      return response.json<TransactionsBody>();
+    };
+
+    const expectedOrder = [ids.newest, ids.tieHigh, ids.tieMiddle, ids.tieLow, ids.oldest];
+    const first = await readPage(0, 2);
+    assert.equal(first.total, 5);
+    assert.equal(first.has_more, true);
+    assert.deepEqual(first.transactions.map((row) => row.id), expectedOrder.slice(0, 2));
+
+    const second = await readPage(2, 2);
+    assert.equal(second.total, 5);
+    assert.equal(second.has_more, true);
+    assert.deepEqual(second.transactions.map((row) => row.id), expectedOrder.slice(2, 4));
+
+    const last = await readPage(4, 2);
+    assert.equal(last.total, 5);
+    assert.equal(last.has_more, false);
+    assert.deepEqual(last.transactions.map((row) => row.id), expectedOrder.slice(4));
+
+    // An offset past the end still reports the exact total with an empty page.
+    const pastEnd = await readPage(50, 20);
+    assert.equal(pastEnd.total, 5);
+    assert.deepEqual(pastEnd.transactions, []);
+    assert.equal(pastEnd.has_more, false);
+  } finally {
+    await fixedApp.close();
+    await cleanupBillingTestData(pool, email);
+  }
+});
+
+test('GET /v1/billing/transactions rejects invalid window and paging inputs with the standard 400', async () => {
+  const email = `console-billing-test-${randomUUID()}@example.com`;
+  const user = await store.createUser(email, null);
+  const now = new Date();
+  const fixedApp = createFixedClockApp(now);
+  try {
+    const session = await new SessionService(store).issue({
+      userId: user.id,
+      securityVersion: user.securityVersion,
+      signInMethod: 'password',
+    });
+    const headers = { cookie: `${sessionCookieName(config.auth)}=${session.secret}` };
+    const futureAsOf = new Date(now.getTime() + DAY_MS).toISOString();
+
+    const cases: Array<[query: string, code: string]> = [
+      ['period=7d', 'INVALID_PERIOD'],
+      ['period=', 'INVALID_PERIOD'],
+      ['as_of=not-a-timestamp', 'INVALID_AS_OF'],
+      [`as_of=${encodeURIComponent(futureAsOf)}`, 'INVALID_AS_OF'],
+      ['limit=abc', 'INVALID_LIMIT'],
+      ['limit=0', 'INVALID_LIMIT'],
+      ['offset=-1', 'INVALID_OFFSET'],
+    ];
+
+    for (const [query, code] of cases) {
+      const response = await fixedApp.inject({
+        method: 'GET',
+        url: `/v1/billing/transactions?${query}`,
+        headers,
+      });
+      assert.equal(response.statusCode, 400, query);
+      assert.equal(response.json<{ error: { code: string } }>().error.code, code, query);
+    }
   } finally {
     await fixedApp.close();
     await cleanupBillingTestData(pool, email);
