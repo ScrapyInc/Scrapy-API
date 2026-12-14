@@ -343,7 +343,18 @@ export function openApiDocument(): Record<string, unknown> {
         },
         ApiKeyMetadata: {
           type: 'object',
-          required: ['id', 'key_id', 'key_type', 'key_last4', 'is_active', 'created_at'],
+          required: [
+            'id',
+            'key_id',
+            'key_type',
+            'key_last4',
+            'is_active',
+            'revoked_at',
+            'expires_at',
+            'created_at',
+            'label',
+            'description',
+          ],
           properties: {
             id: { type: 'string', format: 'uuid' },
             key_id: { type: 'string' },
@@ -353,6 +364,20 @@ export function openApiDocument(): Record<string, unknown> {
             revoked_at: { type: 'string', format: 'date-time', nullable: true },
             expires_at: { type: 'string', format: 'date-time', nullable: true },
             created_at: { type: 'string', format: 'date-time' },
+            label: {
+              type: 'string',
+              maxLength: 80,
+              nullable: true,
+              description:
+                'Optional user-defined label (trimmed, at most 80 Unicode code points; blank values stored as null).',
+            },
+            description: {
+              type: 'string',
+              maxLength: 500,
+              nullable: true,
+              description:
+                'Optional user-defined description (trimmed, at most 500 Unicode code points; blank values stored as null).',
+            },
           },
         },
         ApiKeyResponse: {
@@ -366,6 +391,17 @@ export function openApiDocument(): Record<string, unknown> {
               },
             },
           ],
+        },
+        ApiKeyListResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['keys', 'total', 'limit', 'offset'],
+          properties: {
+            keys: { type: 'array', items: { $ref: '#/components/schemas/ApiKeyMetadata' } },
+            total: { type: 'integer', minimum: 0 },
+            limit: { type: 'integer', minimum: 0 },
+            offset: { type: 'integer', minimum: 0 },
+          },
         },
         Tier: {
           type: 'object',
@@ -745,25 +781,142 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
     '/v1/auth/keys': {
       get: {
         operationId: 'listApiKeys',
-        description: 'List API keys for the signed-in user.',
+        summary: 'List API keys',
+        description:
+          'List API keys for the signed-in user. Each item returns public key metadata (including nullable label and description) without plaintext secrets or hashes.',
         security: [{ cookieAuth: [] }],
         parameters: [
-          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0 } },
-          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0, default: 50 } },
+          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
         ],
-        responses: { '200': { description: 'Key page' }, '401': consoleErrors['401'] },
+        responses: {
+          '200': {
+            description: 'Paginated public API key metadata',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyListResponse' },
+              },
+            },
+          },
+          '400': consoleErrors['400'],
+          '401': consoleErrors['401'],
+          '503': consoleErrors['503'],
+        },
       },
       post: {
         operationId: 'createApiKey',
-        description: 'Create an API key. The plaintext is returned once.',
+        summary: 'Create an API key',
+        description:
+          'Create an API key with optional expiry, label (max 80 Unicode code points), and description (max 500 Unicode code points). Leading/trailing whitespace is trimmed and blank strings are stored as null. The plaintext secret is returned once.',
         security: [{ cookieAuth: [] }],
         parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['key_type'],
+                properties: {
+                  key_type: { type: 'string', enum: ['live', 'test'] },
+                  expires_at: {
+                    type: 'string',
+                    format: 'date-time',
+                    nullable: true,
+                    description:
+                      'Optional future UTC expiry timestamp; null or omitted creates a non-expiring key.',
+                  },
+                  label: {
+                    type: 'string',
+                    maxLength: 80,
+                    nullable: true,
+                    description:
+                      'Optional key label (trimmed, at most 80 Unicode code points; blank or null stores null).',
+                  },
+                  description: {
+                    type: 'string',
+                    maxLength: 500,
+                    nullable: true,
+                    description:
+                      'Optional key description (trimmed, at most 500 Unicode code points; blank or null stores null).',
+                  },
+                },
+              },
+              example: {
+                key_type: 'live',
+                label: 'Production checkout',
+                description: 'Used by the checkout service',
+              },
+            },
+          },
+        },
         responses: {
           '201': {
-            description: 'Created key',
+            description: 'Created key with one-time plaintext secret and public metadata',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
           },
           ...consoleErrors,
+        },
+      },
+    },
+    '/v1/auth/keys/{id}': {
+      patch: {
+        operationId: 'updateApiKeyMetadata',
+        summary: 'Update API key metadata',
+        description:
+          'Partially update the label and/or description of an owned API key. Omitted fields preserve their stored values; explicit null or blank strings clear them to null. Rejects empty bodies, unknown fields, invalid types, and values exceeding 80 (label) or 500 (description) Unicode code points. Expiry, key material, revoked state, and owner remain unchanged. Missing and foreign keys both return 404 KEY_NOT_FOUND.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/CsrfToken' },
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                minProperties: 1,
+                properties: {
+                  label: {
+                    type: 'string',
+                    maxLength: 80,
+                    nullable: true,
+                    description:
+                      'Optional key label (trimmed, at most 80 Unicode code points; blank or null clears to null).',
+                  },
+                  description: {
+                    type: 'string',
+                    maxLength: 500,
+                    nullable: true,
+                    description:
+                      'Optional key description (trimmed, at most 500 Unicode code points; blank or null clears to null).',
+                  },
+                },
+              },
+              example: {
+                label: 'Production checkout',
+                description: 'Used by the checkout service',
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Updated public key metadata (neither plaintext secret nor hash)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyMetadata' },
+              },
+            },
+          },
+          '400': consoleErrors['400'],
+          '401': consoleErrors['401'],
+          '403': consoleErrors['403'],
+          '404': { $ref: '#/components/responses/Error' },
+          '415': { $ref: '#/components/responses/Error' },
+          '503': consoleErrors['503'],
         },
       },
     },

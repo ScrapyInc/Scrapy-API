@@ -19,9 +19,21 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   const response = await app.inject({ method: 'GET', url: '/openapi.json' });
   assert.equal(response.statusCode, 200);
   type Operation = {
+    operationId?: string;
     security?: Array<Record<string, string[]>>;
-    parameters?: Array<{ $ref?: string; name?: string }>;
-    responses?: Record<string, { headers?: Record<string, unknown>; $ref?: string }>;
+    parameters?: Array<{ $ref?: string; name?: string; in?: string }>;
+    requestBody?: {
+      required?: boolean;
+      content?: Record<string, { schema?: Record<string, unknown> }>;
+    };
+    responses?: Record<
+      string,
+      {
+        headers?: Record<string, unknown>;
+        $ref?: string;
+        content?: Record<string, { schema?: { $ref?: string } }>;
+      }
+    >;
   };
   const document = response.json<{
     info: { description: string };
@@ -122,6 +134,56 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     createKey?.parameters?.some((parameter) => parameter.$ref === '#/components/parameters/CsrfToken'),
     true
   );
+  const createKeySchema = createKey?.requestBody?.content?.['application/json']?.schema as
+    | { properties?: Record<string, { maxLength?: number; nullable?: boolean }> }
+    | undefined;
+  assert.equal(createKeySchema?.properties?.label?.maxLength, 80);
+  assert.equal(createKeySchema?.properties?.label?.nullable, true);
+  assert.equal(createKeySchema?.properties?.description?.maxLength, 500);
+  assert.equal(createKeySchema?.properties?.description?.nullable, true);
+
+  const listKeys = document.paths['/v1/auth/keys']?.get;
+  assert.equal(
+    listKeys?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/ApiKeyListResponse'
+  );
+  assert.ok(document.components.schemas?.ApiKeyListResponse);
+  const keyMetadataSchema = document.components.schemas?.ApiKeyMetadata as
+    | { required?: string[]; properties?: Record<string, { maxLength?: number; nullable?: boolean }> }
+    | undefined;
+  assert.equal(keyMetadataSchema?.required?.includes('label'), true);
+  assert.equal(keyMetadataSchema?.required?.includes('description'), true);
+  assert.equal(keyMetadataSchema?.properties?.label?.maxLength, 80);
+  assert.equal(keyMetadataSchema?.properties?.label?.nullable, true);
+  assert.equal(keyMetadataSchema?.properties?.description?.maxLength, 500);
+  assert.equal(keyMetadataSchema?.properties?.description?.nullable, true);
+
+  const updateKey = document.paths['/v1/auth/keys/{id}']?.patch;
+  assert.equal(updateKey?.operationId, 'updateApiKeyMetadata');
+  assert.deepEqual(updateKey?.security, [{ cookieAuth: [] }]);
+  assert.equal(
+    updateKey?.parameters?.some((parameter) => parameter.$ref === '#/components/parameters/CsrfToken'),
+    true
+  );
+  assert.equal(
+    updateKey?.parameters?.some((parameter) => parameter.name === 'id' && parameter.in === 'path'),
+    true
+  );
+  const updateKeySchema = updateKey?.requestBody?.content?.['application/json']?.schema as
+    | {
+        additionalProperties?: boolean;
+        minProperties?: number;
+        properties?: Record<string, { maxLength?: number; nullable?: boolean }>;
+      }
+    | undefined;
+  assert.equal(updateKeySchema?.additionalProperties, false);
+  assert.equal(updateKeySchema?.minProperties, 1);
+  assert.deepEqual(Object.keys(updateKeySchema?.properties ?? {}).sort(), ['description', 'label']);
+  assert.equal(
+    updateKey?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/ApiKeyMetadata'
+  );
+  assert.equal(updateKey?.responses?.['404']?.$ref, '#/components/responses/Error');
   assert.equal(JSON.stringify(document).includes('/v1/auth/login'), false);
   assert.equal(JSON.stringify(document).includes('/v1/auth/refresh'), false);
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['x-payment-mode']);
