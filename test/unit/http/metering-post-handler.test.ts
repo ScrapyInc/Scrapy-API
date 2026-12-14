@@ -19,6 +19,7 @@ const tier: Tier = {
   monthlySearchCap: null,
   creditPerSearch: 5,
   creditPerBatchQuery: 5,
+  monthlyPriceCents: 0,
   createdAt: new Date(),
 };
 

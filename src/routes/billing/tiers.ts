@@ -14,6 +14,7 @@ function toTierResponse(tier: Tier) {
     monthly_search_cap: tier.monthlySearchCap,
     credit_per_search: tier.creditPerSearch,
     credit_per_batch_query: tier.creditPerBatchQuery,
+    monthly_price_cents: tier.monthlyPriceCents,
   };
 }
 

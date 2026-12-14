@@ -592,3 +592,252 @@ test('BILLING_MOCK_TOPUP_ENABLED rejects any other value with ConfigError', () =
       error instanceof ConfigError && error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
   );
 });
+
+const paddleSandboxVars = {
+  PADDLE_SANDBOX_API_KEY: 'sandbox-api-key',
+  PADDLE_SANDBOX_CLIENT_TOKEN: 'sandbox-client-token',
+  PADDLE_SANDBOX_WEBHOOK_SECRET: 'sandbox-webhook-secret',
+  PADDLE_SANDBOX_STARTER_PRICE_ID: 'pri_sandbox_starter',
+  PADDLE_SANDBOX_PRO_PRICE_ID: 'pri_sandbox_pro',
+};
+
+const paddleLiveVars = {
+  PADDLE_LIVE_API_KEY: 'live-api-key',
+  PADDLE_LIVE_CLIENT_TOKEN: 'live-client-token',
+  PADDLE_LIVE_WEBHOOK_SECRET: 'live-webhook-secret',
+  PADDLE_LIVE_STARTER_PRICE_ID: 'pri_live_starter',
+  PADDLE_LIVE_PRO_PRICE_ID: 'pri_live_pro',
+};
+
+test('paddle config is disabled when PADDLE_CHECKOUT_ENVIRONMENT is unset', () => {
+  const config = loadConfig(baseEnv());
+  assert.equal(config.paddle.checkoutEnvironment, undefined);
+  assert.equal(config.paddle.subscriptionsEnabled, false);
+  assert.equal(config.paddle.sandbox, undefined);
+  assert.equal(config.paddle.live, undefined);
+});
+
+test('paddle config is disabled when PADDLE_CHECKOUT_ENVIRONMENT is empty', () => {
+  const config = loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: '' });
+  assert.equal(config.paddle.checkoutEnvironment, undefined);
+  assert.equal(config.paddle.subscriptionsEnabled, false);
+});
+
+test('paddle config accepts valid sandbox environment with full credentials', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    PADDLE_CHECKOUT_ENVIRONMENT: 'sandbox',
+    ...paddleSandboxVars,
+  });
+  assert.equal(config.paddle.checkoutEnvironment, 'sandbox');
+  assert.equal(config.paddle.subscriptionsEnabled, true);
+  assert.deepEqual(config.paddle.sandbox, {
+    apiKey: 'sandbox-api-key',
+    clientToken: 'sandbox-client-token',
+    webhookSecret: 'sandbox-webhook-secret',
+    starterPriceId: 'pri_sandbox_starter',
+    proPriceId: 'pri_sandbox_pro',
+  });
+  assert.equal(config.paddle.live, undefined);
+});
+
+test('paddle config accepts valid live environment with full credentials', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    PADDLE_CHECKOUT_ENVIRONMENT: 'live',
+    ...paddleLiveVars,
+  });
+  assert.equal(config.paddle.checkoutEnvironment, 'live');
+  assert.equal(config.paddle.subscriptionsEnabled, true);
+  assert.deepEqual(config.paddle.live, {
+    apiKey: 'live-api-key',
+    clientToken: 'live-client-token',
+    webhookSecret: 'live-webhook-secret',
+    starterPriceId: 'pri_live_starter',
+    proPriceId: 'pri_live_pro',
+  });
+  assert.equal(config.paddle.sandbox, undefined);
+});
+
+test('paddle config respects BILLING_SUBSCRIPTIONS_ENABLED=false', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    PADDLE_CHECKOUT_ENVIRONMENT: 'sandbox',
+    ...paddleSandboxVars,
+    BILLING_SUBSCRIPTIONS_ENABLED: 'false',
+  });
+  assert.equal(config.paddle.checkoutEnvironment, 'sandbox');
+  assert.equal(config.paddle.subscriptionsEnabled, false);
+  assert.deepEqual(config.paddle.sandbox, {
+    apiKey: 'sandbox-api-key',
+    clientToken: 'sandbox-client-token',
+    webhookSecret: 'sandbox-webhook-secret',
+    starterPriceId: 'pri_sandbox_starter',
+    proPriceId: 'pri_sandbox_pro',
+  });
+});
+
+test('paddle config rejects invalid PADDLE_CHECKOUT_ENVIRONMENT', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: 'staging' }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
+  );
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: 'production' }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
+  );
+});
+
+test('paddle config rejects partial sandbox credential group', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'sandbox',
+        PADDLE_SANDBOX_API_KEY: 'sandbox-api-key',
+        // missing other 4 vars
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_CLIENT_TOKEN'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_WEBHOOK_SECRET'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_STARTER_PRICE_ID'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+});
+
+test('paddle config rejects partial live credential group', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'live',
+        PADDLE_LIVE_API_KEY: 'live-api-key',
+        // missing other 4 vars
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('PADDLE_LIVE_CLIENT_TOKEN'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_WEBHOOK_SECRET'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_STARTER_PRICE_ID'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+});
+
+test('paddle config requires active environment credentials when subscriptions enabled', () => {
+  // sandbox selected but no sandbox credentials
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'sandbox',
+        BILLING_SUBSCRIPTIONS_ENABLED: 'true',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_API_KEY'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_CLIENT_TOKEN'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_WEBHOOK_SECRET'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_STARTER_PRICE_ID'));
+      assert.ok(error.missing.includes('PADDLE_SANDBOX_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+
+  // live selected but no live credentials
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'live',
+        BILLING_SUBSCRIPTIONS_ENABLED: 'true',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('PADDLE_LIVE_API_KEY'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_CLIENT_TOKEN'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_WEBHOOK_SECRET'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_STARTER_PRICE_ID'));
+      assert.ok(error.missing.includes('PADDLE_LIVE_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+});
+
+test('paddle config rejects duplicate starter and pro price IDs in sandbox', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'sandbox',
+        PADDLE_SANDBOX_API_KEY: 'k',
+        PADDLE_SANDBOX_CLIENT_TOKEN: 't',
+        PADDLE_SANDBOX_WEBHOOK_SECRET: 's',
+        PADDLE_SANDBOX_STARTER_PRICE_ID: 'pri_duplicate',
+        PADDLE_SANDBOX_PRO_PRICE_ID: 'pri_duplicate',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.invalid.includes('PADDLE_SANDBOX_STARTER_PRICE_ID'));
+      assert.ok(error.invalid.includes('PADDLE_SANDBOX_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+});
+
+test('paddle config rejects duplicate starter and pro price IDs in live', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PADDLE_CHECKOUT_ENVIRONMENT: 'live',
+        PADDLE_LIVE_API_KEY: 'k',
+        PADDLE_LIVE_CLIENT_TOKEN: 't',
+        PADDLE_LIVE_WEBHOOK_SECRET: 's',
+        PADDLE_LIVE_STARTER_PRICE_ID: 'pri_duplicate',
+        PADDLE_LIVE_PRO_PRICE_ID: 'pri_duplicate',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.invalid.includes('PADDLE_LIVE_STARTER_PRICE_ID'));
+      assert.ok(error.invalid.includes('PADDLE_LIVE_PRO_PRICE_ID'));
+      return true;
+    },
+  );
+});
+
+test('paddle config accepts inactive credential group without validation', () => {
+  // sandbox credentials provided but live is selected — sandbox group should be ignored
+  const config = loadConfig({
+    ...baseEnv(),
+    PADDLE_CHECKOUT_ENVIRONMENT: 'live',
+    ...paddleLiveVars,
+    ...paddleSandboxVars,
+  });
+  assert.equal(config.paddle.checkoutEnvironment, 'live');
+  assert.deepEqual(config.paddle.live, {
+    apiKey: 'live-api-key',
+    clientToken: 'live-client-token',
+    webhookSecret: 'live-webhook-secret',
+    starterPriceId: 'pri_live_starter',
+    proPriceId: 'pri_live_pro',
+  });
+  assert.equal(config.paddle.sandbox, undefined);
+});
+
+test('paddle config rejects invalid BILLING_SUBSCRIPTIONS_ENABLED value', () => {
+  for (const value of ['yes', 'no', '2', 'TRUE', 'FALSE', 'on', '']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), BILLING_SUBSCRIPTIONS_ENABLED: value }),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('BILLING_SUBSCRIPTIONS_ENABLED'),
+      `value: ${value}`,
+    );
+  }
+});
