@@ -33,6 +33,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 0,
     createdAt: new Date(),
   });
   tiers.set('paid_starter', {
@@ -42,6 +43,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 1000,
     createdAt: new Date(),
   });
   tiers.set('paid_pro', {
@@ -51,6 +53,7 @@ function createMockClient() {
     monthlySearchCap: null,
     creditPerSearch: 1,
     creditPerBatchQuery: 1,
+    monthlyPriceCents: 8000,
     createdAt: new Date(),
   });
 
@@ -62,6 +65,7 @@ function createMockClient() {
       monthly_search_cap: tier.monthlySearchCap,
       credit_per_search: tier.creditPerSearch,
       credit_per_batch_query: tier.creditPerBatchQuery,
+      monthly_price_cents: tier.monthlyPriceCents,
       created_at: tier.createdAt,
     };
   }
