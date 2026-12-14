@@ -333,3 +333,14 @@ test('GET /v1/usage returns 503 when Redis is unavailable', async () => {
     await cleanupBillingTestData(pool, email);
   }
 });
+
+test('POST /v1/billing/credits/mock-topup requires a session', async () => {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/billing/credits/mock-topup',
+    payload: { pack_id: 'pack_10usd' },
+  });
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+});

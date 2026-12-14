@@ -9,6 +9,7 @@ import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
+import { registerMockTopUp } from './mock-topup.ts';
 import { registerPacks } from './packs.ts';
 import { registerTiers } from './tiers.ts';
 import { registerTopUp } from './topup.ts';
@@ -38,6 +39,10 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDe
       csrf: createCsrfGuard(config.auth),
     };
     registerBalance(app, sessionRouteDeps);
+    registerMockTopUp(app, {
+      ...sessionRouteDeps,
+      mockTopUpEnabled: config.billing.mockTopUpEnabled,
+    });
     registerTransactions(app, sessionRouteDeps);
     registerUsage(app, {
       store: serviceStore,
