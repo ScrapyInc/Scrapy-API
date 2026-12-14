@@ -290,3 +290,74 @@ test('topUpCredits without a reference id generates a distinct reference per pur
   assert.notEqual(applied[0]!.referenceId, applied[1]!.referenceId);
   assert.equal(balances.get(USER.id), 20000);
 });
+
+test('mockTopUpCredits adds pack credits and returns matching TopUpResult totals', async () => {
+  const { store, balances } = createHarness({ initialBalance: 250 });
+  const service = createBillingService(store);
+
+  const result = await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_10usd' });
+
+  assert.deepEqual(result, {
+    developer_id: USER.id,
+    previous_balance: 250,
+    added_credits: 10000,
+    new_balance: 10250,
+    transaction_id: 'txn-1',
+  });
+  assert.equal(result.previous_balance + result.added_credits, result.new_balance);
+  assert.equal(balances.get(USER.id), 10250);
+});
+
+test('mockTopUpCredits writes mock_topup with mock:<uuid> when referenceId is omitted', async () => {
+  const { store, applied } = createHarness();
+  const service = createBillingService(store);
+
+  await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_50usd' });
+
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0]!.userId, USER.id);
+  assert.equal(applied[0]!.amount, 55000);
+  assert.equal(applied[0]!.reason, 'mock_topup');
+  assert.match(
+    applied[0]!.referenceId ?? '',
+    /^mock:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  );
+});
+
+test('mockTopUpCredits passes the exact referenceId when provided', async () => {
+  const { store, applied } = createHarness();
+  const service = createBillingService(store);
+
+  await service.mockTopUpCredits({
+    userId: USER.id,
+    packId: 'pack_100usd',
+    referenceId: '  console-topup-1  ',
+  });
+
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0]!.reason, 'mock_topup');
+  assert.equal(applied[0]!.referenceId, '  console-topup-1  ');
+});
+
+test('mockTopUpCredits rejects an unknown pack with 400 INVALID_PACK', async () => {
+  const { store, applied } = createHarness();
+  const service = createBillingService(store);
+
+  await assert.rejects(
+    () => service.mockTopUpCredits({ userId: USER.id, packId: 'pack_unknown' }),
+    expectHttpError(400, 'INVALID_PACK')
+  );
+  assert.equal(applied.length, 0);
+});
+
+test('mockTopUpCredits without referenceId generates distinct references across calls', async () => {
+  const { store, applied, balances } = createHarness();
+  const service = createBillingService(store);
+
+  await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_10usd' });
+  await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_10usd' });
+
+  assert.equal(applied.length, 2);
+  assert.notEqual(applied[0]!.referenceId, applied[1]!.referenceId);
+  assert.equal(balances.get(USER.id), 20000);
+});
