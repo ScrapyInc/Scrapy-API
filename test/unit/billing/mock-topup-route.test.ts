@@ -112,6 +112,7 @@ function createHarness(options: { mockTopUpEnabled?: boolean } = {}): MockTopUpH
           id: `tx-${randomUUID()}`,
           userId,
           amount,
+          amountCents: null,
           reason,
           referenceId,
           createdAt: NOW,

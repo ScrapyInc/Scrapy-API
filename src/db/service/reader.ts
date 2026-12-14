@@ -1,6 +1,16 @@
 import type pg from 'pg';
 
-import type { ServiceReader, User, ApiKey, Tier, CreditBalance, CreditTransaction, UserSession, ResolvedSession } from './types.ts';
+import type {
+  ServiceReader,
+  User,
+  ApiKey,
+  Tier,
+  CreditBalance,
+  CreditTransaction,
+  CreditTransactionReason,
+  UserSession,
+  ResolvedSession,
+} from './types.ts';
 import { camelizeRow } from '../rows.ts';
 import {
   asResolvedSession,
@@ -40,7 +50,20 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 }
 
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  return camelizeRow(row) as unknown as CreditTransaction;
+  const rawAmountCents = row.amount_cents;
+  const amountCents =
+    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+  const createdAt =
+    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+  return {
+    id: row.id as string,
+    userId: row.user_id as string,
+    amount: Number(row.amount),
+    amountCents,
+    reason: row.reason as CreditTransactionReason,
+    referenceId: (row.reference_id as string | null | undefined) ?? null,
+    createdAt,
+  };
 }
 
 export class PgReader implements ServiceReader {
@@ -128,14 +151,15 @@ export class PgReader implements ServiceReader {
   async addCreditTransaction(
     userId: string,
     amount: number,
-    reason: 'topup' | 'x402_topup' | 'api_call',
-    referenceId: string | null
+    reason: CreditTransactionReason,
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditTransaction> {
     const result = await this.client.query(
-      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, amount, reason, reference_id, created_at`,
-      [userId, amount, reason, referenceId]
+      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+      [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
   }
@@ -150,7 +174,7 @@ export class PgReader implements ServiceReader {
     offset: number
   ): Promise<CreditTransaction[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, amount, reason, reference_id, created_at
+      `SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [userId, limit, offset]
