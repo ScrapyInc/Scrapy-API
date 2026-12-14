@@ -111,7 +111,7 @@ export class PgReader implements ServiceReader {
 
   async findAllTiers(): Promise<Tier[]> {
     const result = await this.client.query(
-      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, created_at
+      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents, created_at
        FROM tiers
        ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'paid_starter' THEN 2 WHEN 'paid_pro' THEN 3 ELSE 4 END, id`
     );
@@ -120,7 +120,7 @@ export class PgReader implements ServiceReader {
 
   async findTierById(id: string): Promise<Tier | null> {
     const result = await this.client.query(
-      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, created_at
+      `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents, created_at
        FROM tiers WHERE id = $1`,
       [id]
     );

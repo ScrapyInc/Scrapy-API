@@ -9,8 +9,12 @@ CREATE TABLE IF NOT EXISTS tiers (
   monthly_search_cap INTEGER,         -- null = unlimited
   credit_per_search INTEGER NOT NULL DEFAULT 1,
   credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
+  monthly_price_cents INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Idempotent column addition for existing installations
+ALTER TABLE tiers ADD COLUMN IF NOT EXISTS monthly_price_cents INTEGER NOT NULL DEFAULT 0;
 
 -- Users who sign up for the platform
 CREATE TABLE IF NOT EXISTS users (
@@ -109,7 +113,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_hash TEXT NOT NULL,                 -- HMAC-SHA256(secret, API_KEY_PEPPER). Deterministic; NOT a password hash.
   is_active BOOLEAN NOT NULL DEFAULT true,
   revoked_at TIMESTAMPTZ,
-  expires_at TIMESTAMPTZ,                 -- null = no expiration, key lasts until revoked
+  expires_at TIMESTAMPTZ,                 -- null = no expiration, key lasts until re-revoked
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   label TEXT,                             -- optional display name, max 80 code points, null = none
   description TEXT,                       -- optional note, max 500 code points, null = none
@@ -171,9 +175,15 @@ CREATE TABLE IF NOT EXISTS sandbox_payments (
 );
 
 -- Seed tiers
-INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
+INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents)
 VALUES
-  ('free', 'Free', 100, NULL, 1, 1),
-  ('paid_starter', 'Starter', 10000, NULL, 1, 1),
-  ('paid_pro', 'Pro', NULL, NULL, 1, 1)
-ON CONFLICT (id) DO NOTHING;
+  ('free', 'Free', 100, NULL, 1, 1, 0),
+  ('paid_starter', 'Starter', 10000, NULL, 1, 1, 1000),
+  ('paid_pro', 'Pro', NULL, NULL, 1, 1, 8000)
+ON CONFLICT (id) DO UPDATE SET
+  name = EXCLUDED.name,
+  daily_search_cap = EXCLUDED.daily_search_cap,
+  monthly_search_cap = EXCLUDED.monthly_search_cap,
+  credit_per_search = EXCLUDED.credit_per_search,
+  credit_per_batch_query = EXCLUDED.credit_per_batch_query,
+  monthly_price_cents = EXCLUDED.monthly_price_cents;
