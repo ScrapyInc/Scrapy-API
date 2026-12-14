@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -467,5 +468,152 @@ test('billing summary includes just-committed purchases and isolates accounts', 
     }
   } finally {
     await stagingApp.close();
+  }
+});
+
+test('billing history shares the summary window with exact counts, stable order, and account isolation', async () => {
+  const userA = await store.createUser(`billing-history-a-${process.pid}@example.com`, null);
+  const userB = await store.createUser(`billing-history-b-${process.pid}@example.com`, null);
+  const sessions = new SessionService(store);
+  const sessionA = await sessions.issue({
+    userId: userA.id,
+    securityVersion: userA.securityVersion,
+    signInMethod: 'password',
+  });
+  const sessionB = await sessions.issue({
+    userId: userB.id,
+    securityVersion: userB.securityVersion,
+    signInMethod: 'password',
+  });
+  const config = createTestConfig({ databaseUrl: catalogUrl, serviceDatabaseUrl: serviceUrl });
+  const now = new Date();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+  const tiedAt = at(-1000);
+  const ids = {
+    newest: '10000000-0000-4000-8000-000000000009',
+    tieHigh: '10000000-0000-4000-8000-000000000003',
+    tieMiddle: '10000000-0000-4000-8000-000000000002',
+    tieLow: '10000000-0000-4000-8000-000000000001',
+  };
+  const fixedApp = buildApp({
+    config,
+    logger,
+    servicePool,
+    serviceStore: store,
+    now: () => now,
+  });
+  const insert = (
+    id: string,
+    userId: string,
+    amount: number,
+    reason: string,
+    cents: number | null,
+    createdAt: Date
+  ) =>
+    servicePool.query(
+      `INSERT INTO credit_transactions (id, user_id, amount, amount_cents, reason, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, userId, amount, cents, reason, createdAt]
+    );
+  const headersA = { cookie: `${sessionCookieName(config.auth)}=${sessionA.secret}` };
+  const headersB = { cookie: `${sessionCookieName(config.auth)}=${sessionB.secret}` };
+  interface HistoryBody {
+    period: string;
+    as_of: string;
+    transactions: Array<{
+      id: string;
+      amount: number;
+      amount_cents: number | null;
+      reason: string;
+      created_at: string;
+    }>;
+    limit: number;
+    offset: number;
+    total: number;
+    has_more: boolean;
+  }
+  const readHistory = async (headers: Record<string, string>, query: string): Promise<HistoryBody> => {
+    const response = await fixedApp.inject({
+      method: 'GET',
+      url: `/v1/billing/transactions${query}`,
+      headers,
+    });
+    assert.equal(response.statusCode, 200, query);
+    assert.equal(response.headers['cache-control'], 'no-store', query);
+    return response.json<HistoryBody>();
+  };
+
+  try {
+    await insert(ids.newest, userA.id, -7, 'api_call', null, at(-1));
+    await insert(ids.tieHigh, userA.id, -30, 'api_call', null, tiedAt);
+    await insert(ids.tieMiddle, userA.id, -20, 'api_call', null, tiedAt);
+    await insert(ids.tieLow, userA.id, -10, 'api_call', null, tiedAt);
+    // Inclusive 30d start; one millisecond earlier belongs only to wider windows.
+    await insert(randomUUID(), userA.id, 10000, 'topup', 1000, at(-30 * dayMs));
+    await insert(randomUUID(), userA.id, 55000, 'mock_topup', 5000, at(-30 * dayMs - 1));
+    await insert(randomUUID(), userB.id, 10000, 'topup', 99999, at(-1));
+    await insert(randomUUID(), userB.id, -9999, 'api_call', null, tiedAt);
+
+    const summary = await fixedApp.inject({
+      method: 'GET',
+      url: '/v1/billing/summary?period=30d',
+      headers: headersA,
+    });
+    assert.equal(summary.statusCode, 200);
+    const summaryCutoff = summary.json<{ as_of: string }>().as_of;
+    assert.equal(summaryCutoff, now.toISOString());
+
+    // History reuses the summary cutoff and reports the exact count for the window.
+    const firstPage = await readHistory(
+      headersA,
+      `?period=30d&as_of=${encodeURIComponent(summaryCutoff)}&limit=2&offset=0`
+    );
+    assert.equal(firstPage.period, '30d');
+    assert.equal(firstPage.as_of, summaryCutoff);
+    assert.equal(firstPage.total, 5);
+    assert.equal(firstPage.has_more, true);
+    assert.deepEqual(
+      firstPage.transactions.map((row) => row.id),
+      [ids.newest, ids.tieHigh]
+    );
+    assert.deepEqual(firstPage.transactions[0]?.amount_cents, null);
+
+    const secondPage = await readHistory(headersA, '?limit=2&offset=2');
+    assert.equal(secondPage.total, 5);
+    assert.equal(secondPage.has_more, true);
+    assert.deepEqual(
+      secondPage.transactions.map((row) => row.id),
+      [ids.tieMiddle, ids.tieLow]
+    );
+
+    const lastPage = await readHistory(headersA, '?limit=2&offset=4');
+    assert.equal(lastPage.total, 5);
+    assert.equal(lastPage.has_more, false);
+    assert.equal(lastPage.transactions.length, 1);
+    assert.equal(lastPage.transactions[0]?.reason, 'topup');
+    assert.equal(lastPage.transactions[0]?.amount_cents, 1000);
+
+    // Past the end the exact total still comes back with an empty page.
+    const pastEnd = await readHistory(headersA, '?offset=99');
+    assert.equal(pastEnd.total, 5);
+    assert.deepEqual(pastEnd.transactions, []);
+    assert.equal(pastEnd.has_more, false);
+
+    // The wider window gains exactly the earlier purchase.
+    const wider = await readHistory(headersA, '?period=60d');
+    assert.equal(wider.total, 6);
+    assert.equal(wider.transactions.at(-1)?.reason, 'mock_topup');
+
+    // Another account never sees A's rows, and A's count stays unchanged.
+    const otherAccount = await readHistory(headersB, '');
+    assert.equal(otherAccount.total, 2);
+    assert.deepEqual(
+      otherAccount.transactions.map((row) => row.reason),
+      ['topup', 'api_call']
+    );
+    assert.equal((await readHistory(headersA, '?period=60d')).total, 6);
+  } finally {
+    await fixedApp.close();
   }
 });
