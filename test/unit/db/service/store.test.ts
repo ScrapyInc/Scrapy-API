@@ -69,6 +69,7 @@ interface MockCreditTransaction {
   amount: number;
   reason: 'topup' | 'x402_topup' | 'api_call';
   referenceId: string | null;
+  apiKeyId: string | null;
   createdAt: Date;
 }
 
@@ -156,6 +157,7 @@ function createMockPool() {
       amount: txn.amount,
       reason: txn.reason,
       reference_id: txn.referenceId,
+      api_key_id: txn.apiKeyId,
       created_at: txn.createdAt,
     };
   }
@@ -282,7 +284,7 @@ query(sql: string, params?: any[]) {
         return { rows: [toDbApiKey(apiKey)] };
       }
 
-      // Metered ledger entries use a literal reason and three parameters.
+      // Metered ledger entries use a literal reason.
       if (
         normalizedSql.includes('insert into credit_transactions') &&
         normalizedSql.includes("'api_call'")
@@ -297,6 +299,7 @@ query(sql: string, params?: any[]) {
           amount,
           reason: 'api_call',
           referenceId,
+          apiKeyId: params?.[3],
           createdAt: new Date(),
         };
         const existing = creditTransactions.get(userId) ?? [];
@@ -320,6 +323,7 @@ query(sql: string, params?: any[]) {
           amount,
           reason,
           referenceId,
+          apiKeyId: null,
           createdAt: now,
         };
         const existing = creditTransactions.get(userId) ?? [];
@@ -667,7 +671,8 @@ test('PgServiceStore.deductCreditsWithLedger charges once per request id', async
   const user = await store.createUser('meter@example.com', 'hashed-password');
   await store.updateCreditBalance(user.id, 10);
 
-  const result = await store.deductCreditsWithLedger(user.id, 3, 'request-1');
+  const key = await store.createApiKey(user.id, 'meterkey', 'live', 'abcd', 'hash', null);
+  const result = await store.deductCreditsWithLedger(user.id, 3, 'request-1', key.id);
 
   assert.deepEqual(result, { newBalance: 7, duplicate: false });
   const balance = await store.withSnapshot((reader) => reader.getCreditBalance(user.id));
@@ -679,8 +684,9 @@ test('PgServiceStore.deductCreditsWithLedger charges once per request id', async
   assert.equal(transactions[0]?.amount, -3);
   assert.equal(transactions[0]?.reason, 'api_call');
   assert.equal(transactions[0]?.referenceId, 'request-1');
+  assert.equal(transactions[0]?.apiKeyId, key.id);
 
-  const replay = await store.deductCreditsWithLedger(user.id, 3, 'request-1');
+  const replay = await store.deductCreditsWithLedger(user.id, 3, 'request-1', key.id);
   assert.deepEqual(replay, { newBalance: 7, duplicate: true });
   const replayedTransactions = await store.withSnapshot(
     (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
@@ -695,7 +701,7 @@ test('PgServiceStore.deductCreditsWithLedger refuses to overdraw the balance', a
   await store.updateCreditBalance(user.id, 2);
 
   await assert.rejects(
-    () => store.deductCreditsWithLedger(user.id, 3, 'request-2'),
+    () => store.deductCreditsWithLedger(user.id, 3, 'request-2', null),
     (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS'
   );
 

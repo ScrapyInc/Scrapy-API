@@ -82,6 +82,7 @@ function createMockClient() {
       amount_cents: row.amountCents === null ? null : String(row.amountCents),
       reason: row.reason,
       reference_id: row.referenceId,
+      api_key_id: null,
       created_at: row.createdAt,
     };
   }
@@ -156,6 +157,7 @@ function createMockClient() {
                 amount_cents: null,
                 reason: null,
                 reference_id: null,
+                api_key_id: null,
                 created_at: null,
               },
             ],

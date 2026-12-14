@@ -64,7 +64,7 @@ function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
     amountCents,
     reason: row.reason as CreditTransactionReason,
     referenceId: (row.reference_id as string | null | undefined) ?? null,
-    apiKeyId: (row.api_key_id as string | null) ?? null,
+    apiKeyId: row.api_key_id as string | null,
     createdAt,
   };
 }
@@ -161,7 +161,7 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
       [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
@@ -177,7 +177,7 @@ export class PgReader implements ServiceReader {
     offset: number
   ): Promise<CreditTransaction[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+      `SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [userId, limit, offset]
@@ -221,7 +221,7 @@ export class PgReader implements ServiceReader {
   ): Promise<BillingTransactionPage> {
     const result = await this.client.query(
       `WITH filtered AS (
-         SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+         SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
          FROM credit_transactions
          WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
        ),

@@ -473,7 +473,8 @@ export interface ServiceStore {
   deductCreditsWithLedger(
     userId: string,
     amount: number,
-    referenceId: string
+    referenceId: string,
+    apiKeyId: string | null
   ): Promise<CreditDeductionResult>;
   applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
   createSession(input: NewSession): Promise<UserSession>;

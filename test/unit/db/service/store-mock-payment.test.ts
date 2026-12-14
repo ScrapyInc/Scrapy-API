@@ -174,6 +174,7 @@ function createMockPool() {
               amount_cents: transaction.amountCents,
               reason: transaction.reason,
               reference_id: transaction.referenceId,
+              api_key_id: null,
               created_at: new Date(),
             },
           ],

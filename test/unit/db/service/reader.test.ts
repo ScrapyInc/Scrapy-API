@@ -136,6 +136,7 @@ function createMockClient() {
       amount: txn.amount,
       reason: txn.reason,
       reference_id: txn.referenceId,
+      api_key_id: null,
       created_at: txn.createdAt,
     };
   }
