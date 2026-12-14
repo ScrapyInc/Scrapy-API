@@ -126,14 +126,15 @@ test('inbox leases use an atomic lock and token, and mutations report lost owner
   const token = randomUUID();
   const { store, queries } = mockStore([{}, {}, { rowCount: 1 }]);
   await assert.rejects(store.leaseDuePaddleEvents(3, token, 0, now), RangeError);
-  assert.deepEqual(await store.leaseDuePaddleEvents(3, token, 5000, now), []);
+  assert.deepEqual(await store.leaseDuePaddleEvents(3, token, 5000, now, 'sandbox'), []);
   assert.equal(await store.markPaddleEventProcessed('live', 'evt_1', token, now), false);
   assert.equal(await store.releasePaddleEventForRetry('sandbox', 'evt_1', token, now), true);
 
   const [lease, processed, retry] = queries;
   assert.match(lease!.sql, /processed_at IS NULL AND available_at <= \$1 AND \(lease_until IS NULL OR lease_until <= \$1\)/);
   assert.match(lease!.sql, /FOR UPDATE SKIP LOCKED.*UPDATE paddle_event_inbox.*attempts = inbox.attempts \+ 1/);
-  assert.deepEqual(lease?.params, [now, 3, token, new Date(now.getTime() + 5000)]);
+  assert.match(lease!.sql, /\(\$5::text IS NULL OR environment = \$5\)/);
+  assert.deepEqual(lease?.params, [now, 3, token, new Date(now.getTime() + 5000), 'sandbox']);
   assert.match(processed!.sql, /WHERE environment = \$1 AND event_id = \$2 AND lease_token = \$3 AND processed_at IS NULL/);
   assert.match(retry!.sql, /WHERE environment = \$1 AND event_id = \$2 AND lease_token = \$3 AND processed_at IS NULL/);
   assert.deepEqual(processed?.params, ['live', 'evt_1', token, now]);

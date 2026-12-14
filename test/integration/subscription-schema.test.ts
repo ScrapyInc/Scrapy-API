@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 
+import { createPaddleProjector } from '../../src/billing/paddle-projection.ts';
+import { runBillingWorkerTick } from '../../src/billing/paddle-worker.ts';
 import { PgPaddleStore } from '../../src/db/service/paddle-store.ts';
 import type { SubscriptionProjection } from '../../src/db/service/paddle-store.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
@@ -267,4 +269,71 @@ test('inbox deduplicates by environment, skips locked rows and fences stale ackn
   assert.equal(await store.markPaddleEventProcessed('sandbox', event.eventId, finalToken, retryAt), true);
   assert.equal(await store.markPaddleEventProcessed('sandbox', event.eventId, finalToken, retryAt), false);
   assert.deepEqual(await store.leaseDuePaddleEvents(1, randomUUID(), 1000, retryAt), []);
+});
+
+test('competing worker ticks reconcile a due checkout once and persist both tiers', async () => {
+  const now = new Date('2025-12-01T00:00:00Z');
+  const endsAt = new Date('2026-01-01T00:00:00Z');
+  const userId = await createUser();
+  const reference = randomUUID();
+  const intent = await store.createCheckoutIntent({
+    userId, environment: 'sandbox', priceId: 'pri_starter', providerReference: reference, reconcileAt: now,
+  });
+  assert.ok(intent);
+  await store.updateCheckoutIntent(userId, intent.id, {
+    customerId: 'ctm_worker', transactionId: 'txn_worker', confirmationPending: true,
+  });
+
+  let paddleReads = 0;
+  const projector = createPaddleProjector({
+    config: {
+      checkoutEnvironment: 'sandbox', subscriptionsEnabled: true,
+      sandbox: {
+        apiKey: 'test-key', clientToken: 'test-token', webhookSecret: 'test-secret',
+        starterPriceId: 'pri_starter', proPriceId: 'pri_pro',
+      },
+    },
+    store,
+    now: () => now,
+    reader: {
+      environment: 'sandbox',
+      async readSubscription() { assert.fail('Checkout should use the transaction'); },
+      async readCheckout(scope) {
+        paddleReads += 1;
+        assert.equal(scope.transactionId, 'txn_worker');
+        return {
+          canceled: null,
+          subscription: {
+            environment: 'sandbox', customerId: 'ctm_worker', subscriptionId: 'sub_worker', status: 'active',
+            priceId: 'pri_starter', tierId: 'paid_starter', billingPeriod: { startsAt: now, endsAt },
+            cancellationAt: null, scheduledPauseAt: null, pendingDowngrade: null, upgradeReference: null,
+            checkout: { id: 'txn_worker', customerId: 'ctm_worker', priceId: 'pri_starter', reference },
+            payments: [{ id: 'txn_worker', tierId: 'paid_starter', period: { startsAt: now, endsAt }, origin: 'api' }],
+            renewalFailures: [],
+          },
+        };
+      },
+    },
+  });
+  const deps = {
+    environment: 'sandbox' as const, store, projector, now: () => now,
+    logger: { warn: () => assert.fail('Worker reconciliation failed') },
+  };
+  await Promise.all([runBillingWorkerTick(deps), runBillingWorkerTick(deps)]);
+  assert.equal(paddleReads, 1);
+  const projected = await store.getSubscriptionByUserId(userId);
+  assert.ok(projected);
+  assert.equal(projected.tierId, 'paid_starter');
+  assert.equal(projected.projectionVersion, 1);
+  assert.equal(await store.getOpenCheckoutIntent(userId), null);
+  const { rows } = await pool.query('SELECT tier_id FROM users WHERE id = $1', [userId]);
+  assert.equal(rows[0]?.tier_id, 'paid_starter');
+
+  const nextAttempt = new Date(endsAt.getTime() + 60_000);
+  const claims = await Promise.all([
+    store.claimDueSubscriptionReconciliation(projected, endsAt, nextAttempt),
+    store.claimDueSubscriptionReconciliation(projected, endsAt, nextAttempt),
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  assert.deepEqual((await store.getSubscriptionByUserId(userId))?.reconcileAt, nextAttempt);
 });

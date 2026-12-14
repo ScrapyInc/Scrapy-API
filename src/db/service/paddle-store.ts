@@ -41,14 +41,16 @@ export interface PaddleStore {
   applyProjectedSubscription(
     userId: string, expectedVersion: number, projection: SubscriptionProjection,
   ): Promise<UserSubscription | null>;
-  listDueSubscriptionReconciliations(now: Date, limit: number): Promise<UserSubscription[]>;
+  listDueSubscriptionReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<UserSubscription[]>;
+  claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean>;
 
   getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null>;
   /** Returns null if the user already has an open intent. */
   createCheckoutIntent(input: NewCheckoutIntent): Promise<PaddleCheckoutIntent | null>;
   updateCheckoutIntent(userId: string, id: string, patch: CheckoutIntentPatch): Promise<PaddleCheckoutIntent | null>;
   closeCheckoutIntent(userId: string, id: string, now: Date): Promise<PaddleCheckoutIntent | null>;
-  listDueCheckoutIntentReconciliations(now: Date, limit: number): Promise<PaddleCheckoutIntent[]>;
+  listDueCheckoutIntentReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<PaddleCheckoutIntent[]>;
+  claimDueCheckoutIntentReconciliation(row: PaddleCheckoutIntent, now: Date, nextAt: Date): Promise<boolean>;
 
   getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null>;
   upsertUpgrade(input: NewPaddleUpgrade): Promise<PaddleUpgrade>;
@@ -62,7 +64,9 @@ export interface PaddleStore {
   ): Promise<PaddleDowngrade | null>;
 
   enqueuePaddleEvent(input: NewPaddleEvent): Promise<{ inserted: boolean }>;
-  leaseDuePaddleEvents(limit: number, leaseToken: string, leaseDurationMs: number, now: Date): Promise<PaddleEventInboxRow[]>;
+  leaseDuePaddleEvents(
+    limit: number, leaseToken: string, leaseDurationMs: number, now: Date, environment?: PaddleEnvironment,
+  ): Promise<PaddleEventInboxRow[]>;
   markPaddleEventProcessed(environment: PaddleEnvironment, eventId: string, leaseToken: string, now: Date): Promise<boolean>;
   releasePaddleEventForRetry(
     environment: PaddleEnvironment, eventId: string, leaseToken: string, nextAvailableAt: Date,
@@ -220,12 +224,22 @@ export class PgPaddleStore implements PaddleStore {
     });
   }
 
-  async listDueSubscriptionReconciliations(now: Date, limit: number): Promise<UserSubscription[]> {
+  async listDueSubscriptionReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<UserSubscription[]> {
     const { rows } = await this.db.query<UserSubscription>(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions
-       WHERE reconcile_at <= $1 ORDER BY reconcile_at, user_id LIMIT $2`, [now, limit],
+       WHERE reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
+       ORDER BY reconcile_at, user_id LIMIT $2`, [now, limit, environment],
     );
     return rows;
+  }
+
+  async claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean> {
+    const result = await this.db.query(
+      `UPDATE user_subscriptions SET reconcile_at = $4
+       WHERE user_id = $1 AND projection_version = $2 AND reconcile_at <= $3`,
+      [row.userId, row.projectionVersion, now, nextAt],
+    );
+    return result.rowCount === 1;
   }
 
   async getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null> {
@@ -277,12 +291,22 @@ export class PgPaddleStore implements PaddleStore {
     return rows[0] ?? null;
   }
 
-  async listDueCheckoutIntentReconciliations(now: Date, limit: number): Promise<PaddleCheckoutIntent[]> {
+  async listDueCheckoutIntentReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<PaddleCheckoutIntent[]> {
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents
-       WHERE closed_at IS NULL AND reconcile_at <= $1 ORDER BY reconcile_at, id LIMIT $2`, [now, limit],
+       WHERE closed_at IS NULL AND reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
+       ORDER BY reconcile_at, id LIMIT $2`, [now, limit, environment],
     );
     return rows;
+  }
+
+  async claimDueCheckoutIntentReconciliation(row: PaddleCheckoutIntent, now: Date, nextAt: Date): Promise<boolean> {
+    const result = await this.db.query(
+      `UPDATE paddle_checkout_intents SET reconcile_at = $4
+       WHERE user_id = $1 AND id = $2 AND closed_at IS NULL AND reconcile_at <= $3`,
+      [row.userId, row.id, now, nextAt],
+    );
+    return result.rowCount === 1;
   }
 
   async getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null> {
@@ -379,7 +403,7 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async leaseDuePaddleEvents(
-    limit: number, leaseToken: string, leaseDurationMs: number, now: Date,
+    limit: number, leaseToken: string, leaseDurationMs: number, now: Date, environment?: PaddleEnvironment,
   ): Promise<PaddleEventInboxRow[]> {
     const leaseUntil = new Date(now.getTime() + leaseDurationMs);
     if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0 || !Number.isFinite(leaseUntil.getTime())) {
@@ -391,6 +415,7 @@ export class PgPaddleStore implements PaddleStore {
          SELECT environment, event_id FROM paddle_event_inbox
          WHERE processed_at IS NULL AND available_at <= $1
            AND (lease_until IS NULL OR lease_until <= $1)
+           AND ($5::text IS NULL OR environment = $5)
          ORDER BY available_at, received_at, environment, event_id
          LIMIT $2 FOR UPDATE SKIP LOCKED
        ), leased AS (
@@ -403,7 +428,7 @@ export class PgPaddleStore implements PaddleStore {
               payload, received_at AS "receivedAt", available_at AS "availableAt", attempts,
               lease_token AS "leaseToken", lease_until AS "leaseUntil", processed_at AS "processedAt"
        FROM leased ORDER BY available_at, received_at, environment, event_id`,
-      [now, limit, leaseToken, leaseUntil],
+      [now, limit, leaseToken, leaseUntil, environment],
     );
     return rows;
   }
