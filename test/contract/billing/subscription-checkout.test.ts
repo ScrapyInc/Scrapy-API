@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import type pg from 'pg';
 
-import { buildApp, type PaddleAppDeps } from '../../../src/app.ts';
+import { buildApp } from '../../../src/app.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
