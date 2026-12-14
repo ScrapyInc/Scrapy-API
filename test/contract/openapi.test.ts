@@ -261,5 +261,199 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(JSON.stringify(document).includes('/v1/auth/login'), false);
   assert.equal(JSON.stringify(document).includes('/v1/auth/refresh'), false);
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['x-payment-mode']);
+
+  // --- Waves 1-6 billing endpoints ---
+  const newBillingPaths = [
+    ['/v1/billing/key-usage', 'get'],
+    ['/v1/billing/subscription', 'get'],
+    ['/v1/billing/subscription/checkout', 'post'],
+    ['/v1/billing/subscription/checkout/verify', 'post'],
+    ['/v1/billing/subscription/upgrade/preview', 'post'],
+    ['/v1/billing/subscription/upgrade/confirm', 'post'],
+    ['/v1/billing/subscription/downgrade', 'post'],
+    ['/v1/billing/subscription/cancel', 'post'],
+    ['/v1/billing/subscription/resume', 'post'],
+    ['/v1/billing/subscription/portal', 'post'],
+    ['/v1/billing/webhooks/paddle/{environment}', 'post'],
+  ] as const;
+  for (const [path, method] of newBillingPaths) {
+    assert.ok(
+      typeof document.paths[path]?.[method] === 'object',
+      `${method.toUpperCase()} ${path} is documented`,
+    );
+  }
+
+  // Session-only reads carry cookieAuth and no-store semantics.
+  for (const path of ['/v1/billing/key-usage', '/v1/billing/subscription']) {
+    assert.deepEqual(
+      document.paths[path]?.get?.security,
+      [{ cookieAuth: [] }],
+      `${path} GET is session-only`,
+    );
+  }
+
+  // Session + CSRF mutations.
+  const csrfMutationPaths = [
+    '/v1/billing/subscription/checkout',
+    '/v1/billing/subscription/checkout/verify',
+    '/v1/billing/subscription/upgrade/preview',
+    '/v1/billing/subscription/upgrade/confirm',
+    '/v1/billing/subscription/downgrade',
+    '/v1/billing/subscription/cancel',
+    '/v1/billing/subscription/resume',
+    '/v1/billing/subscription/portal',
+  ];
+  for (const path of csrfMutationPaths) {
+    const operation = document.paths[path]?.post;
+    assert.ok(operation, `${path} POST is documented`);
+    assert.deepEqual(operation?.security, [{ cookieAuth: [] }], `${path} is session-only`);
+    assert.equal(
+      operation?.parameters?.some((parameter) => parameter.$ref === '#/components/parameters/CsrfToken'),
+      true,
+      `${path} requires X-CSRF-Token`,
+    );
+  }
+
+  // Paddle webhook is public, signed, and acknowledges receipt.
+  const webhook = document.paths['/v1/billing/webhooks/paddle/{environment}']?.post;
+  assert.ok(webhook, 'POST /v1/billing/webhooks/paddle/{environment} is documented');
+  assert.equal(webhook?.security, undefined, 'Paddle webhook is public');
+  assert.equal(
+    webhook?.parameters?.some((parameter) => parameter.name === 'environment' && parameter.in === 'path'),
+    true,
+    'webhook documents the environment path parameter',
+  );
+  assert.equal(
+    webhook?.parameters?.some((parameter) => parameter.name === 'Paddle-Signature' && parameter.in === 'header'),
+    true,
+    'webhook documents the Paddle-Signature header',
+  );
+  const webhookSchema = webhook?.responses?.['200']?.content?.['application/json']?.schema as
+    | { required?: string[]; properties?: { received?: { const?: boolean } } }
+    | undefined;
+  assert.deepEqual(webhookSchema?.required, ['received']);
+  assert.equal(webhookSchema?.properties?.received?.const, true);
+
+  // GET /v1/billing/key-usage query params and response schema.
+  const keyUsage = document.paths['/v1/billing/key-usage']?.get;
+  const keyUsageParameters = (keyUsage?.parameters ?? []).map((parameter) => parameter.name ?? '');
+  assert.deepEqual(keyUsageParameters, ['period', 'as_of']);
+  assert.equal(
+    keyUsage?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/KeyUsageResponse',
+  );
+
+  // GET /v1/billing/subscription response schema.
+  const subscription = document.paths['/v1/billing/subscription']?.get;
+  assert.equal(
+    subscription?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+
+  // POST /v1/billing/subscription/checkout body and response schema.
+  const checkout = document.paths['/v1/billing/subscription/checkout']?.post;
+  const checkoutBody = checkout?.requestBody?.content?.['application/json']?.schema as
+    | { required?: string[]; properties?: { tier_id?: { enum?: string[] } } }
+    | undefined;
+  assert.deepEqual(checkoutBody?.required, ['tier_id']);
+  assert.deepEqual(checkoutBody?.properties?.tier_id?.enum, ['paid_starter', 'paid_pro']);
+  assert.equal(
+    checkout?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/CheckoutStartResult',
+  );
+
+  // POST /v1/billing/subscription/checkout/verify body shape.
+  const verify = document.paths['/v1/billing/subscription/checkout/verify']?.post;
+  const verifyBody = verify?.requestBody?.content?.['application/json']?.schema as
+    | { properties?: { intent_id?: { format?: string }; transaction_id?: { type?: string } } }
+    | undefined;
+  assert.deepEqual(Object.keys(verifyBody?.properties ?? {}).sort(), ['intent_id', 'transaction_id']);
+  assert.equal(verifyBody?.properties?.intent_id?.format, 'uuid');
+  assert.equal(
+    verify?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+
+  // POST /v1/billing/subscription/upgrade/preview response schema.
+  const preview = document.paths['/v1/billing/subscription/upgrade/preview']?.post;
+  assert.equal(
+    preview?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/UpgradePreview',
+  );
+
+  // POST /v1/billing/subscription/upgrade/confirm body and response schema.
+  const confirm = document.paths['/v1/billing/subscription/upgrade/confirm']?.post;
+  const confirmBody = confirm?.requestBody?.content?.['application/json']?.schema as
+    | { required?: string[]; properties?: { id?: { format?: string } } }
+    | undefined;
+  assert.deepEqual(confirmBody?.required, ['id']);
+  assert.equal(confirmBody?.properties?.id?.format, 'uuid');
+  assert.equal(
+    confirm?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+
+  // POST /v1/billing/subscription/downgrade body and response schema.
+  const downgrade = document.paths['/v1/billing/subscription/downgrade']?.post;
+  const downgradeBody = downgrade?.requestBody?.content?.['application/json']?.schema as
+    | { required?: string[]; properties?: { effective_at?: { format?: string } } }
+    | undefined;
+  assert.deepEqual(downgradeBody?.required, ['effective_at']);
+  assert.equal(downgradeBody?.properties?.effective_at?.format, 'date-time');
+  assert.equal(
+    downgrade?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+
+  // POST /v1/billing/subscription/{cancel,resume,portal} response schemas.
+  assert.equal(
+    document.paths['/v1/billing/subscription/cancel']?.post?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+  assert.equal(
+    document.paths['/v1/billing/subscription/resume']?.post?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/SubscriptionView',
+  );
+  const portal = document.paths['/v1/billing/subscription/portal']?.post;
+  const portalBody = portal?.requestBody?.content?.['application/json']?.schema as
+    | { required?: string[]; properties?: { destination?: { enum?: string[] } } }
+    | undefined;
+  assert.deepEqual(portalBody?.required, ['destination']);
+  assert.deepEqual(portalBody?.properties?.destination?.enum, ['overview', 'payment']);
+  assert.equal(
+    portal?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/PortalResponse',
+  );
+
+  // Tier now carries monthly_price_cents.
+  const tierSchema = document.components.schemas?.Tier as
+    | { required?: string[]; properties?: { monthly_price_cents?: { type?: string } } }
+    | undefined;
+  assert.ok(tierSchema?.required?.includes('monthly_price_cents'));
+  assert.equal(tierSchema?.properties?.monthly_price_cents?.type, 'integer');
+
+  // PublicApiKey carries last_used_at.
+  assert.ok(document.components.schemas?.PublicApiKey);
+  const publicKeySchema = document.components.schemas?.PublicApiKey as { allOf?: unknown[] } | undefined;
+  assert.ok(publicKeySchema?.allOf);
+
+  // Canonical SubscriptionView shape.
+  assert.ok(document.components.schemas?.SubscriptionView);
+  const subscriptionViewSchema = document.components.schemas?.SubscriptionView as
+    | { required?: string[] }
+    | undefined;
+  assert.deepEqual(subscriptionViewSchema?.required, [
+    'tier_id',
+    'status',
+    'environment',
+    'paid_from',
+    'paid_through',
+    'access_until',
+    'cancellation_at',
+    'pending_downgrade',
+    'upgrade_state',
+    'checkout_options',
+    'portal_available',
+  ]);
   await app.close();
 });
