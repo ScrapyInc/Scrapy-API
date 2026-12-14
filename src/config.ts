@@ -54,6 +54,7 @@ export interface AppConfig {
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
   dbConcurrency: number;
+  lastUsedSpacerMs: number;
   sandboxPayments?: SandboxPaymentConfig;
   auth: AuthConfig;
   billing: BillingConfig;
@@ -161,6 +162,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     requestTimeoutMs,
     searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
     refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
+    lastUsedSpacerMs: readLastUsedSpacerMs(env, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     auth,
     billing,
@@ -373,6 +375,25 @@ function readInt(
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     invalid.push(name);
     return fallback;
+  }
+  return parsed;
+}
+
+function readLastUsedSpacerMs(env: Env, invalid: string[]): number {
+  const value = env.LAST_USED_SPACER;
+  if (value === undefined || value === '') return 60_000;
+  if (value.trim() === '') {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
+  }
+  if (!/^\d+$/.test(value)) {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    invalid.push('LAST_USED_SPACER');
+    return 60_000;
   }
   return parsed;
 }
