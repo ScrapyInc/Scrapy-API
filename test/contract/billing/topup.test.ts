@@ -72,6 +72,7 @@ test('POST /v1/billing/credits/topup adds credits and records a ledger entry', a
   const transactions = await readTransactions(servicePool, developer.userId);
   assert.equal(transactions.length, 1);
   assert.equal(transactions[0]!.amount, 10000);
+  assert.equal(transactions[0]!.amountCents, 1000);
   assert.equal(transactions[0]!.reason, 'topup');
   assert.ok(transactions[0]!.referenceId?.startsWith('pack_10usd:'));
 });
@@ -139,7 +140,10 @@ test('POST /v1/billing/credits/topup applies a replayed reference only once', as
     'DUPLICATE_TRANSACTION'
   );
   assert.equal(await readBalance(servicePool, developer.userId), 10000);
-  assert.equal((await readTransactions(servicePool, developer.userId)).length, 1);
+  const transactions = await readTransactions(servicePool, developer.userId);
+  assert.equal(transactions.length, 1);
+  assert.equal(transactions[0]!.amount, 10000);
+  assert.equal(transactions[0]!.amountCents, 1000);
 });
 
 test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => {
@@ -154,5 +158,37 @@ test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => 
   assert.equal(second.json<{ previous_balance: number }>().previous_balance, 10000);
   assert.equal(second.json<{ new_balance: number }>().new_balance, 65000);
   assert.equal(await readBalance(servicePool, developer.userId), 65000);
-  assert.equal((await readTransactions(servicePool, developer.userId)).length, 2);
+  const transactions = await readTransactions(servicePool, developer.userId);
+  assert.equal(transactions.length, 2);
+  assert.equal(transactions[0]!.amount, 10000);
+  assert.equal(transactions[0]!.amountCents, 1000);
+  assert.equal(transactions[1]!.amount, 55000);
+  assert.equal(transactions[1]!.amountCents, 5000);
+});
+
+test('POST /v1/billing/credits/topup resolves catalog cents server-side and preserves unpriced rows', async () => {
+  await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
+  const developer = await createDeveloper(servicePool, uniqueEmail('server-price'));
+
+  // Insert a pre-existing unpriced ledger row.
+  await servicePool.query(
+    `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
+     VALUES ($1, 500, 'topup', 'legacy-unpriced')`,
+    [developer.userId]
+  );
+
+  // Even if a client sends an unrecognized amount_cents field, the server writes the catalog price.
+  const response = await topUp(developer.apiKey, {
+    pack_id: 'pack_100usd',
+    amount_cents: 1,
+  });
+
+  assert.equal(response.statusCode, 200);
+  const transactions = await readTransactions(servicePool, developer.userId);
+  assert.equal(transactions.length, 2);
+  assert.equal(transactions[0]!.referenceId, 'legacy-unpriced');
+  assert.equal(transactions[0]!.amount, 500);
+  assert.equal(transactions[0]!.amountCents, null);
+  assert.equal(transactions[1]!.amount, 115000);
+  assert.equal(transactions[1]!.amountCents, 10000);
 });

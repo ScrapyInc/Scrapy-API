@@ -58,6 +58,7 @@ const USER: User = {
 interface AppliedCall {
   userId: string;
   amount: number;
+  amountCents: number | null;
   reason: CreditTransactionReason;
   referenceId: string | null;
 }
@@ -88,7 +89,8 @@ function createHarness(options: HarnessOptions = {}) {
       userId: string,
       amount: number,
       reason: CreditTransactionReason,
-      referenceId: string | null
+      referenceId: string | null,
+      amountCents: number | null = null
     ): Promise<CreditMutationResult> => {
       if (referenceId !== null) {
         const key = `${userId}:${reason}:${referenceId}`;
@@ -101,14 +103,14 @@ function createHarness(options: HarnessOptions = {}) {
       const previousBalance = balances.get(userId) ?? 0;
       const newBalance = previousBalance + amount;
       balances.set(userId, newBalance);
-      applied.push({ userId, amount, reason, referenceId });
+      applied.push({ userId, amount, amountCents, reason, referenceId });
 
       return {
         transaction: {
           id: `txn-${applied.length}`,
           userId,
           amount,
-          amountCents: null,
+          amountCents,
           reason,
           referenceId,
           createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -173,6 +175,7 @@ test('topUpCredits writes a positive topup ledger entry tied to the pack', async
   assert.equal(applied.length, 1);
   assert.equal(applied[0]!.userId, USER.id);
   assert.equal(applied[0]!.amount, 55000);
+  assert.equal(applied[0]!.amountCents, 5000);
   assert.equal(applied[0]!.reason, 'topup');
   assert.ok(applied[0]!.referenceId?.startsWith('pack_50usd:'));
 });
@@ -191,7 +194,7 @@ test('topUpCredits uses an explicit reference id for idempotency', async () => {
 });
 
 test('topUpCredits accepts amount_usd and credits when they match the pack', async () => {
-  const { store } = createHarness();
+  const { store, applied } = createHarness();
   const service = createBillingService(store);
 
   const result = await service.topUpCredits({
@@ -203,6 +206,8 @@ test('topUpCredits accepts amount_usd and credits when they match the pack', asy
 
   assert.equal(result.added_credits, 115000);
   assert.equal(result.new_balance, 115000);
+  assert.equal(applied[0]!.amount, 115000);
+  assert.equal(applied[0]!.amountCents, 10000);
 });
 
 test('topUpCredits rejects an unknown pack without touching the store', async () => {
@@ -278,6 +283,7 @@ test('topUpCredits rejects a replayed reference id and credits the balance once'
   assert.equal(first.new_balance, 10000);
   assert.equal(balances.get(USER.id), 10000);
   assert.equal(applied.length, 1);
+  assert.equal(applied[0]!.amountCents, 1000);
 });
 
 test('topUpCredits without a reference id generates a distinct reference per purchase', async () => {

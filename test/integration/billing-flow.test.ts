@@ -148,15 +148,17 @@ test('tiers → top-up updates the balance and ledger', async () => {
   assert.equal(Number(balance.rows[0]!.balance), 65000);
 
   const transactions = await servicePool.query(
-    `SELECT amount, reason, reference_id FROM credit_transactions
+    `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId]
   );
   assert.equal(transactions.rows.length, 2);
   assert.equal(Number(transactions.rows[0]!.amount), 10000);
+  assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
   assert.equal(transactions.rows[0]!.reason, 'topup');
   assert.match(transactions.rows[0]!.reference_id, /^pack_10usd:/);
   assert.equal(Number(transactions.rows[1]!.amount), 55000);
+  assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
   assert.equal(transactions.rows[1]!.reason, 'topup');
   assert.match(transactions.rows[1]!.reference_id, /^pack_50usd:/);
 

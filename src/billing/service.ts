@@ -65,7 +65,8 @@ export function createBillingService(store: ServiceStore): BillingService {
         request.userId,
         pack.credits,
         'topup',
-        referenceId
+        referenceId,
+        pack.amountCents
       );
 
       return {
