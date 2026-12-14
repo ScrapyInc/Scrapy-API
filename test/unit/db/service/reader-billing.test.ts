@@ -129,6 +129,26 @@ function createMockClient() {
         return { rows: [toDbTransaction(row)] };
       }
 
+      if (normalized.includes('from credit_transactions') && normalized.includes('filter (where')) {
+        const [userId, start, end] = params as [string, Date, Date];
+        const purchaseReasons = ['topup', 'mock_topup', 'x402_topup'];
+        const inWindow = (transactions.get(userId) ?? []).filter(
+          (row) => row.createdAt >= start && row.createdAt < end
+        );
+        const purchases = inWindow.filter((row) => purchaseReasons.includes(row.reason));
+        const apiCalls = inWindow.filter((row) => row.reason === 'api_call');
+        const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+        return {
+          rows: [
+            {
+              credits_used: String(sum(apiCalls.map((row) => Math.abs(row.amount)))),
+              money_spent_cents: String(sum(purchases.map((row) => row.amountCents ?? 0))),
+              has_unpriced_purchases: purchases.some((row) => row.amountCents === null),
+            },
+          ],
+        };
+      }
+
       if (normalized.includes('from credit_transactions') && normalized.includes('where user_id =')) {
         const userId = params?.[0];
         const limit = params?.[1] ?? 10;
@@ -230,4 +250,44 @@ test('PgReader preserves priced integer amountCents and null unpriced rows from 
       [10000, 1000],
     ]
   );
+});
+
+test('PgReader.summarizeBillingPeriod totals only the requested account window', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 10000, 'topup', 'ref-topup', 1000);
+  await reader.addCreditTransaction('user-1', 55000, 'mock_topup', 'ref-mock', 5000);
+  await reader.addCreditTransaction('user-1', -3, 'api_call', 'call-1');
+  await reader.addCreditTransaction('user-1', -4, 'api_call', 'call-2');
+  await reader.addCreditTransaction('user-2', 10000, 'topup', 'ref-other', 9999);
+  await reader.addCreditTransaction('user-2', -50, 'api_call', 'call-other');
+  const end = new Date(Date.now() + 60_000);
+
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', start, end), {
+    creditsUsed: 7,
+    moneySpentCents: 6000,
+    hasUnpricedPurchases: false,
+  });
+});
+
+test('PgReader.summarizeBillingPeriod flags unpriced purchases and returns zeros when empty', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 10000, 'x402_topup', 'ref-unpriced');
+  const end = new Date(Date.now() + 60_000);
+
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', start, end), {
+    creditsUsed: 0,
+    moneySpentCents: 0,
+    hasUnpricedPurchases: true,
+  });
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', end, end), {
+    creditsUsed: 0,
+    moneySpentCents: 0,
+    hasUnpricedPurchases: false,
+  });
 });

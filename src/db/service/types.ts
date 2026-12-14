@@ -76,6 +76,14 @@ export interface CreditTransaction {
   createdAt: Date;
 }
 
+export interface BillingPeriodTotals {
+  /** Positive magnitude of credits deducted by `api_call` rows. */
+  creditsUsed: number;
+  /** Sum of recorded cents on purchase rows; unpriced purchases add nothing. */
+  moneySpentCents: number;
+  hasUnpricedPurchases: boolean;
+}
+
 export interface CreditMutationResult {
   transaction: CreditTransaction;
   previousBalance: number;
@@ -378,6 +386,8 @@ export interface ServiceReader {
     limit: number,
     offset: number
   ): Promise<CreditTransaction[]>;
+  /** Totals for one user's ledger rows with `start <= created_at < end`. */
+  summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
   findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
   findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
   findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
