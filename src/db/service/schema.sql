@@ -196,3 +196,107 @@ ON CONFLICT (id) DO UPDATE SET
   credit_per_search = EXCLUDED.credit_per_search,
   credit_per_batch_query = EXCLUDED.credit_per_batch_query,
   monthly_price_cents = EXCLUDED.monthly_price_cents;
+
+-- Paddle subscription state is independent of prepaid credits.
+CREATE TABLE IF NOT EXISTS user_subscriptions (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  tier_id TEXT NOT NULL DEFAULT 'free' REFERENCES tiers(id),
+  environment TEXT CHECK (environment IN ('sandbox', 'live')),
+  customer_id TEXT,
+  subscription_id TEXT,
+  provider_status TEXT CHECK (provider_status IN ('active', 'past_due', 'canceled', 'paused', 'trialing')),
+  payment_id TEXT,
+  paid_tier_id TEXT REFERENCES tiers(id),
+  paid_from TIMESTAMPTZ,
+  paid_through TIMESTAMPTZ,
+  access_until TIMESTAMPTZ,
+  cancellation_at TIMESTAMPTZ,
+  renewal_failure_id TEXT,
+  renewal_failed_at TIMESTAMPTZ,
+  reconcile_at TIMESTAMPTZ,
+  projection_version INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT user_subscriptions_paid_period_check CHECK (
+    num_nonnulls(payment_id, paid_tier_id, paid_from, paid_through) = 0 OR
+    (num_nonnulls(payment_id, paid_tier_id, paid_from, paid_through) = 4 AND paid_through > paid_from)
+  )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_subscriptions_customer_unique
+  ON user_subscriptions (environment, customer_id) WHERE customer_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS user_subscriptions_subscription_unique
+  ON user_subscriptions (environment, subscription_id) WHERE subscription_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS user_subscriptions_reconcile_due_idx
+  ON user_subscriptions (reconcile_at, user_id) WHERE reconcile_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS paddle_checkout_intents (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
+  price_id TEXT NOT NULL,
+  customer_id TEXT,
+  transaction_id TEXT,
+  provider_reference UUID NOT NULL,
+  create_attempted_at TIMESTAMPTZ,
+  confirmation_pending BOOLEAN NOT NULL DEFAULT false,
+  reconcile_at TIMESTAMPTZ,
+  closed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS paddle_checkout_intents_open_user_unique
+  ON paddle_checkout_intents (user_id) WHERE closed_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS paddle_checkout_intents_transaction_unique
+  ON paddle_checkout_intents (environment, transaction_id) WHERE transaction_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS paddle_checkout_intents_reconcile_due_idx
+  ON paddle_checkout_intents (reconcile_at, id)
+  WHERE closed_at IS NULL AND reconcile_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS paddle_upgrades (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id UUID NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
+  customer_id TEXT NOT NULL,
+  subscription_id TEXT NOT NULL,
+  from_price_id TEXT NOT NULL,
+  to_price_id TEXT NOT NULL,
+  period_start TIMESTAMPTZ NOT NULL,
+  period_end TIMESTAMPTZ NOT NULL,
+  due_now_cents INTEGER NOT NULL CHECK (due_now_cents >= 0),
+  next_total_cents INTEGER NOT NULL CHECK (next_total_cents >= 0),
+  recurring_total_cents INTEGER NOT NULL CHECK (recurring_total_cents >= 0),
+  expires_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('quoted', 'confirming', 'declined', 'failed', 'completed')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS paddle_downgrades (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id UUID NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
+  customer_id TEXT NOT NULL,
+  subscription_id TEXT NOT NULL,
+  target_price_id TEXT NOT NULL,
+  effective_at TIMESTAMPTZ NOT NULL,
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  status TEXT NOT NULL CHECK (status IN ('confirming', 'scheduled', 'failed', 'closed')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS paddle_event_inbox (
+  environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
+  event_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  occurred_at TIMESTAMPTZ NOT NULL,
+  payload JSONB NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_token UUID,
+  lease_until TIMESTAMPTZ,
+  processed_at TIMESTAMPTZ,
+  PRIMARY KEY (environment, event_id)
+);
+CREATE INDEX IF NOT EXISTS paddle_event_inbox_due_idx
+  ON paddle_event_inbox (available_at, received_at, environment, event_id)
+  WHERE processed_at IS NULL;

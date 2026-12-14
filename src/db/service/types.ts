@@ -510,3 +510,92 @@ export interface ServiceStore {
   unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
 }
+
+export type PaddleEnvironment = 'sandbox' | 'live';
+export type PaddleProviderStatus = 'active' | 'past_due' | 'canceled' | 'paused' | 'trialing';
+
+export interface UserSubscription {
+  userId: string;
+  tierId: string;
+  environment: PaddleEnvironment | null;
+  customerId: string | null;
+  subscriptionId: string | null;
+  providerStatus: PaddleProviderStatus | null;
+  paymentId: string | null;
+  paidTierId: string | null;
+  paidFrom: Date | null;
+  paidThrough: Date | null;
+  accessUntil: Date | null;
+  cancellationAt: Date | null;
+  renewalFailureId: string | null;
+  renewalFailedAt: Date | null;
+  reconcileAt: Date | null;
+  projectionVersion: number;
+  updatedAt: Date;
+}
+
+export interface PaddleCheckoutIntent {
+  id: string;
+  userId: string;
+  environment: PaddleEnvironment;
+  priceId: string;
+  customerId: string | null;
+  transactionId: string | null;
+  providerReference: string;
+  createAttemptedAt: Date | null;
+  confirmationPending: boolean;
+  reconcileAt: Date | null;
+  closedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type PaddleUpgradeStatus = 'quoted' | 'confirming' | 'declined' | 'failed' | 'completed';
+
+export interface PaddleUpgrade {
+  userId: string;
+  id: string;
+  environment: PaddleEnvironment;
+  customerId: string;
+  subscriptionId: string;
+  fromPriceId: string;
+  toPriceId: string;
+  periodStart: Date;
+  periodEnd: Date;
+  dueNowCents: number;
+  nextTotalCents: number;
+  recurringTotalCents: number;
+  expiresAt: Date;
+  status: PaddleUpgradeStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type PaddleDowngradeStatus = 'confirming' | 'scheduled' | 'failed' | 'closed';
+
+export interface PaddleDowngrade {
+  userId: string;
+  id: string;
+  environment: PaddleEnvironment;
+  customerId: string;
+  subscriptionId: string;
+  targetPriceId: string;
+  effectiveAt: Date;
+  requestedAt: Date;
+  status: PaddleDowngradeStatus;
+  updatedAt: Date;
+}
+
+export interface PaddleEventInboxRow {
+  environment: PaddleEnvironment;
+  eventId: string;
+  eventType: string;
+  occurredAt: Date;
+  payload: Record<string, unknown>;
+  receivedAt: Date;
+  availableAt: Date;
+  attempts: number;
+  leaseToken: string | null;
+  leaseUntil: Date | null;
+  processedAt: Date | null;
+}
