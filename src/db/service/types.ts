@@ -334,6 +334,7 @@ export interface MockPaymentRequest {
   referenceId: string;
   packId: string;
   credits: number;
+  amountCents: number;
   outcome: MockPaymentOutcome;
 }
 

@@ -61,6 +61,7 @@ test('mock payment grants the catalog pack credits and labels the response as mo
       referenceId: 'topup-ref-1',
       packId: 'pack_10usd',
       credits: 10000,
+      amountCents: 1000,
       outcome: 'approved',
     },
   ]);

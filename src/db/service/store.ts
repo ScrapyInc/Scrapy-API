@@ -810,10 +810,11 @@ export class PgServiceStore implements ServiceStore {
         };
       }
 
+      assertValidAmountCents(request.amountCents);
       await client.query(
-        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-         VALUES ($1, $2, 'x402_topup', $3)`,
-        [request.userId, request.credits, `mock:${request.referenceId}`]
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+         VALUES ($1, $2, 'x402_topup', $3, $4)`,
+        [request.userId, request.credits, `mock:${request.referenceId}`, request.amountCents]
       );
       const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()

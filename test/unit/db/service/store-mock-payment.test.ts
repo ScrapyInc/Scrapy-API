@@ -24,6 +24,7 @@ interface MockPayment {
 interface MockTransaction {
   userId: string;
   amount: number;
+  amountCents: number | null;
   reason: string;
   referenceId: string | null;
 }
@@ -142,13 +143,26 @@ function createMockPool() {
 
       if (normalized.startsWith('insert into credit_transactions')) {
         if (failOnLedgerInsert) throw new Error('ledger insert failed');
-        const [userId, amount, referenceId] = params ?? [];
+        const isMockTopUp = normalized.includes("'x402_topup'");
+        let userId: string;
+        let amount: number;
+        let reason: string;
+        let referenceId: string | null;
+        let amountCents: number | null;
+        if (isMockTopUp) {
+          [userId, amount, referenceId, amountCents] = params ?? [];
+          reason = 'x402_topup';
+        } else {
+          [userId, amount, reason, referenceId, amountCents] = params ?? [];
+        }
+        amountCents = amountCents ?? null;
         const transaction = {
           id: `txn-${transactions.length + 1}`,
-          userId: userId as string,
-          amount: amount as number,
-          reason: 'x402_topup',
-          referenceId: referenceId as string | null,
+          userId,
+          amount,
+          amountCents,
+          reason,
+          referenceId,
         };
         transactions.push(transaction);
         return {
@@ -157,6 +171,7 @@ function createMockPool() {
               id: transaction.id,
               user_id: transaction.userId,
               amount: transaction.amount,
+              amount_cents: transaction.amountCents,
               reason: transaction.reason,
               reference_id: transaction.referenceId,
               created_at: new Date(),
@@ -194,6 +209,7 @@ const request = {
   referenceId: 'mock-ref-1',
   packId: 'pack_10usd',
   credits: 10000,
+  amountCents: 1000,
   outcome: 'approved' as const,
 };
 
@@ -219,6 +235,7 @@ test('applyMockPayment approves, credits the balance, and records one sandbox pa
   assert.equal(pool.transactions.length, 1);
   assert.equal(pool.transactions[0]?.reason, 'x402_topup');
   assert.equal(pool.transactions[0]?.referenceId, 'mock:mock-ref-1');
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
 });
 
 test('applyMockPayment returns the prior result for an identical replay', async () => {
@@ -233,6 +250,19 @@ test('applyMockPayment returns the prior result for an identical replay', async 
   assert.equal(pool.payments.length, 1);
   assert.equal(pool.transactions.filter((row) => row.referenceId === 'mock:mock-ref-1').length, 1);
   assert.equal(pool.balances.get('user-1')?.balance, 9000);
+});
+
+test('applyMockPayment keeps the stored cents when the catalog price changes before a replay', async () => {
+  const pool = createMockPool();
+  const store = createStore(pool);
+  await store.applyMockPayment(request);
+
+  await store.applyMockPayment({ ...request, amountCents: 1200 });
+
+  assert.equal(pool.payments.length, 1);
+  assert.equal(pool.transactions.length, 1);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
+  assert.equal(pool.balances.get('user-1')?.balance, 10000);
 });
 
 test('applyMockPayment rejects a reference reused for a different pack', async () => {
