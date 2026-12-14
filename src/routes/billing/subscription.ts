@@ -1,5 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 
+import {
+  createPaddlePortalService,
+  type PaddlePortalDestination,
+  type PaddlePortalHttpClient,
+} from '../../billing/paddle-portal.ts';
 import type { PaddlePaidTier } from '../../billing/paddle-prices.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
 import {
@@ -31,7 +36,7 @@ export interface SubscriptionRouteDeps {
   guard: SessionGuard;
   csrf: CsrfGuard;
   logger: Pick<Logger, 'warn'>;
-  paddleHttp?: SubscriptionPaddleHttpClient & SubscriptionCancellationHttpClient;
+  paddleHttp?: SubscriptionPaddleHttpClient & SubscriptionCancellationHttpClient & PaddlePortalHttpClient;
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   now?: () => Date;
@@ -78,6 +83,13 @@ function parseVerifyBody(body: unknown): CheckoutVerifyInput {
     result.transactionId = body.transaction_id;
   }
   return result;
+}
+
+function parsePortalDestination(body: unknown): PaddlePortalDestination {
+  if (isPlainObject(body) && (body.destination === 'overview' || body.destination === 'payment')) {
+    return body.destination;
+  }
+  throw new HttpError(400, 'INVALID_PORTAL_DESTINATION', 'destination must be overview or payment');
 }
 
 export function registerSubscriptionRoutes(
@@ -144,4 +156,14 @@ export function registerSubscriptionRoutes(
       async (request) => cancellation[action](requireRequestAuth(request).user.id),
     );
   }
+
+  const openPortal = createPaddlePortalService(deps);
+  app.post(
+    '/v1/billing/subscription/portal',
+    {
+      onRequest: async (_request, reply) => setNoStore(reply),
+      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+    },
+    async (request) => openPortal(requireRequestAuth(request).user.id, parsePortalDestination(request.body)),
+  );
 }

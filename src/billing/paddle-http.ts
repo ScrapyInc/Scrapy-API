@@ -90,7 +90,7 @@ interface PaddlePortalSession {
   customer_id: string;
   urls: {
     general: { overview: string };
-    subscriptions: { id: string; update_subscription_payment_method: string; cancel_subscription: string }[];
+    subscriptions?: { id: string; update_subscription_payment_method?: string; cancel_subscription: string }[];
   };
 }
 
