@@ -10,6 +10,7 @@ import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
 import { createServiceStore } from './db/service/index.ts';
+import { PgPaddleStore } from './db/service/paddle-store.ts';
 import type { ServiceStore } from './db/service/types.ts';
 import type { RedisInstance } from './db/redis.ts';
 import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.ts';
@@ -206,6 +207,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       logger,
       config: options.config,
       serviceStore: options.serviceStore,
+      paddleStore: new PgPaddleStore(options.servicePool),
       redis: options.redis,
       now,
     });

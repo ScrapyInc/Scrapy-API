@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { SessionService } from '../../auth/session.ts';
 import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
+import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
@@ -11,6 +12,7 @@ import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
 import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
+import { registerPaddleWebhook } from './paddle-webhook.ts';
 import { registerPacks } from './packs.ts';
 import { registerSummary } from './summary.ts';
 import { registerTiers } from './tiers.ts';
@@ -22,17 +24,19 @@ interface BillingRouteDeps {
   servicePool: pg.Pool;
   logger: Logger;
   config: AppConfig;
+  paddleStore: Pick<PaddleStore, 'enqueuePaddleEvent'>;
   serviceStore?: ServiceStore;
   redis?: RedisInstance;
   now?: () => Date;
 }
 
 export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
-  const { servicePool, logger, config, serviceStore, redis, now } = deps;
+  const { servicePool, logger, config, paddleStore, serviceStore, redis, now } = deps;
   const mockTopUpEnabled = isConsoleMockTopUpAvailable(config);
   registerPacks(app, mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
+  registerPaddleWebhook(app, { config: config.paddle, store: paddleStore, now });
 
   if (serviceStore) {
     const sessions = new SessionService(serviceStore, now);
