@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { generateApiKey } from '../../auth/api-keys.ts';
-import { parseKeyDescription, parseKeyLabel } from '../../auth/validation.ts';
+import { parseKeyDescription, parseKeyExpiresAt, parseKeyLabel } from '../../auth/validation.ts';
 import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
@@ -57,20 +57,8 @@ function parseCreateKeyBody(
     throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
   }
 
-  const expiresAt = parseExpiresAt(record.expires_at, now);
+  const expiresAt = parseKeyExpiresAt(record.expires_at, now);
   const label = parseKeyLabel(record.label);
   const description = parseKeyDescription(record.description);
   return { keyType: record.key_type, expiresAt, label, description };
-}
-
-function parseExpiresAt(value: unknown, now: Date): Date | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string') {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
-  }
-  const expiresAt = new Date(value);
-  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
-  }
-  return expiresAt;
 }

@@ -328,7 +328,124 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   assert.equal(store.apiKeys.find((key) => key.id === rotatedBody.id)?.isActive, true);
   assert.equal(JSON.stringify(store.apiKeys).includes(rotatedBody.plaintext), false);
 
+  const keyCountAfterRotation = store.apiKeys.length;
+  const repeated = await app.inject({
+    method: 'POST',
+    url: `/v1/auth/keys/${second.json().id}/rotate`,
+    headers: sessionHeaders(ownerSecret),
+  });
+  assert.equal(repeated.statusCode, 404);
+  assert.deepEqual(repeated.json().error, rotatedForeign.json().error);
+  assert.equal(store.apiKeys.length, keyCountAfterRotation);
+
   await app.close();
+});
+
+test('rotation resolves the replacement expiry and preserves the original key metadata', async (t) => {
+  const { app, store } = await harness();
+  t.after(() => app.close());
+  const owner = store.addUser();
+  const secret = generateSessionSecret();
+  seedSession(store, owner, secret);
+  const future = new Date(NOW.getTime() + DAY);
+  const later = new Date(NOW.getTime() + 2 * DAY);
+  const scenarios = [
+    { original: future, payload: {}, expected: future },
+    { original: future, payload: { expires_at: later.toISOString() }, expected: later },
+    { original: future, payload: { expires_at: null }, expected: null },
+    { original: NOW, payload: { expires_at: null }, expected: null },
+    { original: NOW, payload: { expires_at: later.toISOString() }, expected: later },
+    { original: null, payload: { expires_at: '2026-12-11T12:00:00+02:00' }, expected: later },
+  ];
+
+  for (const [index, { original, payload, expected }] of scenarios.entries()) {
+    const key = await store.createApiKey(owner.id, `old-${index}`, 'test', 'abcd', 'hash', original, {
+      label: 'Integration',
+      description: 'Checkout service',
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url: `/v1/auth/keys/${key.id}/rotate`,
+      headers: sessionHeaders(secret),
+      payload,
+    });
+    assert.equal(response.statusCode, 201, response.body);
+    assert.match(response.headers['cache-control'] ?? '', /no-store/);
+    const replacement = response.json();
+    assert.equal(replacement.expires_at, expected?.toISOString() ?? null);
+    assert.equal(replacement.key_type, 'test');
+    assert.equal(replacement.label, key.label);
+    assert.equal(replacement.description, key.description);
+    assert.equal(replacement.key_hash, undefined);
+    assert.match(replacement.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
+    assert.equal(store.apiKeys.find(({ id }) => id === replacement.id)?.userId, owner.id);
+    assert.deepEqual(key.expiresAt, original);
+    assert.ok(key.revokedAt);
+  }
+
+  const listed = await app.inject({
+    method: 'GET',
+    url: '/v1/auth/keys',
+    headers: sessionHeaders(secret),
+  });
+  assert.equal(listed.statusCode, 200);
+  assert.equal(listed.json().keys.length, scenarios.length * 2);
+  for (const key of listed.json().keys) {
+    assert.equal(key.plaintext, undefined);
+    assert.equal(key.key_hash, undefined);
+  }
+});
+
+test('rotation rejects invalid bodies and requires an expiry choice when the old key is expired', async (t) => {
+  const { app, store } = await harness();
+  t.after(() => app.close());
+  const owner = store.addUser();
+  const secret = generateSessionSecret();
+  seedSession(store, owner, secret);
+  const key = await store.createApiKey(owner.id, 'expired', 'live', 'abcd', 'hash', NOW);
+  const url = `/v1/auth/keys/${key.id}/rotate`;
+  const headers = sessionHeaders(secret);
+
+  const csrfFailure = await app.inject({
+    method: 'POST',
+    url,
+    headers: { ...headers, 'x-csrf-token': 'invalid' },
+    payload: { expires_at: null },
+  });
+  assert.equal(csrfFailure.statusCode, 403);
+
+  for (const payload of [
+    'null',
+    '[]',
+    '"text"',
+    '{"label":null}',
+    '{"expires_at":false}',
+    '{"expires_at":"December 10, 2026"}',
+    '{"expires_at":"2027-02-30T00:00:00Z"}',
+  ]) {
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: { ...headers, 'content-type': 'application/json' },
+      payload,
+    });
+    assert.equal(response.statusCode, 400, payload);
+    assert.equal(response.json().error.code, 'VALIDATION_ERROR', payload);
+  }
+
+  for (const payload of [
+    undefined,
+    {},
+    { expires_at: NOW.toISOString() },
+    { expires_at: '2020-01-01T00:00:00Z' },
+  ]) {
+    const response = await app.inject({ method: 'POST', url, headers, payload });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().error.code, 'INVALID_EXPIRES_AT');
+  }
+  assert.equal(store.apiKeys.length, 1);
+  assert.equal(key.revokedAt, null);
+  assert.equal(key.expiresAt, NOW);
 });
 
 test('key creation stores trimmed metadata and exposes it in create and list views', async () => {

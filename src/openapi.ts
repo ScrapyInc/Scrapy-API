@@ -984,6 +984,50 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
       },
     },
     '/v1/auth/keys/{id}/revoke': consoleMutation('revokeApiKey', 'Revoke one owned API key.', '204'),
-    '/v1/auth/keys/{id}/rotate': consoleMutation('rotateApiKey', 'Revoke one owned API key and issue its replacement.', '201'),
+    '/v1/auth/keys/{id}/rotate': {
+      post: {
+        operationId: 'rotateApiKey',
+        summary: 'Rotate an API key',
+        description:
+          'Atomically revoke an owned, unrevoked API key and issue one replacement with the same key type, label, and description. The plaintext replacement secret is returned once.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/CsrfToken' },
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  expires_at: {
+                    type: ['string', 'null'],
+                    format: 'date-time',
+                    description:
+                      'Use a timestamp strictly later than server time or null for no expiry. Omit to inherit a future expiry or no expiry. An expired key requires an explicit choice.',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description: 'Replacement key with one-time plaintext secret and public metadata',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
+          },
+          ...consoleErrors,
+          '404': {
+            $ref: '#/components/responses/Error',
+            description: 'Key is missing, owned by another user, or already revoked',
+          },
+          '413': { $ref: '#/components/responses/Error' },
+          '415': { $ref: '#/components/responses/Error' },
+        },
+      },
+    },
   };
 }

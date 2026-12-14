@@ -54,8 +54,14 @@ export interface IssuedApiKeyMaterial {
   keyHash: string;
 }
 
+export interface RotateOwnedApiKeyOptions {
+  now: Date;
+  expiresAt?: Date | null;
+}
+
 export type RotateOwnedApiKeyResult =
   | { outcome: 'rotated'; key: ApiKey }
+  | { outcome: 'expiry_required' }
   | { outcome: 'not_found' };
 
 export interface Tier {
@@ -425,6 +431,7 @@ export interface ServiceStore {
   rotateOwnedApiKey(
     userId: string,
     id: string,
+    options: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
   ): Promise<RotateOwnedApiKeyResult>;
   createCreditTransaction(

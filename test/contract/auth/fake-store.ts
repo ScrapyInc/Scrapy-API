@@ -7,6 +7,8 @@ import type {
   ApiKeyMetadata,
   ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
   UpdateOwnedApiKeyMetadataResult,
   AddPasswordInput,
   AddPasswordOutcome,
@@ -930,10 +932,16 @@ export class FakeAuthStore {
   async rotateOwnedApiKey(
     userId: string,
     id: string,
+    { now, expiresAt }: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
-  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
-    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+  ): Promise<RotateOwnedApiKeyResult> {
+    const key = this.apiKeys.find(
+      (candidate) => candidate.id === id && candidate.userId === userId && candidate.revokedAt === null
+    );
     if (key === undefined) return { outcome: 'not_found' };
+    if (expiresAt === undefined && key.expiresAt !== null && key.expiresAt <= now) {
+      return { outcome: 'expiry_required' };
+    }
     if (key.keyType !== 'live' && key.keyType !== 'test') {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
     }
@@ -944,10 +952,11 @@ export class FakeAuthStore {
       key.keyType,
       issued.keyLast4,
       issued.keyHash,
-      key.expiresAt
+      expiresAt === undefined ? key.expiresAt : expiresAt,
+      { label: key.label, description: key.description }
     );
     key.isActive = false;
-    key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+    key.revokedAt = now;
     return { outcome: 'rotated', key: created };
   }
 

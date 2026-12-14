@@ -30,6 +30,8 @@ import type {
   ApiKeyMetadata,
   ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
   UpdateOwnedApiKeyMetadataResult,
   CreditBalance,
   CreditMutationResult,
@@ -62,6 +64,10 @@ import {
 
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
+
+const INSERT_API_KEY = `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`;
 
 function asUser(row: Record<string, unknown>): User {
   return {
@@ -479,9 +485,7 @@ export class PgServiceStore implements ServiceStore {
     metadata: ApiKeyMetadata = { label: null, description: null }
   ): Promise<ApiKey> {
     const result = await this.pool.query(
-      `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
+      INSERT_API_KEY,
       [userId, keyId, keyType, keyLast4, keyHash, expiresAt, metadata.label, metadata.description]
     );
     return asApiKey(result.rows[0]);
@@ -566,8 +570,9 @@ export class PgServiceStore implements ServiceStore {
   async rotateOwnedApiKey(
     userId: string,
     id: string,
+    { now, expiresAt }: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
-  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
+  ): Promise<RotateOwnedApiKeyResult> {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
     let client: pg.PoolClient | undefined;
@@ -576,33 +581,50 @@ export class PgServiceStore implements ServiceStore {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<{ key_type: string; expires_at: Date | null }>(
-        `SELECT key_type, expires_at
+      const locked = await client.query<{
+        key_type: string;
+        expiry_to_inherit: string | null;
+        is_expired: boolean | null;
+        label: string | null;
+        description: string | null;
+      }>(
+        `SELECT key_type, expires_at::text AS expiry_to_inherit, expires_at <= $3 AS is_expired,
+                label, description
          FROM api_keys
-         WHERE id = $1 AND user_id = $2
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
          FOR UPDATE`,
-        [id, userId]
+        [id, userId, now]
       );
       const row = locked.rows[0];
       if (row === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'not_found' };
       }
+      if (expiresAt === undefined && row.is_expired) {
+        await client.query('ROLLBACK');
+        return { outcome: 'expiry_required' };
+      }
       if (row.key_type !== 'live' && row.key_type !== 'test') {
         throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
       }
 
+      // Carry inherited database timestamps through with their original precision.
+      const replacementExpiry = expiresAt === undefined ? row.expiry_to_inherit : expiresAt;
       const issued = issue(row.key_type);
       await client.query(
         `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE id = $1`,
         [id]
       );
-      const inserted = await client.query(
-        `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
-        [userId, issued.keyId, row.key_type, issued.keyLast4, issued.keyHash, row.expires_at]
-      );
+      const inserted = await client.query(INSERT_API_KEY, [
+        userId,
+        issued.keyId,
+        row.key_type,
+        issued.keyLast4,
+        issued.keyHash,
+        replacementExpiry,
+        row.label,
+        row.description,
+      ]);
 
       await client.query('COMMIT');
       return { outcome: 'rotated', key: asApiKey(inserted.rows[0]) };

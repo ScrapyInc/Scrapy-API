@@ -203,6 +203,28 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     '#/components/schemas/ApiKeyMetadata'
   );
   assert.equal(updateKey?.responses?.['404']?.$ref, '#/components/responses/Error');
+
+  const rotateKey = document.paths['/v1/auth/keys/{id}/rotate']?.post;
+  assert.equal(rotateKey?.operationId, 'rotateApiKey');
+  assert.deepEqual(rotateKey?.security, [{ cookieAuth: [] }]);
+  assert.ok(rotateKey?.parameters?.some(({ $ref }) => $ref === '#/components/parameters/CsrfToken'));
+  assert.ok(rotateKey?.parameters?.some(({ name, in: location }) => name === 'id' && location === 'path'));
+  assert.equal(rotateKey?.requestBody?.required, false);
+  const rotateSchema = rotateKey?.requestBody?.content?.['application/json']?.schema;
+  assert.equal(rotateSchema?.type, 'object');
+  assert.equal(rotateSchema?.additionalProperties, false);
+  assert.equal(rotateSchema?.required, undefined);
+  const expiry = rotateSchema?.properties as Record<string, { type?: string[]; format?: string }>;
+  assert.deepEqual(Object.keys(expiry), ['expires_at']);
+  assert.deepEqual(expiry.expires_at?.type, ['string', 'null']);
+  assert.equal(expiry.expires_at?.format, 'date-time');
+  assert.equal(
+    rotateKey?.responses?.['201']?.content?.['application/json']?.schema?.$ref,
+    '#/components/schemas/ApiKeyResponse'
+  );
+  assert.equal(rotateKey?.responses?.['400']?.$ref, '#/components/responses/Error');
+  assert.equal(rotateKey?.responses?.['404']?.$ref, '#/components/responses/Error');
+
   assert.equal(JSON.stringify(document).includes('/v1/auth/login'), false);
   assert.equal(JSON.stringify(document).includes('/v1/auth/refresh'), false);
   assert.ok(document.components.responses?.MeteringLimitExceeded?.headers?.['x-payment-mode']);
