@@ -234,7 +234,8 @@ export class PgReader implements ServiceReader {
        )
        SELECT total.total AS total, page.*
        FROM total
-       LEFT JOIN page ON true`,
+       LEFT JOIN page ON true
+       ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST`,
       [userId, start, end, limit, offset]
     );
     const rows = result.rows as Array<Record<string, unknown>>;

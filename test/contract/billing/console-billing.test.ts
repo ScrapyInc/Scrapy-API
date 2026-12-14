@@ -237,9 +237,14 @@ test('GET /v1/billing/transactions respects limit and offset', async () => {
       signInMethod: 'password',
     });
 
-    // Create 5 transactions
+    // Create 5 transactions with strictly increasing timestamps for deterministic newest-first order
+    const baseMs = Date.now() - 10_000;
     for (let i = 1; i <= 5; i++) {
-      await store.createCreditTransaction(user.id, i * 10, 'topup', `ref-${i}`);
+      const tx = await store.createCreditTransaction(user.id, i * 10, 'topup', `ref-${i}`);
+      await pool.query('UPDATE credit_transactions SET created_at = $2 WHERE id = $1', [
+        tx.id,
+        new Date(baseMs + i * 1_000),
+      ]);
     }
 
     // limit=2, offset=0 - first page
