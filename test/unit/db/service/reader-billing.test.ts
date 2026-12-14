@@ -14,7 +14,8 @@ interface TransactionRow {
   id: string;
   userId: string;
   amount: number;
-  reason: 'topup' | 'x402_topup' | 'api_call';
+  amountCents: number | null;
+  reason: 'topup' | 'x402_topup' | 'mock_topup' | 'api_call';
   referenceId: string | null;
   createdAt: Date;
 }
@@ -73,7 +74,8 @@ function createMockClient() {
     return {
       id: row.id,
       user_id: row.userId,
-      amount: row.amount,
+      amount: String(row.amount),
+      amount_cents: row.amountCents === null ? null : String(row.amountCents),
       reason: row.reason,
       reference_id: row.referenceId,
       created_at: row.createdAt,
@@ -116,6 +118,7 @@ function createMockClient() {
           id: `txn-${transactionCounter}`,
           userId: params?.[0],
           amount: params?.[1],
+          amountCents: params?.[4] ?? null,
           reason: params?.[2],
           referenceId: params?.[3],
           createdAt: new Date(Date.now() + transactionCounter),
@@ -124,6 +127,57 @@ function createMockClient() {
         existing.push(row);
         transactions.set(row.userId, existing);
         return { rows: [toDbTransaction(row)] };
+      }
+
+      if (normalized.startsWith('with filtered as')) {
+        const [userId, start, end, limit, offset] = params as [string, Date, Date, number, number];
+        const inWindow = (transactions.get(userId) ?? []).filter(
+          (row) => row.createdAt >= start && row.createdAt < end
+        );
+        const ordered = [...inWindow].sort((a, b) => {
+          const byTime = b.createdAt.getTime() - a.createdAt.getTime();
+          if (byTime !== 0) return byTime;
+          return b.id.localeCompare(a.id);
+        });
+        const page = ordered.slice(offset, offset + limit);
+        const total = String(inWindow.length);
+        if (page.length === 0) {
+          return {
+            rows: [
+              {
+                total,
+                id: null,
+                user_id: null,
+                amount: null,
+                amount_cents: null,
+                reason: null,
+                reference_id: null,
+                created_at: null,
+              },
+            ],
+          };
+        }
+        return { rows: page.map((row) => ({ total, ...toDbTransaction(row) })) };
+      }
+
+      if (normalized.includes('from credit_transactions') && normalized.includes('filter (where')) {
+        const [userId, start, end] = params as [string, Date, Date];
+        const purchaseReasons = ['topup', 'mock_topup', 'x402_topup'];
+        const inWindow = (transactions.get(userId) ?? []).filter(
+          (row) => row.createdAt >= start && row.createdAt < end
+        );
+        const purchases = inWindow.filter((row) => purchaseReasons.includes(row.reason));
+        const apiCalls = inWindow.filter((row) => row.reason === 'api_call');
+        const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+        return {
+          rows: [
+            {
+              credits_used: String(sum(apiCalls.map((row) => Math.abs(row.amount)))),
+              money_spent_cents: String(sum(purchases.map((row) => row.amountCents ?? 0))),
+              has_unpriced_purchases: purchases.some((row) => row.amountCents === null),
+            },
+          ],
+        };
       }
 
       if (normalized.includes('from credit_transactions') && normalized.includes('where user_id =')) {
@@ -205,4 +259,155 @@ test('PgReader.findCreditTransactionsByUser applies limit and offset newest firs
 
   assert.deepEqual(firstPage.map((row) => row.amount), [300, 200]);
   assert.deepEqual(secondPage.map((row) => row.amount), [100]);
+});
+
+test('PgReader preserves priced integer amountCents and null unpriced rows from BIGINT columns', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+
+  const priced = await reader.addCreditTransaction('user-1', 10000, 'topup', 'ref-priced', 1000);
+  const unpriced = await reader.addCreditTransaction('user-1', -5, 'api_call', 'ref-call');
+
+  assert.equal(priced.amount, 10000);
+  assert.equal(priced.amountCents, 1000);
+  assert.equal(unpriced.amount, -5);
+  assert.equal(unpriced.amountCents, null);
+
+  const rows = await reader.findCreditTransactionsByUser('user-1', 10, 0);
+  assert.deepEqual(
+    rows.map((row) => [row.amount, row.amountCents]),
+    [
+      [-5, null],
+      [10000, 1000],
+    ]
+  );
+});
+
+test('PgReader.summarizeBillingPeriod totals only the requested account window', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 10000, 'topup', 'ref-topup', 1000);
+  await reader.addCreditTransaction('user-1', 55000, 'mock_topup', 'ref-mock', 5000);
+  await reader.addCreditTransaction('user-1', -3, 'api_call', 'call-1');
+  await reader.addCreditTransaction('user-1', -4, 'api_call', 'call-2');
+  await reader.addCreditTransaction('user-2', 10000, 'topup', 'ref-other', 9999);
+  await reader.addCreditTransaction('user-2', -50, 'api_call', 'call-other');
+  const end = new Date(Date.now() + 60_000);
+
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', start, end), {
+    creditsUsed: 7,
+    moneySpentCents: 6000,
+    hasUnpricedPurchases: false,
+  });
+});
+
+test('PgReader.summarizeBillingPeriod flags unpriced purchases and returns zeros when empty', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 10000, 'x402_topup', 'ref-unpriced');
+  const end = new Date(Date.now() + 60_000);
+
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', start, end), {
+    creditsUsed: 0,
+    moneySpentCents: 0,
+    hasUnpricedPurchases: true,
+  });
+  assert.deepEqual(await reader.summarizeBillingPeriod('user-1', end, end), {
+    creditsUsed: 0,
+    moneySpentCents: 0,
+    hasUnpricedPurchases: false,
+  });
+});
+
+test('PgReader.readBillingTransactionPage returns the exact window count with one page', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 100, 'topup', 'ref-1', 10);
+  await reader.addCreditTransaction('user-1', 200, 'topup', 'ref-2', 20);
+  await reader.addCreditTransaction('user-1', 300, 'topup', 'ref-3', 30);
+  await reader.addCreditTransaction('user-2', 400, 'topup', 'ref-other', 40);
+  const end = new Date(Date.now() + 60_000);
+
+  const page = await reader.readBillingTransactionPage('user-1', start, end, 2, 0);
+  const lastPage = await reader.readBillingTransactionPage('user-1', start, end, 2, 2);
+
+  assert.equal(page.total, 3);
+  assert.deepEqual(page.transactions.map((row) => row.referenceId), ['ref-3', 'ref-2']);
+  assert.deepEqual(
+    page.transactions.map((row) => row.amountCents),
+    [30, 20]
+  );
+  assert.equal(lastPage.total, 3);
+  assert.deepEqual(lastPage.transactions.map((row) => row.referenceId), ['ref-1']);
+});
+
+test('PgReader.readBillingTransactionPage keeps the exact total when the offset has no rows', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const start = new Date(Date.now() - 1000);
+
+  await reader.addCreditTransaction('user-1', 100, 'topup', 'ref-1');
+  await reader.addCreditTransaction('user-1', 200, 'topup', 'ref-2');
+  const end = new Date(Date.now() + 60_000);
+
+  const pastEnd = await reader.readBillingTransactionPage('user-1', start, end, 20, 50);
+  assert.equal(pastEnd.total, 2);
+  assert.deepEqual(pastEnd.transactions, []);
+
+  const emptyWindow = await reader.readBillingTransactionPage('user-1', end, end, 20, 0);
+  assert.equal(emptyWindow.total, 0);
+  assert.deepEqual(emptyWindow.transactions, []);
+});
+
+test('PgReader.readBillingTransactionPage breaks created_at ties by descending id', async () => {
+  const client = createMockClient();
+  const reader = new PgReader(client as never);
+  const tiedAt = new Date(Date.now() - 500);
+  const rows: TransactionRow[] = [
+    {
+      id: 'txn-a',
+      userId: 'user-1',
+      amount: 100,
+      amountCents: null,
+      reason: 'api_call',
+      referenceId: 'ref-a',
+      createdAt: tiedAt,
+    },
+    {
+      id: 'txn-c',
+      userId: 'user-1',
+      amount: 300,
+      amountCents: null,
+      reason: 'api_call',
+      referenceId: 'ref-c',
+      createdAt: tiedAt,
+    },
+    {
+      id: 'txn-b',
+      userId: 'user-1',
+      amount: 200,
+      amountCents: null,
+      reason: 'api_call',
+      referenceId: 'ref-b',
+      createdAt: tiedAt,
+    },
+  ];
+  client.transactions.set('user-1', rows);
+
+  const page = await reader.readBillingTransactionPage(
+    'user-1',
+    new Date(tiedAt.getTime() - 1000),
+    new Date(tiedAt.getTime() + 1000),
+    10,
+    0
+  );
+
+  assert.equal(page.total, 3);
+  assert.deepEqual(page.transactions.map((row) => row.referenceId), ['ref-c', 'ref-b', 'ref-a']);
 });

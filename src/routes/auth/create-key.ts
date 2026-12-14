@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { generateApiKey } from '../../auth/api-keys.ts';
+import { parseKeyDescription, parseKeyExpiresAt, parseKeyLabel } from '../../auth/validation.ts';
 import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
@@ -27,7 +28,8 @@ export function registerCreateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
         generated.keyType,
         generated.keyLast4,
         generated.keyHash,
-        input.expiresAt
+        input.expiresAt,
+        { label: input.label, description: input.description }
       );
 
       return reply.code(201).send({
@@ -41,7 +43,12 @@ export function registerCreateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
 function parseCreateKeyBody(
   body: unknown,
   now: Date
-): { keyType: 'live' | 'test'; expiresAt: Date | null } {
+): {
+  keyType: 'live' | 'test';
+  expiresAt: Date | null;
+  label: string | null;
+  description: string | null;
+} {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
   }
@@ -50,18 +57,8 @@ function parseCreateKeyBody(
     throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
   }
 
-  const expiresAt = parseExpiresAt(record.expires_at, now);
-  return { keyType: record.key_type, expiresAt };
-}
-
-function parseExpiresAt(value: unknown, now: Date): Date | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string') {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
-  }
-  const expiresAt = new Date(value);
-  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
-  }
-  return expiresAt;
+  const expiresAt = parseKeyExpiresAt(record.expires_at, now);
+  const label = parseKeyLabel(record.label);
+  const description = parseKeyDescription(record.description);
+  return { keyType: record.key_type, expiresAt, label, description };
 }

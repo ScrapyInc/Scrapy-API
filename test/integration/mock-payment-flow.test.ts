@@ -173,6 +173,15 @@ test('out of credits → mock top-up → retry succeeds in the sandbox', async (
     new_balance: 10000,
   });
 
+  const replay = await app.inject({
+    method: 'POST',
+    url: '/v1/billing/credits/mock-payment',
+    headers: { authorization: `Bearer ${apiKey}` },
+    payload: { pack_id: 'pack_10usd', reference_id: referenceId },
+  });
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.json<{ credits_added: number }>().credits_added, 10000);
+
   const retry = await app.inject({
     method: 'GET',
     url: '/v1/search?country=IL&queryType=name&q=test',
@@ -188,22 +197,25 @@ test('out of credits → mock top-up → retry succeeds in the sandbox', async (
   assert.equal(Number(balance.rows[0]?.balance), 9999);
 
   const ledger = await sandboxPool.query(
-    `SELECT amount, reason, reference_id FROM credit_transactions
+    `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId]
   );
   const entries = ledger.rows.map((row) => ({
     amount: Number(row.amount),
+    amountCents: row.amount_cents === null ? null : Number(row.amount_cents),
     reason: row.reason,
     referenceId: row.reference_id as string | null,
   }));
   assert.equal(entries.length, 2);
   assert.deepEqual(entries[0], {
     amount: 10000,
+    amountCents: 1000,
     reason: 'x402_topup',
     referenceId: `mock:${referenceId}`,
   });
   assert.equal(entries[1]?.amount, -1);
+  assert.equal(entries[1]?.amountCents, null);
   assert.equal(entries[1]?.reason, 'api_call');
   assert.match(
     entries[1]?.referenceId ?? '',

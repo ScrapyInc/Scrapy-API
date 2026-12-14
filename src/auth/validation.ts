@@ -1,3 +1,4 @@
+import type { ApiKeyMetadataPatch } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 
 const EMAIL_PATTERN =
@@ -56,6 +57,81 @@ export function parseFullName(value: unknown): string | null {
     throw invalid('fullName', 'Invalid full name');
   }
   return fullName;
+}
+
+const KEY_LABEL_MAX = 80;
+const KEY_DESCRIPTION_MAX = 500;
+const KEY_EXPIRY_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+
+export function parseKeyExpiresAt(value: unknown, now: Date): Date | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  const expiresAt = new Date(value);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
+    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+  }
+  return expiresAt;
+}
+
+export function parseRotateKeyBody(body: unknown, now: Date): Date | null | undefined {
+  if (body === undefined) return undefined;
+  const { expires_at: value } = strictBody(body, ['expires_at']);
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || !KEY_EXPIRY_TIMESTAMP.test(value)) {
+    throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
+  }
+  // Date can normalize an impossible day into the following month.
+  const calendarDate = value.slice(0, 10);
+  if (new Date(calendarDate).getUTCDate() !== Number(calendarDate.slice(8))) {
+    throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
+  }
+  return parseKeyExpiresAt(value, now);
+}
+
+function parseOptionalText(value: unknown, field: string, maxCodePoints: number): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw invalid(field, `Invalid ${field}`);
+  const text = value.trim();
+  if (text.length === 0) return null;
+  if ([...text].length > maxCodePoints) {
+    throw invalid(field, `${field} must be at most ${maxCodePoints} characters`);
+  }
+  return text;
+}
+
+/** Optional API key label: trimmed, at most 80 code points, blank stores as null. */
+export function parseKeyLabel(value: unknown): string | null {
+  return parseOptionalText(value, 'label', KEY_LABEL_MAX);
+}
+
+/** Optional API key description: trimmed, at most 500 code points, blank stores as null. */
+export function parseKeyDescription(value: unknown): string | null {
+  return parseOptionalText(value, 'description', KEY_DESCRIPTION_MAX);
+}
+
+/**
+ * Partial update body for PATCH /v1/auth/keys/:id.
+ * Accepts either or both of `label` and `description`; rejects empty bodies and unknown fields.
+ */
+export function parseUpdateKeyMetadataBody(body: unknown): ApiKeyMetadataPatch {
+  const record = strictBody(body, ['label', 'description']);
+  const patch: ApiKeyMetadataPatch = {};
+
+  if (Object.hasOwn(record, 'label') && record.label !== undefined) {
+    patch.label = parseKeyLabel(record.label);
+  }
+  if (Object.hasOwn(record, 'description') && record.description !== undefined) {
+    patch.description = parseKeyDescription(record.description);
+  }
+
+  if (!Object.hasOwn(patch, 'label') && !Object.hasOwn(patch, 'description')) {
+    throw invalid('', 'At least one of label or description is required');
+  }
+
+  return patch;
 }
 
 export function parseSignupBody(body: unknown): SignupInput {

@@ -27,6 +27,7 @@ interface MockTransaction {
   id: string;
   userId: string;
   amount: number;
+  amountCents: number | null;
   reason: string;
   referenceId: string | null;
   createdAt: Date;
@@ -85,7 +86,17 @@ function createMockPool() {
           (row) =>
             row.userId === userId && row.reason === reason && row.referenceId === referenceId
         );
-        return { rows: duplicate ? [{ id: duplicate.id }] : [] };
+        return {
+          rows: duplicate
+            ? [
+                {
+                  id: duplicate.id,
+                  amount: duplicate.amount,
+                  amount_cents: duplicate.amountCents,
+                },
+              ]
+            : [],
+        };
       }
 
       if (normalized.startsWith('insert into credit_transactions')) {
@@ -95,6 +106,7 @@ function createMockPool() {
           id: `txn-${transactionCounter}`,
           userId: params?.[0] as string,
           amount: params?.[1] as number,
+          amountCents: (params?.[4] as number | null | undefined) ?? null,
           reason: params?.[2] as string,
           referenceId: params?.[3] as string | null,
           createdAt: new Date(),
@@ -106,6 +118,7 @@ function createMockPool() {
               id: row.id,
               user_id: row.userId,
               amount: row.amount,
+              amount_cents: row.amountCents,
               reason: row.reason,
               reference_id: row.referenceId,
               created_at: row.createdAt,
@@ -218,4 +231,102 @@ test('applyCreditTransaction rolls back the balance when the ledger insert fails
 
   assert.equal(pool.balances.get('user-1')?.balance, 500);
   assert.equal(pool.transactions.length, 1);
+});
+
+test('applyCreditTransaction records integer amountCents separately from credits', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  const result = await store.applyCreditTransaction('user-1', 10000, 'topup', 'pack_10usd:1', 1000);
+
+  assert.equal(result.previousBalance, 0);
+  assert.equal(result.newBalance, 10000);
+  assert.equal(result.transaction.amount, 10000);
+  assert.equal(result.transaction.amountCents, 1000);
+  assert.equal(pool.transactions[0]?.amount, 10000);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
+});
+
+test('applyCreditTransaction defaults amountCents to null when omitted', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  const result = await store.applyCreditTransaction('user-1', -25, 'api_call', 'req-1');
+
+  assert.equal(result.transaction.amount, -25);
+  assert.equal(result.transaction.amountCents, null);
+  assert.equal(pool.transactions[0]?.amountCents, null);
+});
+
+test('applyCreditTransaction rejects non-integer or negative amountCents without mutating state', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  for (const invalidCents of [10.5, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      () => store.applyCreditTransaction('user-1', 10000, 'topup', 'bad-cents', invalidCents),
+      (error: unknown) => {
+        assert.ok(error instanceof HttpError);
+        assert.equal(error.statusCode, 500);
+        assert.equal(error.code, 'INTERNAL_ERROR');
+        return true;
+      }
+    );
+  }
+
+  assert.equal(pool.balances.size, 0);
+  assert.equal(pool.transactions.length, 0);
+});
+
+test('applyCreditTransaction rejects a matching priced replay with DUPLICATE_TRANSACTION', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  await store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-1', 1000);
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-1', 1000),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'DUPLICATE_TRANSACTION');
+      return true;
+    }
+  );
+
+  assert.equal(pool.balances.get('user-1')?.balance, 10000);
+  assert.equal(pool.transactions.length, 1);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
+});
+
+test('applyCreditTransaction rejects a reference reused with a different pack or price as PAYMENT_REFERENCE_CONFLICT', async () => {
+  const pool = createMockPool();
+  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+
+  await store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-conflict', 1000);
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 55000, 'mock_topup', 'console-ref-conflict', 5000),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PAYMENT_REFERENCE_CONFLICT');
+      return true;
+    }
+  );
+
+  await assert.rejects(
+    () => store.applyCreditTransaction('user-1', 10000, 'mock_topup', 'console-ref-conflict', 1200),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PAYMENT_REFERENCE_CONFLICT');
+      return true;
+    }
+  );
+
+  assert.equal(pool.balances.get('user-1')?.balance, 10000);
+  assert.equal(pool.transactions.length, 1);
+  assert.equal(pool.transactions[0]?.amount, 10000);
+  assert.equal(pool.transactions[0]?.amountCents, 1000);
 });

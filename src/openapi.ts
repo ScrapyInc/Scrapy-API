@@ -174,7 +174,7 @@ export function openApiDocument(): Record<string, unknown> {
         get: {
           operationId: 'listBillingPacks',
           description:
-            'List available credit packs (pack_10usd: $10 / 10000 credits, pack_50usd: $50 / 55000 credits, pack_100usd: $100 / 115000 credits) and whether mock top-up is enabled.',
+            'List available credit packs (pack_10usd: $10 / 10000 credits, pack_50usd: $50 / 55000 credits, pack_100usd: $100 / 115000 credits) and whether console mock top-up is available in the current environment.',
           responses: {
             '200': {
               description: 'Available credit packs and mock top-up flag',
@@ -215,18 +215,58 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/v1/billing/summary': {
+        get: {
+          operationId: 'getBillingSummary',
+          description:
+            'Return credit usage and recorded payment totals for the signed-in developer over one UTC window. Rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. The window includes ledger rows with start <= created_at < as_of. Errors: 400 INVALID_PERIOD, 401 UNAUTHORIZED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [
+            {
+              name: 'period',
+              in: 'query',
+              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Totals for the selected period',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/BillingSummary' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
       '/v1/billing/transactions': {
         get: {
           operationId: 'listBillingTransactions',
-          description: 'List credit ledger transactions for the signed-in developer.',
+          description:
+            'List one page of credit ledger transactions for the signed-in developer within one UTC window. The window matches GET /v1/billing/summary: rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. Rows satisfy start <= created_at < as_of, are ordered by created_at then id descending, and total is the exact window count from the same snapshot. A supplied as_of must be a valid ISO UTC timestamp at or before server time. Errors: 400 INVALID_PERIOD, 400 INVALID_AS_OF, 400 INVALID_LIMIT, 400 INVALID_OFFSET, 401 UNAUTHORIZED, 503 UNAVAILABLE.',
           security: [{ cookieAuth: [] }],
           parameters: [
+            {
+              name: 'period',
+              in: 'query',
+              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+            },
+            {
+              name: 'as_of',
+              in: 'query',
+              description: 'ISO UTC cutoff at or before server time. Defaults to server time.',
+              schema: { type: 'string', format: 'date-time' },
+            },
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
             { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
           ],
           responses: {
             '200': {
-              description: 'Paginated credit transactions',
+              description: 'One page of credit transactions with the exact window count',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/BillingTransactionsResponse' },
@@ -264,7 +304,7 @@ export function openApiDocument(): Record<string, unknown> {
           operationId: 'mockTopUpCredits',
           summary: 'Console mock top-up',
           description:
-            'Grants real credits to the signed-in developer account and charges nothing. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PACK, 400 INVALID_REFERENCE_ID, 401 UNAUTHORIZED, 403 MOCK_TOPUP_DISABLED, 409 DUPLICATE_TRANSACTION, 503 UNAVAILABLE.',
+            'Grants credits and records catalog USD cents on a mock_topup ledger entry without charging real money. Available only when explicitly enabled in an eligible non-production environment (local, staging, or sandbox); blocked in live production even when an enable flag is set. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PACK, 400 INVALID_REFERENCE_ID, 401 UNAUTHORIZED, 403 MOCK_TOPUP_DISABLED, 409 DUPLICATE_TRANSACTION (exact replay), 409 PAYMENT_REFERENCE_CONFLICT (conflicting pack or amount), 503 UNAVAILABLE.',
           security: [{ cookieAuth: [] }],
           parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
           requestBody: {
@@ -343,7 +383,18 @@ export function openApiDocument(): Record<string, unknown> {
         },
         ApiKeyMetadata: {
           type: 'object',
-          required: ['id', 'key_id', 'key_type', 'key_last4', 'is_active', 'created_at'],
+          required: [
+            'id',
+            'key_id',
+            'key_type',
+            'key_last4',
+            'is_active',
+            'revoked_at',
+            'expires_at',
+            'created_at',
+            'label',
+            'description',
+          ],
           properties: {
             id: { type: 'string', format: 'uuid' },
             key_id: { type: 'string' },
@@ -353,6 +404,20 @@ export function openApiDocument(): Record<string, unknown> {
             revoked_at: { type: 'string', format: 'date-time', nullable: true },
             expires_at: { type: 'string', format: 'date-time', nullable: true },
             created_at: { type: 'string', format: 'date-time' },
+            label: {
+              type: 'string',
+              maxLength: 80,
+              nullable: true,
+              description:
+                'Optional user-defined label (trimmed, at most 80 Unicode code points; blank values stored as null).',
+            },
+            description: {
+              type: 'string',
+              maxLength: 500,
+              nullable: true,
+              description:
+                'Optional user-defined description (trimmed, at most 500 Unicode code points; blank values stored as null).',
+            },
           },
         },
         ApiKeyResponse: {
@@ -366,6 +431,17 @@ export function openApiDocument(): Record<string, unknown> {
               },
             },
           ],
+        },
+        ApiKeyListResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['keys', 'total', 'limit', 'offset'],
+          properties: {
+            keys: { type: 'array', items: { $ref: '#/components/schemas/ApiKeyMetadata' } },
+            total: { type: 'integer', minimum: 0 },
+            limit: { type: 'integer', minimum: 0 },
+            offset: { type: 'integer', minimum: 0 },
+          },
         },
         Tier: {
           type: 'object',
@@ -445,13 +521,53 @@ export function openApiDocument(): Record<string, unknown> {
             updated_at: { type: 'string', format: 'date-time', nullable: true },
           },
         },
+        BillingSummary: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'period',
+            'as_of',
+            'credits_used',
+            'money_spent_cents',
+            'has_unpriced_purchases',
+          ],
+          properties: {
+            period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
+            as_of: {
+              type: 'string',
+              format: 'date-time',
+              description: 'Server-issued UTC cutoff (exclusive) for the window.',
+            },
+            credits_used: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Positive magnitude of credits deducted by api_call rows in the window.',
+            },
+            money_spent_cents: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                'Sum of recorded USD cents on topup, mock_topup, and x402_topup rows in the window.',
+            },
+            has_unpriced_purchases: {
+              type: 'boolean',
+              description:
+                'True when the window includes a purchase whose amount_cents is not recorded.',
+            },
+          },
+        },
         BillingTransaction: {
           type: 'object',
           additionalProperties: false,
-          required: ['id', 'amount', 'reason', 'reference_id', 'created_at'],
+          required: ['id', 'amount', 'amount_cents', 'reason', 'reference_id', 'created_at'],
           properties: {
             id: { type: 'string', format: 'uuid' },
             amount: { type: 'integer' },
+            amount_cents: {
+              type: 'integer',
+              nullable: true,
+              description: 'Recorded USD cents for purchases; null when the row has no price.',
+            },
             reason: { type: 'string' },
             reference_id: { type: 'string', nullable: true },
             created_at: { type: 'string', format: 'date-time' },
@@ -460,12 +576,23 @@ export function openApiDocument(): Record<string, unknown> {
         BillingTransactionsResponse: {
           type: 'object',
           additionalProperties: false,
-          required: ['transactions', 'limit', 'offset', 'has_more'],
+          required: ['period', 'as_of', 'transactions', 'limit', 'offset', 'total', 'has_more'],
           properties: {
+            period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
+            as_of: {
+              type: 'string',
+              format: 'date-time',
+              description: 'UTC cutoff (exclusive) shared with the summary window.',
+            },
             transactions: { type: 'array', items: { $ref: '#/components/schemas/BillingTransaction' } },
             limit: { type: 'integer', minimum: 1, maximum: 100 },
             offset: { type: 'integer', minimum: 0 },
-            has_more: { type: 'boolean' },
+            total: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Exact number of transactions in the window, independent of the page.',
+            },
+            has_more: { type: 'boolean', description: 'True when offset + transactions.length < total.' },
           },
         },
         UsageTier: {
@@ -745,29 +872,190 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
     '/v1/auth/keys': {
       get: {
         operationId: 'listApiKeys',
-        description: 'List API keys for the signed-in user.',
+        summary: 'List API keys',
+        description:
+          'List API keys for the signed-in user. Each item returns public key metadata (including nullable label and description) without plaintext secrets or hashes.',
         security: [{ cookieAuth: [] }],
         parameters: [
-          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0 } },
-          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0, default: 50 } },
+          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
         ],
-        responses: { '200': { description: 'Key page' }, '401': consoleErrors['401'] },
+        responses: {
+          '200': {
+            description: 'Paginated public API key metadata',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyListResponse' },
+              },
+            },
+          },
+          '400': consoleErrors['400'],
+          '401': consoleErrors['401'],
+          '503': consoleErrors['503'],
+        },
       },
       post: {
         operationId: 'createApiKey',
-        description: 'Create an API key. The plaintext is returned once.',
+        summary: 'Create an API key',
+        description:
+          'Create an API key with optional expiry, label (max 80 Unicode code points), and description (max 500 Unicode code points). Leading/trailing whitespace is trimmed and blank strings are stored as null. The plaintext secret is returned once.',
         security: [{ cookieAuth: [] }],
         parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['key_type'],
+                properties: {
+                  key_type: { type: 'string', enum: ['live', 'test'] },
+                  expires_at: {
+                    type: 'string',
+                    format: 'date-time',
+                    nullable: true,
+                    description:
+                      'Optional future UTC expiry timestamp; null or omitted creates a non-expiring key.',
+                  },
+                  label: {
+                    type: 'string',
+                    maxLength: 80,
+                    nullable: true,
+                    description:
+                      'Optional key label (trimmed, at most 80 Unicode code points; blank or null stores null).',
+                  },
+                  description: {
+                    type: 'string',
+                    maxLength: 500,
+                    nullable: true,
+                    description:
+                      'Optional key description (trimmed, at most 500 Unicode code points; blank or null stores null).',
+                  },
+                },
+              },
+              example: {
+                key_type: 'live',
+                label: 'Production checkout',
+                description: 'Used by the checkout service',
+              },
+            },
+          },
+        },
         responses: {
           '201': {
-            description: 'Created key',
+            description: 'Created key with one-time plaintext secret and public metadata',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
           },
           ...consoleErrors,
         },
       },
     },
+    '/v1/auth/keys/{id}': {
+      patch: {
+        operationId: 'updateApiKeyMetadata',
+        summary: 'Update API key metadata',
+        description:
+          'Partially update the label and/or description of an owned API key. Omitted fields preserve their stored values; explicit null or blank strings clear them to null. Rejects empty bodies, unknown fields, invalid types, and values exceeding 80 (label) or 500 (description) Unicode code points. Expiry, key material, revoked state, and owner remain unchanged. Missing and foreign keys both return 404 KEY_NOT_FOUND.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/CsrfToken' },
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                minProperties: 1,
+                properties: {
+                  label: {
+                    type: 'string',
+                    maxLength: 80,
+                    nullable: true,
+                    description:
+                      'Optional key label (trimmed, at most 80 Unicode code points; blank or null clears to null).',
+                  },
+                  description: {
+                    type: 'string',
+                    maxLength: 500,
+                    nullable: true,
+                    description:
+                      'Optional key description (trimmed, at most 500 Unicode code points; blank or null clears to null).',
+                  },
+                },
+              },
+              example: {
+                label: 'Production checkout',
+                description: 'Used by the checkout service',
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Updated public key metadata (neither plaintext secret nor hash)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyMetadata' },
+              },
+            },
+          },
+          '400': consoleErrors['400'],
+          '401': consoleErrors['401'],
+          '403': consoleErrors['403'],
+          '404': { $ref: '#/components/responses/Error' },
+          '415': { $ref: '#/components/responses/Error' },
+          '503': consoleErrors['503'],
+        },
+      },
+    },
     '/v1/auth/keys/{id}/revoke': consoleMutation('revokeApiKey', 'Revoke one owned API key.', '204'),
-    '/v1/auth/keys/{id}/rotate': consoleMutation('rotateApiKey', 'Revoke one owned API key and issue its replacement.', '201'),
+    '/v1/auth/keys/{id}/rotate': {
+      post: {
+        operationId: 'rotateApiKey',
+        summary: 'Rotate an API key',
+        description:
+          'Atomically revoke an owned, unrevoked API key and issue one replacement with the same key type, label, and description. The plaintext replacement secret is returned once.',
+        security: [{ cookieAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/CsrfToken' },
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  expires_at: {
+                    type: ['string', 'null'],
+                    format: 'date-time',
+                    description:
+                      'Use a timestamp strictly later than server time or null for no expiry. Omit to inherit a future expiry or no expiry. An expired key requires an explicit choice.',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description: 'Replacement key with one-time plaintext secret and public metadata',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
+          },
+          ...consoleErrors,
+          '404': {
+            $ref: '#/components/responses/Error',
+            description: 'Key is missing, owned by another user, or already revoked',
+          },
+          '413': { $ref: '#/components/responses/Error' },
+          '415': { $ref: '#/components/responses/Error' },
+        },
+      },
+    },
   };
 }

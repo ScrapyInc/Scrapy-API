@@ -1,6 +1,18 @@
 import type pg from 'pg';
 
-import type { ServiceReader, User, ApiKey, Tier, CreditBalance, CreditTransaction, UserSession, ResolvedSession } from './types.ts';
+import type {
+  ServiceReader,
+  BillingPeriodTotals,
+  BillingTransactionPage,
+  User,
+  ApiKey,
+  Tier,
+  CreditBalance,
+  CreditTransaction,
+  CreditTransactionReason,
+  UserSession,
+  ResolvedSession,
+} from './types.ts';
 import { camelizeRow } from '../rows.ts';
 import {
   asResolvedSession,
@@ -40,7 +52,20 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 }
 
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  return camelizeRow(row) as unknown as CreditTransaction;
+  const rawAmountCents = row.amount_cents;
+  const amountCents =
+    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+  const createdAt =
+    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+  return {
+    id: row.id as string,
+    userId: row.user_id as string,
+    amount: Number(row.amount),
+    amountCents,
+    reason: row.reason as CreditTransactionReason,
+    referenceId: (row.reference_id as string | null | undefined) ?? null,
+    createdAt,
+  };
 }
 
 export class PgReader implements ServiceReader {
@@ -68,7 +93,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeyByKeyId(keyId: string): Promise<ApiKey | null> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
        FROM api_keys WHERE key_id = $1`,
       [keyId]
     );
@@ -77,7 +102,7 @@ export class PgReader implements ServiceReader {
 
   async findApiKeysByUserId(userId: string): Promise<ApiKey[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode
+      `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode
        FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC`,
       [userId]
     );
@@ -128,14 +153,15 @@ export class PgReader implements ServiceReader {
   async addCreditTransaction(
     userId: string,
     amount: number,
-    reason: 'topup' | 'x402_topup' | 'api_call',
-    referenceId: string | null
+    reason: CreditTransactionReason,
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditTransaction> {
     const result = await this.client.query(
-      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, amount, reason, reference_id, created_at`,
-      [userId, amount, reason, referenceId]
+      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+      [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
   }
@@ -150,12 +176,74 @@ export class PgReader implements ServiceReader {
     offset: number
   ): Promise<CreditTransaction[]> {
     const result = await this.client.query(
-      `SELECT id, user_id, amount, reason, reference_id, created_at
+      `SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [userId, limit, offset]
     );
     return result.rows.map(asCreditTransaction);
+  }
+
+  async summarizeBillingPeriod(
+    userId: string,
+    start: Date,
+    end: Date
+  ): Promise<BillingPeriodTotals> {
+    const result = await this.client.query(
+      `SELECT
+         COALESCE(SUM(ABS(amount)) FILTER (WHERE reason = 'api_call'), 0) AS credits_used,
+         COALESCE(SUM(amount_cents) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), 0) AS money_spent_cents,
+         COALESCE(BOOL_OR(amount_cents IS NULL) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), false) AS has_unpriced_purchases
+       FROM credit_transactions
+       WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
+      [userId, start, end]
+    );
+    const row = result.rows[0] as Record<string, unknown>;
+    return {
+      creditsUsed: Number(row.credits_used),
+      moneySpentCents: Number(row.money_spent_cents),
+      hasUnpricedPurchases: row.has_unpriced_purchases === true,
+    };
+  }
+
+  /**
+   * Counts and pages in one statement so both share a single snapshot. The
+   * left join keeps the exact total visible when the offset lands past the
+   * last row, in which case the page columns come back null.
+   */
+  async readBillingTransactionPage(
+    userId: string,
+    start: Date,
+    end: Date,
+    limit: number,
+    offset: number
+  ): Promise<BillingTransactionPage> {
+    const result = await this.client.query(
+      `WITH filtered AS (
+         SELECT id, user_id, amount, amount_cents, reason, reference_id, created_at
+         FROM credit_transactions
+         WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
+       ),
+       total AS (
+         SELECT COUNT(*) AS total FROM filtered
+       ),
+       page AS (
+         SELECT * FROM filtered
+         ORDER BY created_at DESC, id DESC
+         LIMIT $4 OFFSET $5
+       )
+       SELECT total.total AS total, page.*
+       FROM total
+       LEFT JOIN page ON true
+       ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST`,
+      [userId, start, end, limit, offset]
+    );
+    const rows = result.rows as Array<Record<string, unknown>>;
+    const total = Number(rows[0]?.total ?? 0);
+    const transactions = rows
+      .filter((row) => row.id !== null && row.id !== undefined)
+      .map(asCreditTransaction);
+    return { total, transactions };
   }
 
   async findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null> {

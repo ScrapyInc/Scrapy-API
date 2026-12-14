@@ -104,8 +104,11 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   const suffix = randomUUID().slice(0, 8);
   const owner = await store.createUser(`keys-${suffix}-owner@example.com`, 'hashed-password');
   const other = await store.createUser(`keys-${suffix}-other@example.com`, 'hashed-password');
-  const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+  const now = new Date('2026-12-09T10:00:00.000Z');
+  const storedExpiry = '2027-01-01T00:00:00.000321Z';
+  const expiresAt = new Date(storedExpiry);
   const original = await store.createApiKey(owner.id, `own${suffix}`, 'live', 'abcd', 'hash-old', expiresAt);
+  await servicePool.query('UPDATE api_keys SET expires_at = $2 WHERE id = $1', [original.id, storedExpiry]);
 
   assert.equal(await store.revokeOwnedApiKey(other.id, original.id), 'not_found');
   assert.equal(await store.revokeOwnedApiKey(owner.id, 'not-a-uuid'), 'not_found');
@@ -114,7 +117,7 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
 
   await assert.rejects(
     () =>
-      store.rotateOwnedApiKey(owner.id, original.id, () => {
+      store.rotateOwnedApiKey(owner.id, original.id, { now }, () => {
         throw new Error('issue failed');
       }),
     (error: unknown) => error instanceof HttpError && error.statusCode === 503
@@ -123,7 +126,7 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   assert.equal(afterFailure?.isActive, true);
   assert.equal(afterFailure?.revokedAt, null);
 
-  const rotated = await store.rotateOwnedApiKey(owner.id, original.id, () => ({
+  const rotated = await store.rotateOwnedApiKey(owner.id, original.id, { now }, () => ({
     keyId: `rot${suffix}`,
     keyLast4: 'wxyz',
     keyHash: 'hash-new',
@@ -138,6 +141,11 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
   const retired = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(original.keyId));
   assert.equal(retired?.isActive, false);
   assert.ok(retired?.revokedAt);
+  const matchingExpiries = await servicePool.query(
+    'SELECT id FROM api_keys WHERE user_id = $1 AND expires_at = $2',
+    [owner.id, storedExpiry]
+  );
+  assert.equal(matchingExpiries.rowCount, 2);
 });
 
 test('cleanup deletes expired auth rows and keeps live ones', async () => {
@@ -232,10 +240,137 @@ test('PgServiceStore manages credit transactions and balance', async () => {
   // Check transaction history
   const transactions = await store.withSnapshot(async (reader) => reader.findCreditTransactionsByUserId(user.id, 10));
   assert.equal(transactions.length, 2);
-  assert.equal(Number(transactions[0]!.amount), -1);
+  assert.equal(transactions[0]!.amount, -1);
+  assert.equal(transactions[0]!.amountCents, null);
   assert.equal(transactions[0]!.reason, 'api_call');
-  assert.equal(Number(transactions[1]!.amount), 1000);
+  assert.equal(transactions[1]!.amount, 1000);
+  assert.equal(transactions[1]!.amountCents, null);
   assert.equal(transactions[1]!.reason, 'topup');
+});
+
+test('service schema adds nullable credit_transactions.amount_cents on both fresh and retained databases', async () => {
+  const { readFileSync } = await import('node:fs');
+  const schemaPath = path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql');
+  const schema = readFileSync(schemaPath, 'utf-8');
+
+  // Verify the fresh service database column definition.
+  const freshColumn = await servicePool.query(
+    `SELECT data_type, is_nullable
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'credit_transactions'
+       AND column_name = 'amount_cents'`
+  );
+  assert.deepEqual(freshColumn.rows, [{ data_type: 'bigint', is_nullable: 'YES' }]);
+
+  // Simulate a retained database created before amount_cents existed.
+  const retainedDbName = `supermarket_api_test_retained_${randomUUID().slice(0, 8)}`;
+  const adminPool = new pg.Pool({
+    connectionString: catalogUrl.replace('/supermarket_api_test', '/postgres'),
+    max: 1,
+  });
+  await adminPool.query(`CREATE DATABASE ${retainedDbName}`);
+
+  const retainedUrl = catalogUrl.replace('/supermarket_api_test', `/${retainedDbName}`);
+  const retainedPool = createServicePool(retainedUrl, 15000);
+  try {
+    await retainedPool.query(`
+      CREATE TABLE tiers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        daily_search_cap INTEGER,
+        monthly_search_cap INTEGER,
+        credit_per_search INTEGER NOT NULL DEFAULT 1,
+        credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
+      VALUES ('free', 'Free', 100, NULL, 1, 1);
+      CREATE TABLE users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        security_version INTEGER NOT NULL DEFAULT 0,
+        google_link_revision INTEGER NOT NULL DEFAULT 0,
+        full_name TEXT,
+        avatar_url TEXT,
+        tier_id TEXT NOT NULL DEFAULT 'free' REFERENCES tiers(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT users_email_normalized CHECK (email = lower(btrim(email)))
+      );
+      CREATE TABLE credit_balances (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        balance BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE credit_transactions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        amount BIGINT NOT NULL,
+        reason TEXT NOT NULL,
+        reference_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+
+    const userRow = await retainedPool.query<{ id: string }>(
+      `INSERT INTO users (email) VALUES ('retained@example.com') RETURNING id`
+    );
+    const userId = userRow.rows[0]!.id;
+    await retainedPool.query(
+      `INSERT INTO credit_balances (user_id, balance) VALUES ($1, 10000)`,
+      [userId]
+    );
+    await retainedPool.query(
+      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
+       VALUES ($1, 10000, 'topup', 'legacy-topup-1')`,
+      [userId]
+    );
+
+    // Apply the current schema migration script to the populated retained database.
+    await retainedPool.query(schema);
+
+    const retainedColumn = await retainedPool.query(
+      `SELECT data_type, is_nullable
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'credit_transactions'
+         AND column_name = 'amount_cents'`
+    );
+    assert.deepEqual(retainedColumn.rows, [{ data_type: 'bigint', is_nullable: 'YES' }]);
+
+    const retainedStore = new PgServiceStore(retainedPool, logger);
+    const priced = await retainedStore.applyCreditTransaction(
+      userId,
+      55000,
+      'topup',
+      'pack_50usd:migrated',
+      5000
+    );
+    assert.equal(priced.previousBalance, 10000);
+    assert.equal(priced.newBalance, 65000);
+    assert.equal(priced.transaction.amount, 55000);
+    assert.equal(priced.transaction.amountCents, 5000);
+
+    // Re-applying the schema must be idempotent and leave existing rows untouched.
+    await retainedPool.query(schema);
+
+    const history = await retainedStore.withSnapshot((reader) =>
+      reader.findCreditTransactionsByUser(userId, 10, 0)
+    );
+    assert.equal(history.length, 2);
+    assert.equal(history[0]!.referenceId, 'pack_50usd:migrated');
+    assert.equal(history[0]!.amount, 55000);
+    assert.equal(history[0]!.amountCents, 5000);
+    assert.equal(history[1]!.referenceId, 'legacy-topup-1');
+    assert.equal(history[1]!.amount, 10000);
+    assert.equal(history[1]!.amountCents, null);
+  } finally {
+    await retainedPool.end();
+    await adminPool.query(`DROP DATABASE IF EXISTS ${retainedDbName}`);
+    await adminPool.end();
+  }
 });
 
 test('PgServiceStore finds tier by id', async () => {

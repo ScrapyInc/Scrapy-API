@@ -110,14 +110,15 @@ export async function readBalance(pool: pg.Pool, userId: string): Promise<number
 export async function readTransactions(
   pool: pg.Pool,
   userId: string
-): Promise<Array<{ amount: number; reason: string; referenceId: string | null }>> {
+): Promise<Array<{ amount: number; amountCents: number | null; reason: string; referenceId: string | null }>> {
   const result = await pool.query(
-    `SELECT amount, reason, reference_id FROM credit_transactions
+    `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId]
   );
   return result.rows.map((row) => ({
     amount: Number(row.amount),
+    amountCents: row.amount_cents === null ? null : Number(row.amount_cents),
     reason: row.reason as string,
     referenceId: row.reference_id as string | null,
   }));

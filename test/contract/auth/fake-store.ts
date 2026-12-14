@@ -4,7 +4,12 @@ import { tryParseEmail } from '../../../src/auth/validation.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 import type {
   ApiKey,
+  ApiKeyMetadata,
+  ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
+  UpdateOwnedApiKeyMetadataResult,
   AddPasswordInput,
   AddPasswordOutcome,
   ChangePasswordInput,
@@ -866,7 +871,8 @@ export class FakeAuthStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata: ApiKeyMetadata = { label: null, description: null }
   ): Promise<ApiKey> {
     this.keyClock += 1;
     const key: ApiKey = {
@@ -880,6 +886,8 @@ export class FakeAuthStore {
       revokedAt: null,
       expiresAt,
       createdAt: new Date(Date.parse('2026-12-09T10:00:00.000Z') + this.keyClock * 1000),
+      label: metadata.label,
+      description: metadata.description,
       allowedIps: null,
       allowedOrigins: null,
       restrictionMode: 'none',
@@ -903,13 +911,37 @@ export class FakeAuthStore {
     return 'revoked';
   }
 
+  async updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult> {
+    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+    if (key === undefined) {
+      return { outcome: 'not_found' };
+    }
+    if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
+      key.label = patch.label;
+    }
+    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+      key.description = patch.description;
+    }
+    return { outcome: 'updated', key: { ...key } };
+  }
+
   async rotateOwnedApiKey(
     userId: string,
     id: string,
+    { now, expiresAt }: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
-  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
-    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+  ): Promise<RotateOwnedApiKeyResult> {
+    const key = this.apiKeys.find(
+      (candidate) => candidate.id === id && candidate.userId === userId && candidate.revokedAt === null
+    );
     if (key === undefined) return { outcome: 'not_found' };
+    if (expiresAt === undefined && key.expiresAt !== null && key.expiresAt <= now) {
+      return { outcome: 'expiry_required' };
+    }
     if (key.keyType !== 'live' && key.keyType !== 'test') {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
     }
@@ -920,10 +952,11 @@ export class FakeAuthStore {
       key.keyType,
       issued.keyLast4,
       issued.keyHash,
-      key.expiresAt
+      expiresAt === undefined ? key.expiresAt : expiresAt,
+      { label: key.label, description: key.description }
     );
     key.isActive = false;
-    key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+    key.revokedAt = now;
     return { outcome: 'rotated', key: created };
   }
 

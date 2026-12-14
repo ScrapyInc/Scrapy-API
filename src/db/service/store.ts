@@ -27,7 +27,12 @@ import type {
   UnlinkGoogleOutcome,
   User,
   ApiKey,
+  ApiKeyMetadata,
+  ApiKeyMetadataPatch,
   IssuedApiKeyMaterial,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
+  UpdateOwnedApiKeyMetadataResult,
   CreditBalance,
   CreditMutationResult,
   CreditDeductionResult,
@@ -60,6 +65,10 @@ import {
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
 
+const INSERT_API_KEY = `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at, label, description)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`;
+
 function asUser(row: Record<string, unknown>): User {
   return {
     id: row.id as string,
@@ -84,7 +93,27 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 }
 
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  return camelizeRow(row) as unknown as CreditTransaction;
+  const rawAmountCents = row.amount_cents;
+  const amountCents =
+    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+  const createdAt =
+    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+  return {
+    id: row.id as string,
+    userId: row.user_id as string,
+    amount: Number(row.amount),
+    amountCents,
+    reason: row.reason as CreditTransactionReason,
+    referenceId: (row.reference_id as string | null | undefined) ?? null,
+    createdAt,
+  };
+}
+
+function assertValidAmountCents(amountCents: number | null): void {
+  if (amountCents === null) return;
+  if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+    throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid transaction amount in cents');
+  }
 }
 
 const UUID_PATTERN =
@@ -452,13 +481,12 @@ export class PgServiceStore implements ServiceStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata: ApiKeyMetadata = { label: null, description: null }
   ): Promise<ApiKey> {
     const result = await this.pool.query(
-      `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode`,
-      [userId, keyId, keyType, keyLast4, keyHash, expiresAt]
+      INSERT_API_KEY,
+      [userId, keyId, keyType, keyLast4, keyHash, expiresAt, metadata.label, metadata.description]
     );
     return asApiKey(result.rows[0]);
   }
@@ -488,14 +516,63 @@ export class PgServiceStore implements ServiceStore {
   }
 
   /**
+   * Updates only the supplied metadata fields on an owned key. Missing or
+   * foreign ids return the same `not_found` result without revealing existence.
+   */
+  async updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult> {
+    if (!isUuid(id)) {
+      return { outcome: 'not_found' };
+    }
+
+    const assignments: string[] = [];
+    const params: unknown[] = [id, userId];
+    if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
+      params.push(patch.label);
+      assignments.push(`label = $${params.length}`);
+    }
+    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+      params.push(patch.description);
+      assignments.push(`description = $${params.length}`);
+    }
+    if (assignments.length === 0) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'At least one of label or description is required', [
+        { path: '' },
+      ]);
+    }
+
+    const started = Date.now();
+    try {
+      const result = await this.pool.query(
+        `UPDATE api_keys
+         SET ${assignments.join(', ')}
+         WHERE id = $1 AND user_id = $2
+         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
+        params
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        return { outcome: 'not_found' };
+      }
+      return { outcome: 'updated', key: asApiKey(row) };
+    } catch (error) {
+      return this.fail(started, true, error);
+    }
+  }
+
+  /**
    * Replaces an owned key in one transaction. The old row stays active if
    * issuing or inserting the replacement fails.
    */
   async rotateOwnedApiKey(
     userId: string,
     id: string,
+    { now, expiresAt }: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
-  ): Promise<{ outcome: 'rotated'; key: ApiKey } | { outcome: 'not_found' }> {
+  ): Promise<RotateOwnedApiKeyResult> {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
     let client: pg.PoolClient | undefined;
@@ -504,33 +581,50 @@ export class PgServiceStore implements ServiceStore {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<{ key_type: string; expires_at: Date | null }>(
-        `SELECT key_type, expires_at
+      const locked = await client.query<{
+        key_type: string;
+        expiry_to_inherit: string | null;
+        is_expired: boolean | null;
+        label: string | null;
+        description: string | null;
+      }>(
+        `SELECT key_type, expires_at::text AS expiry_to_inherit, expires_at <= $3 AS is_expired,
+                label, description
          FROM api_keys
-         WHERE id = $1 AND user_id = $2
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
          FOR UPDATE`,
-        [id, userId]
+        [id, userId, now]
       );
       const row = locked.rows[0];
       if (row === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'not_found' };
       }
+      if (expiresAt === undefined && row.is_expired) {
+        await client.query('ROLLBACK');
+        return { outcome: 'expiry_required' };
+      }
       if (row.key_type !== 'live' && row.key_type !== 'test') {
         throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
       }
 
+      // Carry inherited database timestamps through with their original precision.
+      const replacementExpiry = expiresAt === undefined ? row.expiry_to_inherit : expiresAt;
       const issued = issue(row.key_type);
       await client.query(
         `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE id = $1`,
         [id]
       );
-      const inserted = await client.query(
-        `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, allowed_ips, allowed_origins, restriction_mode`,
-        [userId, issued.keyId, row.key_type, issued.keyLast4, issued.keyHash, row.expires_at]
-      );
+      const inserted = await client.query(INSERT_API_KEY, [
+        userId,
+        issued.keyId,
+        row.key_type,
+        issued.keyLast4,
+        issued.keyHash,
+        replacementExpiry,
+        row.label,
+        row.description,
+      ]);
 
       await client.query('COMMIT');
       return { outcome: 'rotated', key: asApiKey(inserted.rows[0]) };
@@ -546,13 +640,15 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditTransaction> {
+    assertValidAmountCents(amountCents);
     const result = await this.pool.query(
-      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, amount, reason, reference_id, created_at`,
-      [userId, amount, reason, referenceId]
+      `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+      [userId, amount, reason, referenceId, amountCents]
     );
     return asCreditTransaction(result.rows[0]);
   }
@@ -579,8 +675,10 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents: number | null = null
   ): Promise<CreditMutationResult> {
+    assertValidAmountCents(amountCents);
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -603,20 +701,34 @@ export class PgServiceStore implements ServiceStore {
 
       if (referenceId !== null) {
         const duplicate = await client.query(
-          `SELECT id FROM credit_transactions
+          `SELECT id, amount, amount_cents FROM credit_transactions
            WHERE user_id = $1 AND reason = $2 AND reference_id = $3 LIMIT 1`,
           [userId, reason, referenceId]
         );
-        if (duplicate.rows.length > 0) {
+        const existing = duplicate.rows[0];
+        if (existing) {
+          const existingAmount = Number(existing.amount);
+          const rawExistingCents = existing.amount_cents;
+          const existingAmountCents =
+            rawExistingCents === null || rawExistingCents === undefined
+              ? null
+              : Number(rawExistingCents);
+          if (existingAmount !== amount || existingAmountCents !== amountCents) {
+            throw new HttpError(
+              409,
+              'PAYMENT_REFERENCE_CONFLICT',
+              'Reference was already used for a different purchase'
+            );
+          }
           throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'This transaction was already applied');
         }
       }
 
       const transaction = await client.query(
-        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, user_id, amount, reason, reference_id, created_at`,
-        [userId, amount, reason, referenceId]
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, user_id, amount, amount_cents, reason, reference_id, created_at`,
+        [userId, amount, reason, referenceId, amountCents]
       );
 
       const updated = await client.query(
@@ -786,10 +898,11 @@ export class PgServiceStore implements ServiceStore {
         };
       }
 
+      assertValidAmountCents(request.amountCents);
       await client.query(
-        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
-         VALUES ($1, $2, 'x402_topup', $3)`,
-        [request.userId, request.credits, `mock:${request.referenceId}`]
+        `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
+         VALUES ($1, $2, 'x402_topup', $3, $4)`,
+        [request.userId, request.credits, `mock:${request.referenceId}`, request.amountCents]
       );
       const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()

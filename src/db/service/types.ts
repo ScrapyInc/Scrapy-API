@@ -24,10 +24,28 @@ export interface ApiKey {
   revokedAt: Date | null;
   expiresAt: Date | null;
   createdAt: Date;
+  label: string | null;
+  description: string | null;
   allowedIps: string[] | null;
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
 }
+
+/** Optional user-entered key metadata. Values are already trimmed; blank is null. */
+export interface ApiKeyMetadata {
+  label: string | null;
+  description: string | null;
+}
+
+/** Partial metadata update; omitted properties preserve stored values. */
+export interface ApiKeyMetadataPatch {
+  label?: string | null;
+  description?: string | null;
+}
+
+export type UpdateOwnedApiKeyMetadataResult =
+  | { outcome: 'updated'; key: ApiKey }
+  | { outcome: 'not_found' };
 
 /** Material for a newly issued key. The plaintext never enters the store. */
 export interface IssuedApiKeyMaterial {
@@ -36,8 +54,14 @@ export interface IssuedApiKeyMaterial {
   keyHash: string;
 }
 
+export interface RotateOwnedApiKeyOptions {
+  now: Date;
+  expiresAt?: Date | null;
+}
+
 export type RotateOwnedApiKeyResult =
   | { outcome: 'rotated'; key: ApiKey }
+  | { outcome: 'expiry_required' }
   | { outcome: 'not_found' };
 
 export interface Tier {
@@ -62,9 +86,25 @@ export interface CreditTransaction {
   id: string;
   userId: string;
   amount: number;
+  amountCents: number | null;
   reason: CreditTransactionReason;
   referenceId: string | null;
   createdAt: Date;
+}
+
+export interface BillingPeriodTotals {
+  /** Positive magnitude of credits deducted by `api_call` rows. */
+  creditsUsed: number;
+  /** Sum of recorded cents on purchase rows; unpriced purchases add nothing. */
+  moneySpentCents: number;
+  hasUnpricedPurchases: boolean;
+}
+
+export interface BillingTransactionPage {
+  /** Exact number of window rows, even when the requested offset has no rows. */
+  total: number;
+  /** One page of window rows ordered by `created_at DESC, id DESC`. */
+  transactions: CreditTransaction[];
 }
 
 export interface CreditMutationResult {
@@ -333,6 +373,7 @@ export interface MockPaymentRequest {
   referenceId: string;
   packId: string;
   credits: number;
+  amountCents: number;
   outcome: MockPaymentOutcome;
 }
 
@@ -359,7 +400,8 @@ export interface ServiceReader {
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditTransaction>;
   findCreditTransactionsByUserId(userId: string, limit: number): Promise<CreditTransaction[]>;
   findCreditTransactionsByUser(
@@ -367,6 +409,19 @@ export interface ServiceReader {
     limit: number,
     offset: number
   ): Promise<CreditTransaction[]>;
+  /** Totals for one user's ledger rows with `start <= created_at < end`. */
+  summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
+  /**
+   * One user's ledger page plus its exact total count for `start <= created_at < end`.
+   * Both numbers come from one database snapshot.
+   */
+  readBillingTransactionPage(
+    userId: string,
+    start: Date,
+    end: Date,
+    limit: number,
+    offset: number
+  ): Promise<BillingTransactionPage>;
   findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
   findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
   findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
@@ -381,27 +436,36 @@ export interface ServiceStore {
     keyType: 'live' | 'test',
     keyLast4: string,
     keyHash: string,
-    expiresAt: Date | null
+    expiresAt: Date | null,
+    metadata?: ApiKeyMetadata
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
   revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;
+  updateOwnedApiKeyMetadata(
+    userId: string,
+    id: string,
+    patch: ApiKeyMetadataPatch
+  ): Promise<UpdateOwnedApiKeyMetadataResult>;
   rotateOwnedApiKey(
     userId: string,
     id: string,
+    options: RotateOwnedApiKeyOptions,
     issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
   ): Promise<RotateOwnedApiKeyResult>;
   createCreditTransaction(
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditTransaction>;
   updateCreditBalance(userId: string, amount: number): Promise<CreditBalance>;
   applyCreditTransaction(
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
-    referenceId: string | null
+    referenceId: string | null,
+    amountCents?: number | null
   ): Promise<CreditMutationResult>;
   deductCreditsWithLedger(
     userId: string,

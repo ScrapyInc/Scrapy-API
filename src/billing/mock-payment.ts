@@ -53,6 +53,7 @@ export function createMockPaymentService(store: ServiceStore): MockPaymentServic
         referenceId: input.referenceId,
         packId: pack.id,
         credits: pack.credits,
+        amountCents: pack.amountCents,
         outcome,
       });
 

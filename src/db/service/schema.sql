@@ -111,11 +111,17 @@ CREATE TABLE IF NOT EXISTS api_keys (
   revoked_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,                 -- null = no expiration, key lasts until revoked
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  label TEXT,                             -- optional display name, max 80 code points, null = none
+  description TEXT,                       -- optional note, max 500 code points, null = none
   -- Reserved for future per-key restrictions feature
   allowed_ips TEXT[],                     -- unused until future feature
   allowed_origins TEXT[],                 -- unused until future feature
   restriction_mode TEXT DEFAULT 'none'    -- 'none' | 'ip' | 'origin' | 'both'
 );
+
+-- Optional user-entered metadata. Retained databases receive the columns additively; existing keys keep NULL.
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS label TEXT;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS description TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
 -- key_id is UNIQUE, so lookups by key_id use the unique index directly.
@@ -141,10 +147,14 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   amount BIGINT NOT NULL,             -- positive = top-up, negative = deduction
+  amount_cents BIGINT,                -- integer USD cents for purchases; null when unpriced
   reason TEXT NOT NULL,               -- 'topup', 'x402_topup', 'api_call'
   reference_id TEXT,                  -- external payment id or api key id
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE credit_transactions
+  ADD COLUMN IF NOT EXISTS amount_cents BIGINT;
 
 -- Local sandbox payment receipts with owner-scoped idempotency
 CREATE TABLE IF NOT EXISTS sandbox_payments (

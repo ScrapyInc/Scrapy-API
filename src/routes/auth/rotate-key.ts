@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
 import { generateApiKey } from '../../auth/api-keys.ts';
-import { setNoStore } from '../../http/credential-request.ts';
+import { parseRotateKeyBody } from '../../auth/validation.ts';
+import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import { HttpError } from '../../http/errors.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
 import { keyNotFound, readKeyRecordId, toPublicKey, type KeyRouteDeps } from './key-view.ts';
 
@@ -9,6 +11,7 @@ export function registerRotateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
   app.post(
     '/v1/auth/keys/:id/rotate',
     {
+      bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES,
       preHandler: [
         deps.guard.required,
         async (request) => deps.csrf.sessionMutation(request),
@@ -17,10 +20,13 @@ export function registerRotateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
     async (request, reply) => {
       setNoStore(reply);
       const auth = requireRequestAuth(request);
+      const now = deps.now();
+      const expiresAt = parseRotateKeyBody(request.body, now);
       let plaintext: string | null = null;
       const result = await deps.store.rotateOwnedApiKey(
         auth.user.id,
         readKeyRecordId(request.params),
+        { now, expiresAt },
         (keyType) => {
           const generated = generateApiKey(keyType);
           plaintext = generated.plaintext;
@@ -31,6 +37,14 @@ export function registerRotateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
           };
         }
       );
+      if (result.outcome === 'expiry_required') {
+        throw new HttpError(
+          400,
+          'INVALID_EXPIRES_AT',
+          'For an expired key, expires_at must be a future timestamp or null',
+          [{ path: 'expires_at' }]
+        );
+      }
       if (result.outcome === 'not_found' || plaintext === null) throw keyNotFound();
 
       return reply.code(201).send({

@@ -420,3 +420,42 @@ const reader = new PgReader(mockClient as any);
   assert.equal(transactions[0]!.amount, 1000); // ordered desc by created_at
   assert.equal(transactions[1]!.amount, -1);
 });
+test('PgReader API key queries select label and description without leaking extras', async () => {
+  const statements: string[] = [];
+  const row = {
+    id: 'api-key-id',
+    user_id: 'user-id',
+    key_id: 'meta-key',
+    key_type: 'live',
+    key_last4: 'abcd',
+    key_hash: 'keyhash',
+    is_active: true,
+    revoked_at: null,
+    expires_at: null,
+    created_at: new Date(),
+    label: 'Production',
+    description: null,
+    allowed_ips: null,
+    allowed_origins: null,
+    restriction_mode: 'none',
+  };
+  const client = {
+    async query(sql: string) {
+      statements.push(sql.replace(/\s+/g, ' ').trim().toLowerCase());
+      return { rows: [row] };
+    },
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const reader = new PgReader(client as any);
+
+  const byKeyId = await reader.findApiKeyByKeyId('meta-key');
+  const byUser = await reader.findApiKeysByUserId('user-id');
+
+  assert.equal(byKeyId?.label, 'Production');
+  assert.equal(byKeyId?.description, null);
+  assert.equal(byUser[0]?.label, 'Production');
+  assert.equal(statements.length, 2);
+  for (const statement of statements) {
+    assert.match(statement, /select [^]*\blabel, description\b[^]* from api_keys/);
+  }
+});
