@@ -116,12 +116,15 @@ CREATE TABLE IF NOT EXISTS api_keys (
   -- Reserved for future per-key restrictions feature
   allowed_ips TEXT[],                     -- unused until future feature
   allowed_origins TEXT[],                 -- unused until future feature
-  restriction_mode TEXT DEFAULT 'none'    -- 'none' | 'ip' | 'origin' | 'both'
+  restriction_mode TEXT DEFAULT 'none',   -- 'none' | 'ip' | 'origin' | 'both'
+  last_used_at TIMESTAMPTZ                -- null = key has never been used for a successful auth
 );
 
 -- Optional user-entered metadata. Retained databases receive the columns additively; existing keys keep NULL.
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS label TEXT;
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS description TEXT;
+-- Key-usage telemetry: retained databases receive the column additively; existing keys keep NULL.
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
 -- key_id is UNIQUE, so lookups by key_id use the unique index directly.
@@ -150,11 +153,17 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   amount_cents BIGINT,                -- integer USD cents for purchases; null when unpriced
   reason TEXT NOT NULL,               -- 'topup', 'x402_topup', 'api_call'
   reference_id TEXT,                  -- external payment id or api key id
+  api_key_id UUID REFERENCES api_keys(id) ON DELETE SET NULL, -- key used for api_call rows; null for top-ups
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE credit_transactions
   ADD COLUMN IF NOT EXISTS amount_cents BIGINT;
+-- Key-usage telemetry: retained databases receive the column additively; existing rows keep NULL.
+ALTER TABLE credit_transactions
+  ADD COLUMN IF NOT EXISTS api_key_id UUID REFERENCES api_keys(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_credit_transactions_user_key_created
+  ON credit_transactions (user_id, api_key_id, created_at DESC) WHERE api_key_id IS NOT NULL;
 
 -- Local sandbox payment receipts with owner-scoped idempotency
 CREATE TABLE IF NOT EXISTS sandbox_payments (
