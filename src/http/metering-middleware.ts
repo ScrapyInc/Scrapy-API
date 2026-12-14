@@ -98,7 +98,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     try {
       counters = await checkAndIncrementCounters({
         redis: deps.redis,
-        apiKeyId: apiKeyUser.apiKeyId,
+        userId: apiKeyUser.apiKeyId,
         tier,
         now: () => now,
       });
