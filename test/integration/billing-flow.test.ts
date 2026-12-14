@@ -323,3 +323,149 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     await productionApp.close();
   }
 });
+
+test('billing summary includes just-committed purchases and isolates accounts', async () => {
+  const userA = await store.createUser(`billing-summary-a-${process.pid}@example.com`, null);
+  const userB = await store.createUser(`billing-summary-b-${process.pid}@example.com`, null);
+  const sessions = new SessionService(store);
+  const sessionA = await sessions.issue({
+    userId: userA.id,
+    securityVersion: userA.securityVersion,
+    signInMethod: 'password',
+  });
+  const sessionB = await sessions.issue({
+    userId: userB.id,
+    securityVersion: userB.securityVersion,
+    signInMethod: 'password',
+  });
+  const generatedA = generateApiKey('live');
+  await store.createApiKey(
+    userA.id,
+    generatedA.keyId,
+    generatedA.keyType,
+    generatedA.keyLast4,
+    generatedA.keyHash,
+    null
+  );
+
+  const stagingConfig = createTestConfig({
+    databaseUrl: catalogUrl,
+    serviceDatabaseUrl: serviceUrl,
+    logEnv: 'staging',
+    billing: { mockTopUpEnabled: true },
+  });
+  const stagingApp = buildApp({
+    config: stagingConfig,
+    logger,
+    servicePool,
+    serviceStore: store,
+  });
+  const readSummary = async (session: { secret: string }, query = '') => {
+    const response = await stagingApp.inject({
+      method: 'GET',
+      url: `/v1/billing/summary${query}`,
+      headers: { cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}` },
+    });
+    assert.equal(response.statusCode, 200);
+    return response.json<{
+      period: string;
+      as_of: string;
+      credits_used: number;
+      money_spent_cents: number;
+      has_unpriced_purchases: boolean;
+    }>();
+  };
+  const mockTopUp = (session: { secret: string }, packId: string, referenceId: string) =>
+    stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}`,
+        origin: stagingConfig.auth.appOrigin,
+        [CSRF_HEADER]: csrfProof(session.secret, 'session'),
+      },
+      payload: { pack_id: packId, reference_id: referenceId },
+    });
+
+  try {
+    assert.deepEqual(
+      { ...(await readSummary(sessionA)), as_of: 'any' },
+      {
+        period: '30d',
+        as_of: 'any',
+        credits_used: 0,
+        money_spent_cents: 0,
+        has_unpriced_purchases: false,
+      }
+    );
+
+    // Each fresh summary immediately after a committed purchase includes it.
+    assert.equal((await mockTopUp(sessionA, 'pack_10usd', 'summary-ref-1')).statusCode, 200);
+    const afterMock = await readSummary(sessionA);
+    assert.equal(afterMock.money_spent_cents, 1000);
+
+    const apiTopUp = await stagingApp.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/topup',
+      headers: { authorization: `Bearer ${generatedA.plaintext}` },
+      payload: { pack_id: 'pack_50usd', reference_id: 'summary-api-ref-1' },
+    });
+    assert.equal(apiTopUp.statusCode, 200);
+    const afterApi = await readSummary(sessionA);
+    assert.equal(afterApi.money_spent_cents, 6000);
+    assert.equal(afterApi.has_unpriced_purchases, false);
+
+    const latest = await servicePool.query(
+      'SELECT max(created_at) AS latest FROM credit_transactions WHERE user_id = $1',
+      [userA.id]
+    );
+    assert.ok(Date.parse(afterApi.as_of) > (latest.rows[0]!.latest as Date).getTime());
+
+    // Another account's purchase never leaks into A's totals, in either direction.
+    assert.equal((await mockTopUp(sessionB, 'pack_100usd', 'summary-ref-1')).statusCode, 200);
+    assert.equal((await readSummary(sessionA)).money_spent_cents, 6000);
+    assert.equal((await readSummary(sessionB)).money_spent_cents, 10000);
+
+    // Fixed clock: boundary rows land exactly on the inclusive start and exclusive end.
+    const now = new Date();
+    const fixedApp = buildApp({
+      config: stagingConfig,
+      logger,
+      servicePool,
+      serviceStore: store,
+      now: () => now,
+    });
+    try {
+      const dayMs = 24 * 60 * 60 * 1000;
+      const insert = (userId: string, amount: number, reason: string, cents: number | null, at: Date) =>
+        servicePool.query(
+          `INSERT INTO credit_transactions (user_id, amount, amount_cents, reason, created_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [userId, amount, cents, reason, at]
+        );
+      await insert(userA.id, -40, 'api_call', null, new Date(now.getTime() - 30 * dayMs));
+      await insert(userA.id, -400, 'api_call', null, new Date(now.getTime() - 30 * dayMs - 1));
+      await insert(userA.id, -4000, 'api_call', null, now);
+      await insert(userA.id, 10000, 'x402_topup', null, new Date(now.getTime() - dayMs));
+      await insert(userB.id, -9, 'api_call', null, new Date(now.getTime() - dayMs));
+
+      const response = await fixedApp.inject({
+        method: 'GET',
+        url: '/v1/billing/summary?period=30d',
+        headers: { cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}` },
+      });
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json(), {
+        period: '30d',
+        as_of: now.toISOString(),
+        credits_used: 40,
+        money_spent_cents: 6000,
+        has_unpriced_purchases: true,
+      });
+    } finally {
+      await fixedApp.close();
+    }
+  } finally {
+    await stagingApp.close();
+  }
+});
