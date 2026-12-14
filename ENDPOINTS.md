@@ -4,7 +4,7 @@ Generated from `openApiDocument()` in `src/openapi.ts`. Regenerate with `npm run
 
 - OpenAPI version: `3.1.0`
 - API version: `0.1.0`
-- Documented operations: 37
+- Documented operations: 48
 
 ## Overview
 
@@ -1150,6 +1150,55 @@ Example (generated from the schema):
 }
 ```
 
+### `GET /v1/billing/key-usage`
+
+- Operation ID: `getBillingKeyUsage`
+- Authentication: `cookieAuth` (cookie credential)
+- Environment: All environments
+
+Return per-key usage for the signed-in developer over one UTC window. Rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. Responses carry Cache-Control: no-store. Errors: 400 INVALID_PERIOD, 400 INVALID_AS_OF, 401 UNAUTHORIZED, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `period` (query, optional) — `string` (enum `30d` | `60d` | `90d` | `ytd`, default `30d`)
+- `as_of` (query, optional) — `string` (format date-time): ISO UTC cutoff at or before server time. Defaults to server time.
+
+**Responses**
+
+- `200`: Per-key calls and credits for the selected window
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `KeyUsageResponse`
+
+Example (generated from the schema):
+
+```json
+{
+  "as_of": "2026-01-01T00:00:00.000Z",
+  "keys": [
+    {
+      "calls_count": 0,
+      "created_at": "2026-01-01T00:00:00.000Z",
+      "credits_used": 0,
+      "id": "00000000-0000-4000-8000-000000000000",
+      "is_active": false,
+      "key_id": "string",
+      "key_type": "live",
+      "label": "string",
+      "last_used_at": "2026-01-01T00:00:00.000Z",
+      "revoked_at": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "period": "30d"
+}
+```
+
 ### `GET /v1/billing/packs`
 
 - Operation ID: `listBillingPacks`
@@ -1202,6 +1251,702 @@ Example (generated from the schema):
       "id": "pack_10usd"
     }
   ]
+}
+```
+
+### `GET /v1/billing/subscription`
+
+- Operation ID: `getBillingSubscription`
+- Authentication: `cookieAuth` (cookie credential)
+- Environment: All environments
+
+Return the signed-in developer canonical subscription view: tier, provider status, paid window, pending downgrade, upgrade state, checkout options, and portal availability. Responses carry Cache-Control: no-store. Errors: 401 UNAUTHORIZED, 503 UNAVAILABLE.
+
+**Responses**
+
+- `200`: Canonical subscription view
+- `401`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/cancel`
+
+- Operation ID: `cancelSubscription`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Schedule cancellation of the signed-in developer paid subscription at the end of the paid period. Requires a session cookie and X-CSRF-Token. Errors: 401 UNAUTHORIZED, 403 CSRF, 409 PAID_SUBSCRIPTION_REQUIRED / SUBSCRIPTION_CANNOT_CANCEL, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Responses**
+
+- `200`: Cancellation scheduled subscription view
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/checkout`
+
+- Operation ID: `createSubscriptionCheckout`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Create a Paddle checkout for the signed-in developer to subscribe to a paid tier. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_TIER, 401 UNAUTHORIZED, 403 CSRF, 409 CHECKOUT_UNAVAILABLE, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "tier_id": {
+      "enum": [
+        "paid_starter",
+        "paid_pro"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "tier_id"
+  ],
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "tier_id": "paid_starter"
+}
+```
+
+**Responses**
+
+- `200`: Checkout session created
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `CheckoutStartResult`
+
+Example (generated from the schema):
+
+```json
+{
+  "client_token": "string",
+  "environment": "sandbox",
+  "intent_id": "00000000-0000-4000-8000-000000000000",
+  "transaction_id": "string"
+}
+```
+
+### `POST /v1/billing/subscription/checkout/verify`
+
+- Operation ID: `verifySubscriptionCheckout`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Verify a Paddle checkout intent or transaction for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_INTENT_ID / INVALID_TRANSACTION_ID, 401 UNAUTHORIZED, 403 CSRF, 409 CHECKOUT_VERIFY_FAILED, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "intent_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "transaction_id": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "intent_id": "00000000-0000-4000-8000-000000000000",
+  "transaction_id": "string"
+}
+```
+
+**Responses**
+
+- `200`: Verified subscription view
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/downgrade`
+
+- Operation ID: `scheduleSubscriptionDowngrade`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Schedule a downgrade to take effect at a UTC boundary for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_EFFECTIVE_AT, 401 UNAUTHORIZED, 403 CSRF, 409 DOWNGRADE_CONFLICT / DOWNGRADE_RENEWAL_LOCKED, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "effective_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "effective_at"
+  ],
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "effective_at": "2026-01-01T00:00:00.000Z"
+}
+```
+
+**Responses**
+
+- `200`: Scheduled downgrade subscription view
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/portal`
+
+- Operation ID: `openSubscriptionPortal`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Open the Paddle customer portal for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PORTAL_DESTINATION, 401 UNAUTHORIZED, 403 CSRF, 409 BILLING_CUSTOMER_MISSING, 503 BILLING_PORTAL_UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "destination": {
+      "enum": [
+        "overview",
+        "payment"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "destination"
+  ],
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "destination": "overview"
+}
+```
+
+**Responses**
+
+- `200`: Portal session URL
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `PortalResponse`
+
+Example (generated from the schema):
+
+```json
+{
+  "url": "string"
+}
+```
+
+### `POST /v1/billing/subscription/resume`
+
+- Operation ID: `resumeSubscription`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Resume a signed-in developer paid subscription scheduled for cancellation. Requires a session cookie and X-CSRF-Token. Errors: 401 UNAUTHORIZED, 403 CSRF, 409 SUBSCRIPTION_CANNOT_RESUME, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Responses**
+
+- `200`: Cancellation removed subscription view
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/upgrade/confirm`
+
+- Operation ID: `confirmSubscriptionUpgrade`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Confirm a quoted upgrade for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_UPGRADE_ID, 401 UNAUTHORIZED, 403 CSRF, 409 UPGRADE_QUOTE_STALE, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000000"
+}
+```
+
+**Responses**
+
+- `200`: Confirmed upgrade subscription view
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `SubscriptionView`
+
+Example (generated from the schema):
+
+```json
+{
+  "access_until": "2026-01-01T00:00:00.000Z",
+  "cancellation_at": "2026-01-01T00:00:00.000Z",
+  "checkout_options": {
+    "available_tiers": [
+      {
+        "monthly_price_cents": 0,
+        "name": "string",
+        "tier_id": "string"
+      }
+    ],
+    "enabled": false,
+    "environment": "sandbox",
+    "open_intent": {
+      "confirmation_pending": false,
+      "intent_id": "00000000-0000-4000-8000-000000000000",
+      "tier_id": "string",
+      "transaction_id": "string"
+    }
+  },
+  "environment": "sandbox",
+  "paid_from": "2026-01-01T00:00:00.000Z",
+  "paid_through": "2026-01-01T00:00:00.000Z",
+  "pending_downgrade": {
+    "effective_at": "2026-01-01T00:00:00.000Z",
+    "status": "string",
+    "target_tier_id": "string"
+  },
+  "portal_available": false,
+  "status": "none",
+  "tier_id": "string",
+  "upgrade_state": {
+    "due_now_cents": 0,
+    "expires_at": "2026-01-01T00:00:00.000Z",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "next_total_cents": 0,
+    "recurring_total_cents": 0,
+    "status": "string"
+  }
+}
+```
+
+### `POST /v1/billing/subscription/upgrade/preview`
+
+- Operation ID: `previewSubscriptionUpgrade`
+- Authentication: `cookieAuth` (cookie credential) + `X-CSRF-Token` header (CSRF proof)
+- Environment: All environments
+
+Quote an upgrade to the next paid tier for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400, 401 UNAUTHORIZED, 403 CSRF, 409 UPGRADE_NOT_AVAILABLE / UPGRADE_QUOTE_STALE, 503 UNAVAILABLE.
+
+**Parameters**
+
+- `X-CSRF-Token` (header, required) — `string` (minLength 43, maxLength 43): HMAC proof bound to the session or pre-auth context cookie.
+
+**Responses**
+
+- `200`: Upgrade quote
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `403`: shared response `Error`
+- `409`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema: `UpgradePreview`
+
+Example (generated from the schema):
+
+```json
+{
+  "currency": "USD",
+  "due_now_cents": 0,
+  "expires_at": "2026-01-01T00:00:00.000Z",
+  "id": "00000000-0000-4000-8000-000000000000",
+  "next_total_cents": 0,
+  "recurring_total_cents": 0,
+  "renews_at": "2026-01-01T00:00:00.000Z"
 }
 ```
 
@@ -1286,6 +2031,7 @@ Example (generated from the schema):
       "credit_per_search": 0,
       "daily_search_cap": 0,
       "id": "free",
+      "monthly_price_cents": 0,
       "monthly_search_cap": 0,
       "name": "string"
     }
@@ -1341,6 +2087,77 @@ Example (generated from the schema):
       "reference_id": "string"
     }
   ]
+}
+```
+
+### `POST /v1/billing/webhooks/paddle/{environment}`
+
+- Operation ID: `receivePaddleWebhook`
+- Authentication: public (no authentication)
+- Environment: All environments
+
+Receive a Paddle webhook event as raw UTF-8 JSON signed with the Paddle-Signature header. Public (no authentication). The event is enqueued for processing. Errors: 415 UNSUPPORTED_MEDIA_TYPE, 404 NOT_FOUND, 401 UNAUTHORIZED, 503 BILLING_INBOX_UNAVAILABLE.
+
+**Parameters**
+
+- `environment` (path, required) — `string` (enum `sandbox` | `live`)
+- `Paddle-Signature` (header, required) — `string`: Paddle webhook signature verified against the environment webhook secret
+
+**Request body**
+
+`application/json` (required)
+
+Schema:
+
+```json
+{
+  "description": "Raw Paddle webhook event envelope (UTF-8 JSON)",
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{}
+```
+
+**Responses**
+
+- `200`: Event received and enqueued
+- `400`: shared response `Error`
+- `401`: shared response `Error`
+- `404`: shared response `Error`
+- `415`: shared response `Error`
+- `503`: shared response `Error`
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "received": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "received"
+  ],
+  "type": "object"
+}
+```
+
+Example (generated from the schema):
+
+```json
+{
+  "received": true
 }
 ```
 
@@ -1783,6 +2600,40 @@ Schema: `string` (enum `mock`)
 }
 ```
 
+### `CheckoutStartResult`
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "client_token": {
+      "type": "string"
+    },
+    "environment": {
+      "enum": [
+        "sandbox",
+        "live"
+      ],
+      "type": "string"
+    },
+    "intent_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "transaction_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "environment",
+    "client_token",
+    "transaction_id",
+    "intent_id"
+  ],
+  "type": "object"
+}
+```
+
 ### `Error`
 
 ```json
@@ -1824,6 +2675,104 @@ Schema: `string` (enum `mock`)
   "required": [
     "error",
     "requestId"
+  ],
+  "type": "object"
+}
+```
+
+### `KeyUsageResponse`
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "keys": {
+      "items": {
+        "properties": {
+          "calls_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credits_used": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "key_type": {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "key_id",
+          "label",
+          "key_type",
+          "is_active",
+          "revoked_at",
+          "created_at",
+          "last_used_at",
+          "calls_count",
+          "credits_used"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "period": {
+      "enum": [
+        "30d",
+        "60d",
+        "90d",
+        "ytd"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "period",
+    "as_of",
+    "keys"
   ],
   "type": "object"
 }
@@ -1871,6 +2820,266 @@ Schema: `string` (enum `mock`)
 }
 ```
 
+### `PortalResponse`
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "url": {
+      "format": "uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "url"
+  ],
+  "type": "object"
+}
+```
+
+### `PublicApiKey`
+
+```json
+{
+  "allOf": [
+    {
+      "$ref": "#/components/schemas/ApiKeyMetadata"
+    },
+    {
+      "properties": {
+        "last_used_at": {
+          "description": "ISO UTC timestamp of the most recent authenticated request made with the key, or null when the key has never been used.",
+          "format": "date-time",
+          "nullable": true,
+          "type": "string"
+        }
+      },
+      "required": [
+        "last_used_at"
+      ],
+      "type": "object"
+    }
+  ]
+}
+```
+
+### `SubscriptionView`
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "access_until": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cancellation_at": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "checkout_options": {
+      "properties": {
+        "available_tiers": {
+          "items": {
+            "properties": {
+              "monthly_price_cents": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "tier_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier_id",
+              "name",
+              "monthly_price_cents"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "environment": {
+          "enum": [
+            "sandbox",
+            "live",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open_intent": {
+          "properties": {
+            "confirmation_pending": {
+              "type": "boolean"
+            },
+            "intent_id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "tier_id": {
+              "type": "string"
+            },
+            "transaction_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "intent_id",
+            "tier_id",
+            "transaction_id",
+            "confirmation_pending"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "environment",
+        "available_tiers",
+        "open_intent"
+      ],
+      "type": "object"
+    },
+    "environment": {
+      "enum": [
+        "sandbox",
+        "live",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "paid_from": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "paid_through": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pending_downgrade": {
+      "properties": {
+        "effective_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "target_tier_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_tier_id",
+        "effective_at",
+        "status"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "portal_available": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "none",
+        "active",
+        "past_due",
+        "canceled",
+        "paused",
+        "trialing"
+      ],
+      "type": "string"
+    },
+    "tier_id": {
+      "type": "string"
+    },
+    "upgrade_state": {
+      "properties": {
+        "due_now_cents": {
+          "type": "integer"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "next_total_cents": {
+          "type": "integer"
+        },
+        "recurring_total_cents": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "due_now_cents",
+        "next_total_cents",
+        "recurring_total_cents",
+        "expires_at"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "tier_id",
+    "status",
+    "environment",
+    "paid_from",
+    "paid_through",
+    "access_until",
+    "cancellation_at",
+    "pending_downgrade",
+    "upgrade_state",
+    "checkout_options",
+    "portal_available"
+  ],
+  "type": "object"
+}
+```
+
 ### `Tier`
 
 ```json
@@ -1894,6 +3103,10 @@ Schema: `string` (enum `mock`)
       ],
       "type": "string"
     },
+    "monthly_price_cents": {
+      "description": "Monthly subscription price in USD cents",
+      "type": "integer"
+    },
     "monthly_search_cap": {
       "nullable": true,
       "type": "integer"
@@ -1908,7 +3121,8 @@ Schema: `string` (enum `mock`)
     "daily_search_cap",
     "monthly_search_cap",
     "credit_per_search",
-    "credit_per_batch_query"
+    "credit_per_batch_query",
+    "monthly_price_cents"
   ],
   "type": "object"
 }
@@ -1978,6 +3192,53 @@ Schema: `string` (enum `mock`)
     "added_credits",
     "new_balance",
     "transaction_id"
+  ],
+  "type": "object"
+}
+```
+
+### `UpgradePreview`
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "currency": {
+      "enum": [
+        "USD"
+      ],
+      "type": "string"
+    },
+    "due_now_cents": {
+      "type": "integer"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "next_total_cents": {
+      "type": "integer"
+    },
+    "recurring_total_cents": {
+      "type": "integer"
+    },
+    "renews_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "due_now_cents",
+    "next_total_cents",
+    "recurring_total_cents",
+    "currency",
+    "expires_at",
+    "renews_at"
   ],
   "type": "object"
 }

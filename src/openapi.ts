@@ -279,6 +279,382 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/v1/billing/key-usage': {
+        get: {
+          operationId: 'getBillingKeyUsage',
+          description:
+            'Return per-key usage for the signed-in developer over one UTC window. Rolling periods cover exactly 30, 60, or 90 elapsed days ending at as_of; ytd starts at midnight UTC on January 1 of the UTC year containing as_of. Responses carry Cache-Control: no-store. Errors: 400 INVALID_PERIOD, 400 INVALID_AS_OF, 401 UNAUTHORIZED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [
+            {
+              name: 'period',
+              in: 'query',
+              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+            },
+            {
+              name: 'as_of',
+              in: 'query',
+              description: 'ISO UTC cutoff at or before server time. Defaults to server time.',
+              schema: { type: 'string', format: 'date-time' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Per-key calls and credits for the selected window',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/KeyUsageResponse' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription': {
+        get: {
+          operationId: 'getBillingSubscription',
+          description:
+            'Return the signed-in developer canonical subscription view: tier, provider status, paid window, pending downgrade, upgrade state, checkout options, and portal availability. Responses carry Cache-Control: no-store. Errors: 401 UNAUTHORIZED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Canonical subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '401': consoleErrors['401'],
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/checkout': {
+        post: {
+          operationId: 'createSubscriptionCheckout',
+          description:
+            'Create a Paddle checkout for the signed-in developer to subscribe to a paid tier. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_TIER, 401 UNAUTHORIZED, 403 CSRF, 409 CHECKOUT_UNAVAILABLE, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['tier_id'],
+                  properties: {
+                    tier_id: { type: 'string', enum: ['paid_starter', 'paid_pro'] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Checkout session created',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/CheckoutStartResult' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/checkout/verify': {
+        post: {
+          operationId: 'verifySubscriptionCheckout',
+          description:
+            'Verify a Paddle checkout intent or transaction for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_INTENT_ID / INVALID_TRANSACTION_ID, 401 UNAUTHORIZED, 403 CSRF, 409 CHECKOUT_VERIFY_FAILED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    intent_id: { type: 'string', format: 'uuid' },
+                    transaction_id: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Verified subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/upgrade/preview': {
+        post: {
+          operationId: 'previewSubscriptionUpgrade',
+          description:
+            'Quote an upgrade to the next paid tier for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400, 401 UNAUTHORIZED, 403 CSRF, 409 UPGRADE_NOT_AVAILABLE / UPGRADE_QUOTE_STALE, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          responses: {
+            '200': {
+              description: 'Upgrade quote',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/UpgradePreview' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/upgrade/confirm': {
+        post: {
+          operationId: 'confirmSubscriptionUpgrade',
+          description:
+            'Confirm a quoted upgrade for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_UPGRADE_ID, 401 UNAUTHORIZED, 403 CSRF, 409 UPGRADE_QUOTE_STALE, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['id'],
+                  properties: {
+                    id: { type: 'string', format: 'uuid' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Confirmed upgrade subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/downgrade': {
+        post: {
+          operationId: 'scheduleSubscriptionDowngrade',
+          description:
+            'Schedule a downgrade to take effect at a UTC boundary for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_EFFECTIVE_AT, 401 UNAUTHORIZED, 403 CSRF, 409 DOWNGRADE_CONFLICT / DOWNGRADE_RENEWAL_LOCKED, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['effective_at'],
+                  properties: {
+                    effective_at: { type: 'string', format: 'date-time' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Scheduled downgrade subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/cancel': {
+        post: {
+          operationId: 'cancelSubscription',
+          description:
+            'Schedule cancellation of the signed-in developer paid subscription at the end of the paid period. Requires a session cookie and X-CSRF-Token. Errors: 401 UNAUTHORIZED, 403 CSRF, 409 PAID_SUBSCRIPTION_REQUIRED / SUBSCRIPTION_CANNOT_CANCEL, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          responses: {
+            '200': {
+              description: 'Cancellation scheduled subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/resume': {
+        post: {
+          operationId: 'resumeSubscription',
+          description:
+            'Resume a signed-in developer paid subscription scheduled for cancellation. Requires a session cookie and X-CSRF-Token. Errors: 401 UNAUTHORIZED, 403 CSRF, 409 SUBSCRIPTION_CANNOT_RESUME, 503 UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          responses: {
+            '200': {
+              description: 'Cancellation removed subscription view',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SubscriptionView' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/subscription/portal': {
+        post: {
+          operationId: 'openSubscriptionPortal',
+          description:
+            'Open the Paddle customer portal for the signed-in developer. Requires a session cookie and X-CSRF-Token. Errors: 400 INVALID_PORTAL_DESTINATION, 401 UNAUTHORIZED, 403 CSRF, 409 BILLING_CUSTOMER_MISSING, 503 BILLING_PORTAL_UNAVAILABLE.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: '#/components/parameters/CsrfToken' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['destination'],
+                  properties: {
+                    destination: { type: 'string', enum: ['overview', 'payment'] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Portal session URL',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PortalResponse' },
+                },
+              },
+            },
+            '400': consoleErrors['400'],
+            '401': consoleErrors['401'],
+            '403': consoleErrors['403'],
+            '409': { $ref: '#/components/responses/Error' },
+            '503': consoleErrors['503'],
+          },
+        },
+      },
+      '/v1/billing/webhooks/paddle/{environment}': {
+        post: {
+          operationId: 'receivePaddleWebhook',
+          description:
+            'Receive a Paddle webhook event as raw UTF-8 JSON signed with the Paddle-Signature header. Public (no authentication). The event is enqueued for processing. Errors: 415 UNSUPPORTED_MEDIA_TYPE, 404 NOT_FOUND, 401 UNAUTHORIZED, 503 BILLING_INBOX_UNAVAILABLE.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  description: 'Raw Paddle webhook event envelope (UTF-8 JSON)',
+                },
+              },
+            },
+          },
+          parameters: [
+            {
+              name: 'environment',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', enum: ['sandbox', 'live'] },
+            },
+            {
+              name: 'Paddle-Signature',
+              in: 'header',
+              required: true,
+              schema: { type: 'string' },
+              description: 'Paddle webhook signature verified against the environment webhook secret',
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Event received and enqueued',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['received'],
+                    properties: {
+                      received: { type: 'boolean', const: true },
+                    },
+                  },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/Error' },
+            '401': { $ref: '#/components/responses/Error' },
+            '404': { $ref: '#/components/responses/Error' },
+            '415': { $ref: '#/components/responses/Error' },
+            '503': { $ref: '#/components/responses/Error' },
+          },
+        },
+      },
       '/v1/usage': {
         get: {
           operationId: 'getUsage',
@@ -443,6 +819,24 @@ export function openApiDocument(): Record<string, unknown> {
             offset: { type: 'integer', minimum: 0 },
           },
         },
+        PublicApiKey: {
+          allOf: [
+            { $ref: '#/components/schemas/ApiKeyMetadata' },
+            {
+              type: 'object',
+              required: ['last_used_at'],
+              properties: {
+                last_used_at: {
+                  type: 'string',
+                  format: 'date-time',
+                  nullable: true,
+                  description:
+                    'ISO UTC timestamp of the most recent authenticated request made with the key, or null when the key has never been used.',
+                },
+              },
+            },
+          ],
+        },
         Tier: {
           type: 'object',
           required: [
@@ -452,6 +846,7 @@ export function openApiDocument(): Record<string, unknown> {
             'monthly_search_cap',
             'credit_per_search',
             'credit_per_batch_query',
+            'monthly_price_cents',
           ],
           properties: {
             id: { type: 'string', enum: ['free', 'paid_starter', 'paid_pro'] },
@@ -460,6 +855,10 @@ export function openApiDocument(): Record<string, unknown> {
             monthly_search_cap: { type: 'integer', nullable: true },
             credit_per_search: { type: 'integer' },
             credit_per_batch_query: { type: 'integer' },
+            monthly_price_cents: {
+              type: 'integer',
+              description: 'Monthly subscription price in USD cents',
+            },
           },
         },
         TopUpResponse: {
@@ -616,6 +1015,174 @@ export function openApiDocument(): Record<string, unknown> {
             monthly_count: { type: 'integer', minimum: 0 },
             daily_reset_at: { type: 'string', format: 'date-time' },
             monthly_reset_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        SubscriptionView: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'tier_id',
+            'status',
+            'environment',
+            'paid_from',
+            'paid_through',
+            'access_until',
+            'cancellation_at',
+            'pending_downgrade',
+            'upgrade_state',
+            'checkout_options',
+            'portal_available',
+          ],
+          properties: {
+            tier_id: { type: 'string' },
+            status: {
+              type: 'string',
+              enum: ['none', 'active', 'past_due', 'canceled', 'paused', 'trialing'],
+            },
+            environment: { type: ['string', 'null'], enum: ['sandbox', 'live', null] },
+            paid_from: { type: ['string', 'null'], format: 'date-time' },
+            paid_through: { type: ['string', 'null'], format: 'date-time' },
+            access_until: { type: ['string', 'null'], format: 'date-time' },
+            cancellation_at: { type: ['string', 'null'], format: 'date-time' },
+            pending_downgrade: {
+              type: ['object', 'null'],
+              required: ['target_tier_id', 'effective_at', 'status'],
+              properties: {
+                target_tier_id: { type: 'string' },
+                effective_at: { type: 'string', format: 'date-time' },
+                status: { type: 'string' },
+              },
+            },
+            upgrade_state: {
+              type: ['object', 'null'],
+              required: [
+                'id',
+                'status',
+                'due_now_cents',
+                'next_total_cents',
+                'recurring_total_cents',
+                'expires_at',
+              ],
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                status: { type: 'string' },
+                due_now_cents: { type: 'integer' },
+                next_total_cents: { type: 'integer' },
+                recurring_total_cents: { type: 'integer' },
+                expires_at: { type: 'string', format: 'date-time' },
+              },
+            },
+            checkout_options: {
+              type: 'object',
+              required: ['enabled', 'environment', 'available_tiers', 'open_intent'],
+              properties: {
+                enabled: { type: 'boolean' },
+                environment: { type: ['string', 'null'], enum: ['sandbox', 'live', null] },
+                available_tiers: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['tier_id', 'name', 'monthly_price_cents'],
+                    properties: {
+                      tier_id: { type: 'string' },
+                      name: { type: 'string' },
+                      monthly_price_cents: { type: 'integer' },
+                    },
+                  },
+                },
+                open_intent: {
+                  type: ['object', 'null'],
+                  required: ['intent_id', 'tier_id', 'transaction_id', 'confirmation_pending'],
+                  properties: {
+                    intent_id: { type: 'string', format: 'uuid' },
+                    tier_id: { type: 'string' },
+                    transaction_id: { type: ['string', 'null'] },
+                    confirmation_pending: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+            portal_available: { type: 'boolean' },
+          },
+        },
+        CheckoutStartResult: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['environment', 'client_token', 'transaction_id', 'intent_id'],
+          properties: {
+            environment: { type: 'string', enum: ['sandbox', 'live'] },
+            client_token: { type: 'string' },
+            transaction_id: { type: 'string' },
+            intent_id: { type: 'string', format: 'uuid' },
+          },
+        },
+        UpgradePreview: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'id',
+            'due_now_cents',
+            'next_total_cents',
+            'recurring_total_cents',
+            'currency',
+            'expires_at',
+            'renews_at',
+          ],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            due_now_cents: { type: 'integer' },
+            next_total_cents: { type: 'integer' },
+            recurring_total_cents: { type: 'integer' },
+            currency: { type: 'string', enum: ['USD'] },
+            expires_at: { type: 'string', format: 'date-time' },
+            renews_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        PortalResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['url'],
+          properties: {
+            url: { type: 'string', format: 'uri' },
+          },
+        },
+        KeyUsageResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['period', 'as_of', 'keys'],
+          properties: {
+            period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
+            as_of: { type: 'string', format: 'date-time' },
+            keys: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: [
+                  'id',
+                  'key_id',
+                  'label',
+                  'key_type',
+                  'is_active',
+                  'revoked_at',
+                  'created_at',
+                  'last_used_at',
+                  'calls_count',
+                  'credits_used',
+                ],
+                properties: {
+                  id: { type: 'string', format: 'uuid' },
+                  key_id: { type: 'string' },
+                  label: { type: ['string', 'null'] },
+                  key_type: { type: 'string', enum: ['live', 'test'] },
+                  is_active: { type: 'boolean' },
+                  revoked_at: { type: ['string', 'null'], format: 'date-time' },
+                  created_at: { type: 'string', format: 'date-time' },
+                  last_used_at: { type: ['string', 'null'], format: 'date-time' },
+                  calls_count: { type: 'integer', minimum: 0 },
+                  credits_used: { type: 'integer', minimum: 0 },
+                },
+              },
+            },
           },
         },
         TopUpResult: {
