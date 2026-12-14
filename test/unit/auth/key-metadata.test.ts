@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseKeyDescription, parseKeyLabel } from '../../../src/auth/validation.ts';
+import {
+  parseKeyDescription,
+  parseKeyLabel,
+  parseUpdateKeyMetadataBody,
+} from '../../../src/auth/validation.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 
 function assertValidationError(run: () => unknown, path: string): void {
@@ -56,4 +60,57 @@ test('parseKeyDescription counts Unicode code points and rejects non-strings', (
   assertValidationError(() => parseKeyDescription(emoji.repeat(501)), 'description');
   assertValidationError(() => parseKeyDescription(42), 'description');
   assertValidationError(() => parseKeyDescription({ text: 'x' }), 'description');
+});
+
+test('parseUpdateKeyMetadataBody supports partial updates, trimming, and clearing', () => {
+  const labelOnly = parseUpdateKeyMetadataBody({ label: '  Staging  ' });
+  assert.deepEqual(labelOnly, { label: 'Staging' });
+  assert.equal(Object.hasOwn(labelOnly, 'description'), false);
+
+  const descriptionOnly = parseUpdateKeyMetadataBody({ description: '  Nightly jobs  ' });
+  assert.deepEqual(descriptionOnly, { description: 'Nightly jobs' });
+  assert.equal(Object.hasOwn(descriptionOnly, 'label'), false);
+
+  assert.deepEqual(
+    parseUpdateKeyMetadataBody({ label: '  Prod  ', description: '  Checkout  ' }),
+    { label: 'Prod', description: 'Checkout' }
+  );
+  assert.deepEqual(parseUpdateKeyMetadataBody({ label: null }), { label: null });
+  assert.deepEqual(parseUpdateKeyMetadataBody({ label: '   \t\n ' }), { label: null });
+  assert.deepEqual(parseUpdateKeyMetadataBody({ description: '' }), { description: null });
+  assert.deepEqual(parseUpdateKeyMetadataBody({ description: null }), { description: null });
+
+  const emoji = '\u{1F600}';
+  assert.deepEqual(
+    parseUpdateKeyMetadataBody({ label: emoji.repeat(80), description: emoji.repeat(500) }),
+    { label: emoji.repeat(80), description: emoji.repeat(500) }
+  );
+});
+
+test('parseUpdateKeyMetadataBody rejects empty bodies, non-objects, unknown fields, and invalid values', () => {
+  for (const invalidBody of [undefined, null, 'text', 42, true, [], {}]) {
+    assertValidationError(() => parseUpdateKeyMetadataBody(invalidBody), '');
+  }
+  assertValidationError(
+    () => parseUpdateKeyMetadataBody({ label: undefined, description: undefined }),
+    ''
+  );
+  assertValidationError(
+    () => parseUpdateKeyMetadataBody({ expires_at: '2027-01-01T00:00:00.000Z' }),
+    'expires_at'
+  );
+  assertValidationError(
+    () => parseUpdateKeyMetadataBody({ label: 'Prod', user_id: 'other' }),
+    'user_id'
+  );
+  assertValidationError(() => parseUpdateKeyMetadataBody({ label: 123 }), 'label');
+  assertValidationError(() => parseUpdateKeyMetadataBody({ label: 'a'.repeat(81) }), 'label');
+  assertValidationError(
+    () => parseUpdateKeyMetadataBody({ description: false }),
+    'description'
+  );
+  assertValidationError(
+    () => parseUpdateKeyMetadataBody({ description: 'd'.repeat(501) }),
+    'description'
+  );
 });
