@@ -499,20 +499,12 @@ test('AUTH_RATE_LIMIT_KEY_SECRET rejects short values and whitespace', () => {
   }
 });
 
-test('BILLING_MOCK_TOPUP_ENABLED defaults to true and accepts false, 0, true, and 1', () => {
-  assert.equal(loadConfig(baseEnv()).billing.mockTopUpEnabled, true);
+test('BILLING_MOCK_TOPUP_ENABLED defaults to false and requires explicit enablement in eligible environments', () => {
+  assert.equal(loadConfig(baseEnv()).billing.mockTopUpEnabled, false);
   assert.equal(
     loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: undefined as unknown as string }).billing
       .mockTopUpEnabled,
-    true,
-  );
-  assert.equal(
-    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'true' }).billing.mockTopUpEnabled,
-    true,
-  );
-  assert.equal(
-    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '1' }).billing.mockTopUpEnabled,
-    true,
+    false,
   );
   assert.equal(
     loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'false' }).billing.mockTopUpEnabled,
@@ -522,6 +514,49 @@ test('BILLING_MOCK_TOPUP_ENABLED defaults to true and accepts false, 0, true, an
     loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '0' }).billing.mockTopUpEnabled,
     false,
   );
+
+  for (const logEnv of ['development', 'local', 'test', 'staging', 'sandbox']) {
+    assert.equal(
+      loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: 'true' }).billing
+        .mockTopUpEnabled,
+      true,
+      `${logEnv} with true`,
+    );
+    assert.equal(
+      loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: '1' }).billing
+        .mockTopUpEnabled,
+      true,
+      `${logEnv} with 1`,
+    );
+    assert.equal(
+      loadConfig({ ...baseEnv(), LOG_ENV: logEnv }).billing.mockTopUpEnabled,
+      false,
+      `${logEnv} unset`,
+    );
+  }
+
+  const sandboxConfigured = loadConfig({
+    ...baseEnv(),
+    LOG_ENV: 'preview',
+    PAYMENT_SANDBOX_ENABLED: 'true',
+    SANDBOX_SERVICE_DATABASE_URL:
+      'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
+    BILLING_MOCK_TOPUP_ENABLED: 'true',
+  });
+  assert.equal(sandboxConfigured.billing.mockTopUpEnabled, true);
+});
+
+test('BILLING_MOCK_TOPUP_ENABLED is always blocked in live production and ineligible environments even when enabled', () => {
+  for (const logEnv of ['production', 'PRODUCTION', 'prod', 'live']) {
+    for (const flag of ['true', '1']) {
+      assert.equal(
+        loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: flag }).billing
+          .mockTopUpEnabled,
+        false,
+        `${logEnv} with ${flag}`,
+      );
+    }
+  }
 });
 
 test('BILLING_MOCK_TOPUP_ENABLED rejects any other value with ConfigError', () => {
@@ -533,4 +568,9 @@ test('BILLING_MOCK_TOPUP_ENABLED rejects any other value with ConfigError', () =
       value,
     );
   }
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), LOG_ENV: 'production', BILLING_MOCK_TOPUP_ENABLED: 'yes' }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
+  );
 });

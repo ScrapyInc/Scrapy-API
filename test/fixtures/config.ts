@@ -42,7 +42,7 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     refreshRateLimitPerMinute: 5,
     dbConcurrency: 2,
     auth: createTestAuthConfig(),
-    billing: { mockTopUpEnabled: true },
+    billing: { mockTopUpEnabled: false },
     ...overrides,
   };
 }

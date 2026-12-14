@@ -67,8 +67,11 @@ function makeSession(): UserSession {
   };
 }
 
-function createHarness(options: { mockTopUpEnabled?: boolean } = {}): MockTopUpHarness {
+function createHarness(
+  options: { mockTopUpEnabled?: boolean; logEnv?: string } = {}
+): MockTopUpHarness {
   const config = createTestConfig({
+    ...(options.logEnv !== undefined ? { logEnv: options.logEnv } : {}),
     billing: { mockTopUpEnabled: options.mockTopUpEnabled ?? true },
   });
   const secret = generateSessionSecret();
@@ -204,6 +207,62 @@ test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when f
     assert.equal(response.statusCode, 403);
     assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
     assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup is blocked in live production even when enabled and matches GET /v1/billing/packs', async () => {
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness({
+    logEnv: 'production',
+    mockTopUpEnabled: true,
+  });
+  try {
+    const packsResponse = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(packsResponse.statusCode, 200);
+    assert.equal(packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 403);
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
+    assert.equal(getApplyCalls().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /v1/billing/credits/mock-topup is allowed in staging when explicitly enabled and matches GET /v1/billing/packs', async () => {
+  const { app, cookieHeader, csrfToken, origin } = createHarness({
+    logEnv: 'staging',
+    mockTopUpEnabled: true,
+  });
+  try {
+    const packsResponse = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    assert.equal(packsResponse.statusCode, 200);
+    assert.equal(packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, true);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/billing/credits/mock-topup',
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        [CSRF_HEADER]: csrfToken,
+      },
+      payload: { pack_id: 'pack_10usd' },
+    });
+
+    assert.equal(response.statusCode, 200);
   } finally {
     await app.close();
   }
