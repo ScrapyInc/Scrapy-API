@@ -891,6 +891,7 @@ export class FakeAuthStore {
       allowedIps: null,
       allowedOrigins: null,
       restrictionMode: 'none',
+      lastUsedAt: null,
     };
     this.apiKeys.push(key);
     return key;

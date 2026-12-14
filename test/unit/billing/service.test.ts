@@ -121,6 +121,7 @@ function createHarness(options: HarnessOptions = {}) {
           amountCents,
           reason,
           referenceId,
+          apiKeyId: null,
           createdAt: new Date('2026-01-01T00:00:00Z'),
         },
         previousBalance,

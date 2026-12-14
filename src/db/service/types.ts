@@ -29,6 +29,7 @@ export interface ApiKey {
   allowedIps: string[] | null;
   allowedOrigins: string[] | null;
   restrictionMode: 'none' | 'ip' | 'origin' | 'both';
+  lastUsedAt: Date | null;
 }
 
 /** Optional user-entered key metadata. Values are already trimmed; blank is null. */
@@ -89,6 +90,7 @@ export interface CreditTransaction {
   amountCents: number | null;
   reason: CreditTransactionReason;
   referenceId: string | null;
+  apiKeyId: string | null;
   createdAt: Date;
 }
 

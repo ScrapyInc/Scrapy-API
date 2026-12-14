@@ -105,6 +105,7 @@ function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
     amountCents,
     reason: row.reason as CreditTransactionReason,
     referenceId: (row.reference_id as string | null | undefined) ?? null,
+    apiKeyId: (row.api_key_id as string | null) ?? null,
     createdAt,
   };
 }
