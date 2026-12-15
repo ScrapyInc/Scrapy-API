@@ -20,9 +20,12 @@ import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.
 import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
 import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
 import type { Logger } from './logger/types.ts';
+import { PlaygroundLimiter } from './playground/limiter.ts';
+import { createTurnstileVerifier, type TurnstileVerifier } from './playground/turnstile.ts';
 import type { RefreshDeps } from './routes/refreshes.ts';
 import { registerRefresh } from './routes/refreshes.ts';
 import { registerReady } from './routes/health.ts';
+import { registerPlayground } from './routes/playground.ts';
 import { registerSearch, type SearchConfig } from './routes/search.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
@@ -55,6 +58,7 @@ interface CommonAppOptions {
   metering?: MeteringDeps;
   rateLimit?: RateLimiter;
   now?: () => Date;
+  turnstileVerifier?: TurnstileVerifier;
   googleOidc?: GoogleOidcClientOptions;
   paddle?: PaddleAppDeps;
 }
@@ -194,6 +198,19 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       searchConfig: options.searchConfig,
     });
   }
+  const { config, catalog, searchConfig, redis } = options;
+  const playground = config.playground.enabled && catalog && searchConfig && redis
+    ? {
+        catalog,
+        searchConfig,
+        limiter: new PlaygroundLimiter(redis, config.auth.authRateLimitKeySecret, {
+          ...config.playground,
+          now: () => now().getTime(),
+        }),
+        turnstile: options.turnstileVerifier ?? createTurnstileVerifier(config),
+      }
+    : undefined;
+  registerPlayground(app, config.auth, logger, playground);
   if (options.refresh) {
     registerRefresh(app, {
       config: options.config,
