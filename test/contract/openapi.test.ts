@@ -20,12 +20,19 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(response.statusCode, 200);
   type Operation = {
     operationId?: string;
+    description?: string;
     security?: Array<Record<string, string[]>>;
     parameters?: Array<{
       $ref?: string;
       name?: string;
       in?: string;
-      schema?: { enum?: string[]; default?: string };
+      required?: boolean;
+      schema?: {
+        enum?: string[];
+        default?: string;
+        type?: string;
+        maxLength?: number;
+      };
     }>;
     requestBody?: {
       required?: boolean;
@@ -36,7 +43,10 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
       {
         headers?: Record<string, unknown>;
         $ref?: string;
-        content?: Record<string, { schema?: { $ref?: string } }>;
+        content?: Record<
+          string,
+          { schema?: { $ref?: string; type?: string; items?: { type?: string } } }
+        >;
       }
     >;
   };
@@ -454,5 +464,51 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'checkout_options',
     'portal_available',
   ]);
+
+  // Public playground search: no credential, a Turnstile header, quota headers, and Retry-After.
+  const playgroundOperation = document.paths['/v1/playground/search']?.get;
+  assert.ok(playgroundOperation, 'GET /v1/playground/search is documented');
+  assert.equal(playgroundOperation?.operationId, 'playgroundSearch');
+  assert.equal(playgroundOperation?.security, undefined, 'playground search is public');
+  const playgroundParameters = playgroundOperation?.parameters ?? [];
+  assert.deepEqual(
+    playgroundParameters.map((parameter) => parameter.name),
+    ['queryType', 'q', 'country', 'alternativeQuery', 'X-Turnstile-Token'],
+  );
+  const turnstileToken = playgroundParameters[4];
+  assert.equal(turnstileToken?.in, 'header');
+  assert.equal(turnstileToken?.required, true);
+  assert.equal(turnstileToken?.schema?.type, 'string');
+  assert.equal(turnstileToken?.schema?.maxLength, 2048);
+  const playgroundDescription = playgroundOperation?.description ?? '';
+  assert.match(playgroundDescription, /20 successful searches per UTC day/);
+  assert.match(playgroundDescription, /X-Turnstile-Token/);
+  for (const status of ['200', '400', '403', '429', '503'] as const) {
+    assert.ok(playgroundOperation?.responses?.[status], `playground documents ${status}`);
+  }
+  const playgroundSuccess = playgroundOperation?.responses?.['200'];
+  for (const header of ['x-playground-limit', 'x-playground-remaining', 'x-playground-reset-at']) {
+    assert.ok(playgroundSuccess?.headers?.[header], `200 documents ${header}`);
+  }
+  const playgroundBody = playgroundSuccess?.content?.['application/json']?.schema;
+  assert.equal(playgroundBody?.type, 'array');
+  assert.equal(playgroundBody?.items?.type, 'object');
+  for (const status of ['400', '403', '429', '503'] as const) {
+    assert.equal(
+      playgroundOperation?.responses?.[status]?.content?.['application/json']?.schema?.$ref,
+      '#/components/schemas/Error',
+      `${status} returns the shared Error body`,
+    );
+  }
+  const playgroundRateLimited = playgroundOperation?.responses?.['429'];
+  assert.ok(playgroundRateLimited?.headers?.['retry-after'], '429 documents Retry-After');
+  for (const header of ['x-playground-limit', 'x-playground-remaining', 'x-playground-reset-at']) {
+    assert.ok(playgroundRateLimited?.headers?.[header], `429 documents ${header}`);
+  }
+  assert.ok(
+    playgroundOperation?.responses?.['503']?.headers?.['retry-after'],
+    '503 documents Retry-After',
+  );
+
   await app.close();
 });
