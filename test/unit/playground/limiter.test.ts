@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { PlaygroundLimiter } from '../../../src/playground/limiter.ts';
 
 const IP = '203.0.113.9';
+const TOKEN = 'fixture-turnstile-token';
 const SECRET = 'playground limiter test HMAC secret';
 const NOW = Date.parse('2026-12-15T23:59:42.250Z');
 const RESET_AT = '2026-12-16T00:00:00.000Z';
@@ -24,10 +25,10 @@ function fakeRedis(respond: () => unknown) {
   return { redis, calls };
 }
 
-test('reserves three playground buckets in one call using fixed windows and an HMAC IP digest', async () => {
+test('reserves three fixed-window buckets and claims a token digest in one call', async () => {
   const { redis, calls } = fakeRedis(() => [0, 1]);
   const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => NOW });
-  const admission = await limiter.reserve(IP);
+  const admission = await limiter.reserve(IP, TOKEN);
 
   assert.equal(admission.kind, 'admitted');
   assert.equal(admission.dailyLimit, 20);
@@ -35,19 +36,23 @@ test('reserves three playground buckets in one call using fixed windows and an H
   assert.equal(admission.resetAt, RESET_AT);
 
   const ipDigest = createHmac('sha256', SECRET).update(IP).digest('hex');
+  const tokenDigest = createHash('sha256').update(TOKEN).digest('hex');
   const minute = Math.floor(NOW / 60_000);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.numKeys, 3);
-  assert.deepEqual(calls[0]?.args.slice(0, 7), [
+  assert.equal(calls[0]?.numKeys, 4);
+  assert.deepEqual(calls[0]?.args, [
     `scrapy:playground:v1:global:min:${minute}`,
     `scrapy:playground:v1:ip:min:${ipDigest}:${minute}`,
     `scrapy:playground:v1:ip:day:${ipDigest}:2026-12-15`,
+    `scrapy:playground:v1:token:${tokenDigest}`,
     '30',
     '10',
     '20',
     String(Date.parse(RESET_AT) + 60_000),
+    admission.reservation.reservationId,
+    '300',
   ]);
-  assert.equal(calls[0]?.args.some((arg) => arg.includes(IP)), false);
+  assert.equal(calls[0]?.args.some((arg) => arg.includes(IP) || arg.includes(TOKEN)), false);
 });
 
 test('denial reports the limiting window, remaining allowance, and rounded-up retry time', async () => {
@@ -57,7 +62,7 @@ test('denial reports the limiting window, remaining allowance, and rounded-up re
     const dailyCount = window === 'ip_day' ? 20 : 3;
     const { redis, calls } = fakeRedis(() => [index + 1, dailyCount]);
     const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => now });
-    assert.deepEqual(await limiter.reserve(IP), {
+    assert.deepEqual(await limiter.reserve(IP, TOKEN), {
       kind: 'limited',
       window,
       dailyLimit: 20,
@@ -69,6 +74,17 @@ test('denial reports the limiting window, remaining allowance, and rounded-up re
   }
 });
 
+test('a token replay reports the daily allowance without granting a reservation', async () => {
+  const { redis } = fakeRedis(() => [4, 5]);
+  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => NOW });
+  assert.deepEqual(await limiter.reserve(IP, TOKEN), {
+    kind: 'replay',
+    dailyLimit: 20,
+    dailyRemaining: 15,
+    resetAt: RESET_AT,
+  });
+});
+
 test('Redis rejection, malformed response, and timeout all fail closed', async () => {
   for (const respond of [
     () => { throw new Error('connection lost'); },
@@ -78,7 +94,7 @@ test('Redis rejection, malformed response, and timeout all fail closed', async (
   ]) {
     const { redis } = fakeRedis(respond);
     const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, timeoutMs: 10 });
-    assert.deepEqual(await limiter.reserve(IP), { kind: 'unavailable', retryAfterSeconds: 5 });
+    assert.deepEqual(await limiter.reserve(IP, TOKEN), { kind: 'unavailable', retryAfterSeconds: 5 });
   }
 });
 
@@ -87,7 +103,7 @@ test('refund uses the original daily key and reservation ID after UTC rollover',
   let reply = [0, 2];
   const { redis, calls } = fakeRedis(() => reply);
   const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => now });
-  const admission = await limiter.reserve(IP);
+  const admission = await limiter.reserve(IP, TOKEN);
   assert.equal(admission.kind, 'admitted');
 
   now = Date.parse(RESET_AT);
@@ -108,7 +124,7 @@ test('refund reports unavailable if Redis cannot confirm the remaining allowance
   let respond: () => unknown = () => [0, 1];
   const { redis } = fakeRedis(() => respond());
   const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, timeoutMs: 10 });
-  const admission = await limiter.reserve(IP);
+  const admission = await limiter.reserve(IP, TOKEN);
   assert.equal(admission.kind, 'admitted');
 
   respond = () => { throw new Error('connection lost'); };
