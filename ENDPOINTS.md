@@ -4,7 +4,7 @@ Generated from `openApiDocument()` in `src/openapi.ts`. Regenerate with `npm run
 
 - OpenAPI version: `3.1.0`
 - API version: `0.1.0`
-- Documented operations: 47
+- Documented operations: 48
 
 ## Overview
 
@@ -49,6 +49,159 @@ Opaque session cookie. The production name is __Host-scrapy-session. It is not a
 - `503`: Database unavailable
 
 ## Search
+
+### `GET /v1/playground/search`
+
+- Operation ID: `playgroundSearch`
+- Authentication: public (no authentication)
+- Environment: All environments
+
+Public, unauthenticated search playground. Cookies and Authorization headers are ignored, and the call never touches API keys, credits, or customer metering. A single-use X-Turnstile-Token header is required. Checks run in order: cross-site Sec-Fetch-Site or a disallowed Origin fails with 403 FORBIDDEN, a missing token fails with 403 TURNSTILE_REQUIRED, and invalid input fails with 400 before any Redis, Cloudflare, or catalog work. Responses carry Cache-Control: no-store and are live and uncached. The default allowance is 20 successful searches per UTC day per IP, with 10 requests per minute per IP and 30 requests per minute globally, configurable through PLAYGROUND_IP_RPD, PLAYGROUND_IP_RPM, and PLAYGROUND_GLOBAL_RPM.
+
+**Parameters**
+
+- `queryType` (query, required) — `string` (enum `name` | `sku`)
+- `q` (query, required) — `string` (minLength 1, maxLength 200)
+- `country` (query, required) — `string`
+- `alternativeQuery` (query, optional) — `string` (minLength 1, maxLength 200)
+- `X-Turnstile-Token` (header, required) — `string` (minLength 1, maxLength 2048): Single-use Cloudflare Turnstile token. Kept out of the URL, browser history, and query logs.
+
+**Responses**
+
+- `200`: Raw scored product rows identical to GET /v1/search. Zero matches is an empty array.
+- `400`: VALIDATION_ERROR for unknown, missing, or malformed parameters, or UNSUPPORTED_COUNTRY with supportedCountries when the country is not an enabled market.
+- `403`: FORBIDDEN for a cross-site Sec-Fetch-Site or disallowed Origin, TURNSTILE_REQUIRED when X-Turnstile-Token is missing or blank, or TURNSTILE_FAILED when Cloudflare rejects or has already seen the token. TURNSTILE_FAILED also carries the playground quota headers.
+- `429`: PLAYGROUND_RATE_LIMITED when the per-IP daily allowance, per-IP minute budget, or global minute ceiling is exhausted. The daily slot is not consumed.
+- `503`: PLAYGROUND_UNAVAILABLE when the playground is disabled or unconfigured, Redis is unavailable, or Cloudflare Turnstile verification cannot be reached.
+
+**Response bodies**
+
+`200` (`application/json`)
+
+Schema:
+
+```json
+{
+  "description": "Scored product rows with public catalog fields plus a numeric score.",
+  "items": {
+    "additionalProperties": true,
+    "properties": {
+      "score": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "score"
+    ],
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Example (generated from the schema):
+
+```json
+[
+  {
+    "score": 0
+  }
+]
+```
+
+`400` (`application/json`)
+
+Schema: `Error`
+
+Example (generated from the schema):
+
+```json
+{
+  "error": {
+    "code": "string",
+    "details": [
+      {}
+    ],
+    "message": "string",
+    "supportedCountries": [
+      "string"
+    ]
+  },
+  "requestId": "string"
+}
+```
+
+`403` (`application/json`)
+
+Schema: `Error`
+
+Example (generated from the schema):
+
+```json
+{
+  "error": {
+    "code": "string",
+    "details": [
+      {}
+    ],
+    "message": "string",
+    "supportedCountries": [
+      "string"
+    ]
+  },
+  "requestId": "string"
+}
+```
+
+`429` (`application/json`)
+
+Schema: `Error`
+
+Example (generated from the schema):
+
+```json
+{
+  "error": {
+    "code": "string",
+    "details": [
+      {}
+    ],
+    "message": "string",
+    "supportedCountries": [
+      "string"
+    ]
+  },
+  "requestId": "string"
+}
+```
+
+`503` (`application/json`)
+
+Schema: `Error`
+
+Example (generated from the schema):
+
+```json
+{
+  "error": {
+    "code": "string",
+    "details": [
+      {}
+    ],
+    "message": "string",
+    "supportedCountries": [
+      "string"
+    ]
+  },
+  "requestId": "string"
+}
+```
+
+**Response headers**
+
+- `200`: `x-playground-limit`, `x-playground-remaining`, `x-playground-reset-at`
+- `429`: `retry-after`, `x-playground-limit`, `x-playground-remaining`, `x-playground-reset-at`
+- `503`: `retry-after`
 
 ### `GET /v1/search`
 
