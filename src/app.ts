@@ -205,6 +205,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         searchConfig,
         limiter: new PlaygroundLimiter(redis, config.auth.authRateLimitKeySecret, {
           ...config.playground,
+          useTurnstileTestKey: config.logEnv === 'development' &&
+            config.playground.turnstileSecretKey === '1x0000000000000000000000000000000AA',
           now: () => now().getTime(),
         }),
         turnstile: options.turnstileVerifier ?? createTurnstileVerifier(config),

@@ -5,6 +5,7 @@ const KEY_PREFIX = 'scrapy:playground:v1';
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 const TOKEN_TTL_SECONDS = 300;
+const TURNSTILE_DUMMY_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
 const UNAVAILABLE = { kind: 'unavailable', retryAfterSeconds: 5 } as const;
 const LIMIT_WINDOWS = ['global_minute', 'ip_minute', 'ip_day'] as const;
 
@@ -36,7 +37,7 @@ interface PlaygroundRedis {
 type PlaygroundLimiterOptions = Pick<
   PlaygroundConfig,
   'globalRequestsPerMinute' | 'ipRequestsPerMinute' | 'ipRequestsPerDay'
-> & { now?: () => number; timeoutMs?: number };
+> & { useTurnstileTestKey?: boolean; now?: () => number; timeoutMs?: number };
 
 interface PlaygroundQuota {
   dailyLimit: number;
@@ -77,9 +78,12 @@ export class PlaygroundLimiter {
     const dailyReset = (Math.floor(now / DAY_MS) + 1) * DAY_MS;
     const date = new Date(now).toISOString().slice(0, 10);
     const ipDigest = createHmac('sha256', this.secret).update(ip).digest('hex');
-    const tokenDigest = createHash('sha256').update(token).digest('hex');
     const dailyKey = `${KEY_PREFIX}:ip:day:${ipDigest}:${date}`;
     const reservationId = randomUUID();
+    // Cloudflare issues the same dummy token for every test challenge.
+    const tokenKey = this.options.useTurnstileTestKey && token === TURNSTILE_DUMMY_TOKEN
+      ? `${KEY_PREFIX}:test-token:${reservationId}`
+      : `${KEY_PREFIX}:token:${createHash('sha256').update(token).digest('hex')}`;
     const dailyLimit = this.options.ipRequestsPerDay;
 
     const result = await this.evalWithCount(
@@ -88,7 +92,7 @@ export class PlaygroundLimiter {
       `${KEY_PREFIX}:global:min:${minute}`,
       `${KEY_PREFIX}:ip:min:${ipDigest}:${minute}`,
       dailyKey,
-      `${KEY_PREFIX}:token:${tokenDigest}`,
+      tokenKey,
       String(this.options.globalRequestsPerMinute),
       String(this.options.ipRequestsPerMinute),
       String(dailyLimit),

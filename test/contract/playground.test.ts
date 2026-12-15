@@ -41,6 +41,7 @@ const PRODUCT: StoredProduct = {
 };
 
 interface HarnessOptions {
+  logEnv?: string;
   playground?: Partial<PlaygroundConfig>;
   withoutCatalog?: boolean;
   withoutRedis?: boolean;
@@ -60,6 +61,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
     level: 'info', environment: 'test', version: 'test', transports: [transport],
   }).create();
   const config = createTestConfig({
+    logEnv: options.logEnv ?? 'test',
     searchRateLimitPerMinute: options.customerLimit ?? 60,
     playground: createTestPlaygroundConfig({
       enabled: true, turnstileSecretKey: 'fixture-secret', ...options.playground,
@@ -95,7 +97,9 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         return verify(input);
       },
     },
-    ...(options.withoutCatalog ? {} : { catalog, searchConfig: { ...testSearchConfig, hybridSearch: options.hybridSearch } }),
+    ...(options.withoutCatalog
+      ? { catalog: undefined, searchConfig: undefined }
+      : { catalog, searchConfig: { ...testSearchConfig, hybridSearch: options.hybridSearch } }),
     ...(servicePool ? {
       servicePool,
       serviceStore: new PgServiceStore(servicePool, logger),
@@ -161,6 +165,33 @@ test('returns the customer name and SKU arrays with quota headers and structured
   const logs = JSON.stringify(records);
   assert.equal(logs.includes(IP), false);
   assert.equal(logs.includes(TOKEN), false);
+});
+
+test('development test keys can verify consecutive searches with the same Cloudflare dummy token', async (t) => {
+  const dummyToken = 'XXXX.DUMMY.TOKEN.XXXX';
+  const claimedKeys = new Set<string>();
+  const { app, verify } = harness(t, {
+    logEnv: 'development',
+    playground: { turnstileSecretKey: '1x0000000000000000000000000000000AA' },
+    evalRedis(_keys, args) {
+      const tokenKey = args[3];
+      assert.ok(tokenKey);
+      if (claimedKeys.has(tokenKey)) return [4, claimedKeys.size];
+      claimedKeys.add(tokenKey);
+      return [0, claimedKeys.size];
+    },
+  });
+
+  const headers = { 'x-turnstile-token': dummyToken, 'sec-fetch-site': 'same-origin' };
+  assertResponse(await playground(app, SKU_QUERY, headers), 200);
+  const second = await playground(app, SKU_QUERY, headers);
+  assertResponse(second, 200);
+  assert.equal(second.headers['x-playground-remaining'], '18');
+  assert.deepEqual(verify.mock.calls.map(({ arguments: [input] }) => input.token), [dummyToken, dummyToken]);
+
+  const realHeaders = { ...headers, 'x-turnstile-token': TOKEN };
+  assertResponse(await playground(app, SKU_QUERY, realHeaders), 200);
+  assertResponse(await playground(app, SKU_QUERY, realHeaders), 403, 'TURNSTILE_FAILED');
 });
 
 test('uses the same hybrid search configuration and records searchMs', async (t) => {
