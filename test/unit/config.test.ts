@@ -841,3 +841,197 @@ test('paddle config rejects invalid BILLING_SUBSCRIPTIONS_ENABLED value', () => 
     );
   }
 });
+
+const dummyTurnstileSecrets = [
+  '1x0000000000000000000000000000000AA',
+  '2x0000000000000000000000000000000AA',
+  '3x0000000000000000000000000000000AA',
+];
+
+test('playground is disabled with the spec defaults when no Turnstile secret is configured', () => {
+  assert.deepEqual(loadConfig(baseEnv()).playground, {
+    enabled: false,
+    globalRequestsPerMinute: 30,
+    ipRequestsPerMinute: 10,
+    ipRequestsPerDay: 20,
+  });
+});
+
+test('playground enables itself when a Turnstile secret is configured', () => {
+  const playground = loadConfig({
+    ...baseEnv(),
+    PLAYGROUND_TURNSTILE_SECRET_KEY: 'turnstile-secret',
+  }).playground;
+  assert.equal(playground.enabled, true);
+  assert.equal(playground.turnstileSecretKey, 'turnstile-secret');
+  assert.equal(playground.globalRequestsPerMinute, 30);
+  assert.equal(playground.ipRequestsPerMinute, 10);
+  assert.equal(playground.ipRequestsPerDay, 20);
+});
+
+test('playground honors an explicit enable switch in both directions', () => {
+  for (const value of ['true', '1']) {
+    assert.equal(
+      loadConfig({
+        ...baseEnv(),
+        PLAYGROUND_ENABLED: value,
+        PLAYGROUND_TURNSTILE_SECRET_KEY: 'turnstile-secret',
+      }).playground.enabled,
+      true,
+      value,
+    );
+  }
+  for (const value of ['false', '0']) {
+    assert.equal(
+      loadConfig({
+        ...baseEnv(),
+        PLAYGROUND_ENABLED: value,
+        PLAYGROUND_TURNSTILE_SECRET_KEY: 'turnstile-secret',
+      }).playground.enabled,
+      false,
+      value,
+    );
+  }
+  assert.equal(
+    loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: 'false' }).playground.enabled,
+    false,
+  );
+});
+
+test('explicit playground enablement without a Turnstile secret raises ConfigError', () => {
+  for (const value of ['true', '1']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: value }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.deepEqual(error.missing, ['PLAYGROUND_TURNSTILE_SECRET_KEY']);
+        return true;
+      },
+      value,
+    );
+  }
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        PLAYGROUND_ENABLED: 'true',
+        PLAYGROUND_TURNSTILE_SECRET_KEY: '   ',
+      }),
+    (error: unknown) => error instanceof ConfigError &&
+      error.missing.includes('PLAYGROUND_TURNSTILE_SECRET_KEY'),
+  );
+});
+
+test('playground trims the Turnstile secret and treats a blank value as unset', () => {
+  assert.equal(
+    loadConfig({
+      ...baseEnv(),
+      PLAYGROUND_TURNSTILE_SECRET_KEY: '  turnstile-secret  ',
+    }).playground.turnstileSecretKey,
+    'turnstile-secret',
+  );
+  const blank = loadConfig({
+    ...baseEnv(),
+    PLAYGROUND_TURNSTILE_SECRET_KEY: '   ',
+  }).playground;
+  assert.equal(blank.enabled, false);
+  assert.equal(blank.turnstileSecretKey, undefined);
+});
+
+test('playground rejects invalid enable switch values', () => {
+  for (const value of ['', 'yes', 'TRUE', 'on', '2']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: value }),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('PLAYGROUND_ENABLED'),
+      value,
+    );
+  }
+});
+
+test('playground admission limits accept in-range integer overrides', () => {
+  assert.deepEqual(
+    loadConfig({
+      ...baseEnv(),
+      PLAYGROUND_GLOBAL_RPM: '1',
+      PLAYGROUND_IP_RPM: '1',
+      PLAYGROUND_IP_RPD: '1',
+    }).playground,
+    {
+      enabled: false,
+      globalRequestsPerMinute: 1,
+      ipRequestsPerMinute: 1,
+      ipRequestsPerDay: 1,
+    },
+  );
+  assert.deepEqual(
+    loadConfig({
+      ...baseEnv(),
+      PLAYGROUND_GLOBAL_RPM: '10000',
+      PLAYGROUND_IP_RPM: '1000',
+      PLAYGROUND_IP_RPD: '10000',
+    }).playground,
+    {
+      enabled: false,
+      globalRequestsPerMinute: 10_000,
+      ipRequestsPerMinute: 1_000,
+      ipRequestsPerDay: 10_000,
+    },
+  );
+});
+
+test('playground admission limits reject out-of-range and malformed values', () => {
+  const cases = [
+    ['PLAYGROUND_GLOBAL_RPM', ['0', '10001', '-1', '1.5', 'abc', '']],
+    ['PLAYGROUND_IP_RPM', ['0', '1001', '-1', '1.5', 'abc', '']],
+    ['PLAYGROUND_IP_RPD', ['0', '10001', '-1', '1.5', 'abc', '']],
+  ] as const;
+
+  for (const [name, values] of cases) {
+    for (const value of values) {
+      assert.throws(
+        () => loadConfig({ ...baseEnv(), [name]: value }),
+        (error: unknown) => error instanceof ConfigError && error.invalid.includes(name),
+        `${name}=${value}`,
+      );
+    }
+  }
+});
+
+test('production rejects Cloudflare dummy Turnstile secrets', () => {
+  for (const secret of dummyTurnstileSecrets) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...baseEnv(),
+          LOG_ENV: 'production',
+          PLAYGROUND_TURNSTILE_SECRET_KEY: secret,
+        }),
+      (error: unknown) => error instanceof ConfigError &&
+        error.invalid.includes('PLAYGROUND_TURNSTILE_SECRET_KEY'),
+      secret,
+    );
+  }
+});
+
+test('non-production accepts Cloudflare dummy Turnstile secrets and production accepts a real one', () => {
+  for (const logEnv of ['development', 'test']) {
+    assert.equal(
+      loadConfig({
+        ...baseEnv(),
+        LOG_ENV: logEnv,
+        PLAYGROUND_TURNSTILE_SECRET_KEY: dummyTurnstileSecrets[0],
+      }).playground.enabled,
+      true,
+      logEnv,
+    );
+  }
+  assert.equal(
+    loadConfig({
+      ...baseEnv(),
+      LOG_ENV: 'production',
+      PLAYGROUND_TURNSTILE_SECRET_KEY: 'live-turnstile-secret',
+    }).playground.enabled,
+    true,
+  );
+});

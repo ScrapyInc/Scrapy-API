@@ -54,6 +54,20 @@ export interface PaddleConfig {
   live?: PaddleEnvConfig;
 }
 
+/** Public developer playground admission limits and Turnstile verification settings. */
+export interface PlaygroundConfig {
+  /** False unless a Turnstile secret is configured or PLAYGROUND_ENABLED explicitly enables it. */
+  enabled: boolean;
+  /** Server-side Turnstile secret; absent when verification is not configured. */
+  turnstileSecretKey?: string;
+  /** Global playground requests admitted per minute across all visitors. */
+  globalRequestsPerMinute: number;
+  /** Playground requests admitted per minute for one client IP. */
+  ipRequestsPerMinute: number;
+  /** Successful playground searches admitted per client IP per UTC day. */
+  ipRequestsPerDay: number;
+}
+
 export interface AppConfig {
   port: number;
   host: '0.0.0.0';
@@ -80,6 +94,7 @@ export interface AppConfig {
   auth: AuthConfig;
   billing: BillingConfig;
   paddle: PaddleConfig;
+  playground: PlaygroundConfig;
 }
 
 export class ConfigError extends Error {
@@ -109,6 +124,8 @@ const GITHUB_SETTINGS = [
 ] as const;
 
 const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error', 'fatal'];
+/** Cloudflare's documented always-pass, always-block, and forced-challenge dummy secrets. */
+const DUMMY_TURNSTILE_SECRET = /^[123]x0+AA$/;
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 10,
   info: 20,
@@ -164,6 +181,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const auth = readAuthConfig(env, production, missing, invalid);
   const billing = readBillingConfig(env, logEnv, Boolean(sandboxPayments), invalid);
   const paddle = readPaddleConfig(env, missing, invalid);
+  const playground = readPlaygroundConfig(env, production, missing, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -190,6 +208,7 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     auth,
     billing,
     paddle,
+    playground,
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
@@ -652,6 +671,45 @@ function readSubscriptionsEnabled(
   if (trimmed === 'false' || trimmed === '0') return false;
   invalid.push('BILLING_SUBSCRIPTIONS_ENABLED');
   return defaultValue;
+}
+
+function readPlaygroundConfig(
+  env: Env,
+  production: boolean,
+  missing: string[],
+  invalid: string[],
+): PlaygroundConfig {
+  const secret = readPlaygroundSecret(env.PLAYGROUND_TURNSTILE_SECRET_KEY);
+  // Cloudflare's dummy keys must never verify public traffic. They stay usable
+  // outside production so local and automated tests can exercise the flow.
+  if (production && secret !== undefined && DUMMY_TURNSTILE_SECRET.test(secret)) {
+    invalid.push('PLAYGROUND_TURNSTILE_SECRET_KEY');
+  }
+  const requested = readPlaygroundEnabled(env.PLAYGROUND_ENABLED, invalid);
+  if (requested === true && secret === undefined) {
+    missing.push('PLAYGROUND_TURNSTILE_SECRET_KEY');
+  }
+  const enabled = requested === undefined ? secret !== undefined : requested;
+  return {
+    enabled,
+    ...(secret === undefined ? {} : { turnstileSecretKey: secret }),
+    globalRequestsPerMinute: readInt(env, 'PLAYGROUND_GLOBAL_RPM', 30, 1, 10_000, invalid),
+    ipRequestsPerMinute: readInt(env, 'PLAYGROUND_IP_RPM', 10, 1, 1_000, invalid),
+    ipRequestsPerDay: readInt(env, 'PLAYGROUND_IP_RPD', 20, 1, 10_000, invalid),
+  };
+}
+
+function readPlaygroundSecret(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === '' ? undefined : trimmed;
+}
+
+function readPlaygroundEnabled(value: string | undefined, invalid: string[]): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  invalid.push('PLAYGROUND_ENABLED');
+  return undefined;
 }
 
 function readAppOrigin(
