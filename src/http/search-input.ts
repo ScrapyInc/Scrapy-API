@@ -16,20 +16,19 @@ export function parseSearchCountry(value: unknown, markets: MarketRegistry): Cou
 
 export function parseSearchQuery(
   input: { queryType: unknown; q: unknown; alternativeQuery?: unknown },
-  prefix = '',
 ): SearchQuery {
   if (input.queryType !== 'name' && input.queryType !== 'sku') {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'queryType must be name or sku', [{ path: `${prefix}queryType` }]);
+    throw new HttpError(400, 'VALIDATION_ERROR', 'queryType must be name or sku', [{ path: 'queryType' }]);
   }
   if (typeof input.q !== 'string') {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'q must be a string', [{ path: `${prefix}q` }]);
+    throw new HttpError(400, 'VALIDATION_ERROR', 'q must be a string', [{ path: 'q' }]);
   }
   const q = input.q.trim();
   if (q.length < 1 || q.length > 200) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'q must be between 1 and 200 characters', [{ path: `${prefix}q` }]);
+    throw new HttpError(400, 'VALIDATION_ERROR', 'q must be between 1 and 200 characters', [{ path: 'q' }]);
   }
   if (input.alternativeQuery === undefined) return { queryType: input.queryType, q };
-  const details = [{ path: `${prefix}alternativeQuery` }];
+  const details = [{ path: 'alternativeQuery' }];
   if (input.queryType !== 'name') {
     throw new HttpError(400, 'VALIDATION_ERROR', 'alternativeQuery requires a name search', details);
   }

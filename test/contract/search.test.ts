@@ -62,7 +62,7 @@ function appFor(rows: StoredProduct[], fail = false) {
   return buildApp({ config: config(), logger, catalog: memory(rows, fail), searchConfig, now: () => NOW });
 }
 
-test('hybrid search shares a single snapshot and reranks scoped keyword and vector candidates', async () => {
+test('hybrid name search reranks scoped keyword and vector candidates from one snapshot', async () => {
   const keyword = { ...product('shufersal', '0123', 'oat milk'), countryCode: 'IL' };
   const semantic = { ...product('shufersal', 'second', 'barista drink'), countryCode: 'IL' };
   let snapshot = false;
@@ -200,14 +200,22 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   ]);
 
   calls.length = 0;
-  const live = await app.inject('/v1/search?country=us&queryType=name&q=oat%20milk');
+  const exact = await app.inject('/v1/search?country=es&queryType=sku&q=00123');
+  assert.equal(exact.statusCode, 200);
+  assert.deepEqual(exact.json().map(({ itemCode, itemName, score }: { itemCode: string; itemName: string; score: number }) =>
+    [itemCode, itemName, score]), [['00123', 'catalog oat milk', 10000]]);
+  assert.deepEqual(calls, ['live:ES:sku:00123']);
+  assert.equal(snapshots, 2);
+
+  calls.length = 0;
+  const live = await app.inject('/v1/search?country=us&queryType=name&q=oat%20milk&alternativeQuery=oat%20milk');
   assert.equal(live.statusCode, 200);
   assert.equal(live.json()[0]?.currency, 'USD');
   assert.equal(live.json().length, 1);
   const wrongSku = await app.inject('/v1/search?country=us&queryType=sku&q=123');
   assert.deepEqual(wrongSku.json(), []);
   assert.deepEqual(calls, ['live:US:name:oat milk', 'rerank', 'live:US:sku:123']);
-  assert.equal(snapshots, 1);
+  assert.equal(snapshots, 2);
 });
 
 test('a live source deadline returns 503 and keeps the market supported', async (t) => {
@@ -411,11 +419,13 @@ test('single search sends canonical country and exact SKU to the scoped reader',
     assert.equal(single.json()[0]?.countryCode, 'IL');
     assert.equal(single.json()[0]?.itemCode, '00123');
   }
-  for (const [code, scope] of calls) {
-    assert.ok(code === '00123' || code === '123');
+  const missing = await app.inject('/v1/search?queryType=sku&q=123&country=IL');
+  assert.equal(missing.statusCode, 200);
+  assert.deepEqual(missing.json(), []);
+  assert.deepEqual(calls.map(([code]) => code), ['00123', '00123', '00123', '00123', '123']);
+  for (const [, scope] of calls) {
     assert.deepEqual(scope, { country: 'IL', chainIds: ['carrefour'] });
   }
-  assert.equal(calls.length, 4);
 });
 
 test('scoped name search keeps primary and alternative phrases in one snapshot', async (t) => {
@@ -465,6 +475,10 @@ test('a scoped catalog failure returns 503 and leaves the supported market list 
   t.after(() => app.close());
   const failure = await app.inject({ method: 'GET', url: '/v1/search?country=ES&queryType=sku&q=00123' });
   assert.equal(failure.statusCode, 503);
+  assert.deepEqual(failure.json().error, {
+    code: 'UNAVAILABLE',
+    message: 'Database unavailable',
+  });
   const unsupported = await app.inject('/v1/search?country=US&queryType=sku&q=00123');
   assert.deepEqual(unsupported.json().error.supportedCountries, ['ES', 'IL']);
 });

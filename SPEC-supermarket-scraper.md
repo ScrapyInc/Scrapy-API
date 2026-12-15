@@ -132,7 +132,7 @@ Compatibility metadata is a bounded set of fields needed by the existing Neuton 
 
 Indexes: products item_code B-tree for cross-chain exact searches; GIN on normalized name tokens for recall-safe token lookup; optional pg_trgm name index only after measured need. Primary key supports chain replacement. Timestamp/status indexes only for actual status queries. Measure table plus index size and refresh headroom against the account's actual Supabase limit.
 
-For publication, begin a transaction, lock and verify the chain lease/fencing owner, stage validated normalized aggregates temporarily, delete old chain rows, insert replacement rows, update chains and run-chain status, commit. Roll back on any failure. Readers must not observe a partially replaced chain. Batch search uses one read snapshot. Avoid staging all ten catalogs simultaneously. Parameterized SQL only.
+For publication, begin a transaction, lock and verify the chain lease/fencing owner, stage validated normalized aggregates temporarily, delete old chain rows, insert replacement rows, update chains and run-chain status, commit. Roll back on any failure. Readers must not observe a partially replaced chain. Avoid staging all ten catalogs simultaneously. Parameterized SQL only.
 
 ## 8. Dispatch, overlap, scheduling, and recovery
 
@@ -185,7 +185,7 @@ Configuration: DATABASE_URL, provider timeout/size limits, REFRESH_STALE_HOURS=4
 
 Use deterministic fixture tests; live portals are an opt-in smoke suite, not required for every CI test. Test selection with seeded RNG and runtime secure/unpredictable seed; averages with Decimal fixtures; invalid units and code collisions; leading zeros; source-time handling; corrupt archives; no file retention; provider pagination; and exact PriceFull type filtering.
 
-PostgreSQL integration tests prove transactional replacement, removal of absent products, one-branch publication, zero-branch preservation, duplicate dispatch, simultaneous admission, expired-worker fencing, rollback, and batch visibility. Inject crashes before/after publication and dispatch uncertainty. Test nine-attempt ceiling and exhaustion with fewer branches. Keep HTTP library retry behavior inside the defined attempt budget.
+PostgreSQL integration tests prove transactional replacement, removal of absent products, one-branch publication, zero-branch preservation, duplicate dispatch, simultaneous admission, expired-worker fencing, and rollback. Inject crashes before/after publication and dispatch uncertainty. Test nine-attempt ceiling and exhaustion with fewer branches. Keep HTTP library retry behavior inside the defined attempt budget.
 
 Success: ten configured providers evaluated from hosted infrastructure; reachable providers produce verified catalog rows; unavailable chains report failures honestly. Every successful product has 1..3 observations, correct unit metadata, and true source dates. No raw files or branch prices persist. A refresh publishes valid partial collection after replacements fail. No run overwrites a newer owner. Database including indexes and transient publication work fits the chosen free allowance. Record actual measured sizes rather than relying on conversation estimates.
 

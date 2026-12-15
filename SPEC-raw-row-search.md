@@ -11,7 +11,7 @@ Refresh dispatch payload/locking work is a separate capability. It is listed und
 
 ## 1. Objective
 
-Scrapy-API stops translating database rows into Neuton's legacy `PriceResult` shape. For `GET /v1/search` and `POST /v1/search/batch`, the API:
+Scrapy-API stops translating database rows into Neuton's legacy `PriceResult` shape. For `GET /v1/search`, the API:
 
 1. Retrieves candidates from the scraper-owned `public.products` table.
 2. Converts `pg` rows to `camelCase` keys once, at the repository boundary.
@@ -132,22 +132,7 @@ Response is an array of scored rows:
 
 Ordering is unchanged: score descending, then `chainId` ascending, then `itemCode` ascending. Per-chain top-N still applies before the global flatten.
 
-### 5.2 Batch search
-
-Request unchanged. Response:
-
-```json
-{
-  "results": [
-    { "id": "ingredient-1", "items": [ { "score": 9500, "chainId": "shufersal", "...": "..." } ] },
-    { "id": "ingredient-2", "items": [] }
-  ]
-}
-```
-
-Input order, duplicate-id rejection, 1–10 entries, one read snapshot, and all-or-nothing validation are unchanged.
-
-### 5.3 What must never appear
+### 5.2 What must never appear
 
 Contract failures:
 
@@ -318,7 +303,7 @@ src/search/rank.ts           scoring, chunking, top-N, ordering
 src/search/row-result.ts     denylist + { ...row, score } builder
 src/search/score.ts          unchanged scorer
 src/db/catalog.ts            pg reader, camelCase StoredProduct rows
-src/routes/search.ts         single + batch route handlers
+src/routes/search.ts         search route handler
 src/refresh/store.ts         public.* rename only
 test/unit/rows.test.ts       camelCase key conversion tests
 test/unit/row-result.test.ts denylist/score tests
@@ -365,7 +350,6 @@ Unit — `toSearchResult`:
 Contract:
 
 - Single search returns `{ score, ...row }` with camelCase keys and no PascalCase or legacy keys.
-- Batch preserves order, ids, and the same result shape.
 - Zero matches is `200 []`; invalid input is `400`; DB failure is `503`, never an empty success.
 
 Integration (real PostgreSQL, scraper 001–005):
@@ -409,7 +393,7 @@ Never:
 
 ## 12. Success criteria
 
-1. `GET /v1/search` and `POST /v1/search/batch` return flat `{ score, ...row }` objects.
+1. `GET /v1/search` returns flat `{ score, ...row }` objects.
 2. Every response key is the camelCase form of a real `public.products` column, except `score`.
 3. No response key is `snake_case`; no PascalCase or derived legacy key appears.
 4. `runId`, `updatedAt`, `nameTokens`, and `normalizedName` never appear.

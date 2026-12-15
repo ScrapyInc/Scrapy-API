@@ -72,16 +72,10 @@ export function createHybridSearch(options: HybridOptions) {
 
     const lists = localLists;
     const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
-    const liveLists = new Map<string, CandidateRow[]>();
     for (const [sourceIndex, { id, adapter }] of liveSources.entries()) {
       for (const q of phrases) {
-        const cacheKey = JSON.stringify([id, query.queryType, q]);
-        let rows = liveLists.get(cacheKey);
-        if (!rows) {
-          rows = await upstream(id, scope, () =>
-            readLiveCandidates(adapter, id, sourceIndex + 1, { queryType: query.queryType, q }, country));
-          liveLists.set(cacheKey, rows);
-        }
+        const rows = await upstream(id, scope, () =>
+          readLiveCandidates(adapter, id, sourceIndex + 1, { queryType: query.queryType, q }, country));
         lists.push(rows);
       }
     }
