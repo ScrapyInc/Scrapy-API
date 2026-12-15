@@ -144,7 +144,7 @@ function sectionForPath(path: string): string {
   if (path.startsWith('/health/')) {
     return 'Health';
   }
-  if (path.startsWith('/v1/search')) {
+  if (path === '/v1/playground/search' || path.startsWith('/v1/search')) {
     return 'Search';
   }
   if (path.startsWith('/v1/refreshes')) {

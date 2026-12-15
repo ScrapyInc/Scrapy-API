@@ -20,6 +20,15 @@ export function openApiDocument(): Record<string, unknown> {
           ),
         },
       },
+      '/v1/playground/search': {
+        get: {
+          operationId: 'playgroundSearch',
+          description:
+            'Public, unauthenticated search playground. Cookies and Authorization headers are ignored, and the call never touches API keys, credits, or customer metering. A single-use X-Turnstile-Token header is required. Checks run in order: cross-site Sec-Fetch-Site or a disallowed Origin fails with 403 FORBIDDEN, a missing token fails with 403 TURNSTILE_REQUIRED, and invalid input fails with 400 before any Redis, Cloudflare, or catalog work. Responses carry Cache-Control: no-store and are live and uncached. The default allowance is 20 successful searches per UTC day per IP, with 10 requests per minute per IP and 30 requests per minute globally, configurable through PLAYGROUND_IP_RPD, PLAYGROUND_IP_RPM, and PLAYGROUND_GLOBAL_RPM.',
+          parameters: [...searchParameters, countryParameter, alternativeQueryParameter, turnstileTokenParameter],
+          responses: playgroundSearchResponses(),
+        },
+      },
 
       '/v1/refreshes': {
         post: {
@@ -1263,7 +1272,86 @@ const alternativeQuerySchema = {
 };
 const alternativeQueryParameter = { name: 'alternativeQuery', in: 'query', schema: alternativeQuerySchema };
 
+const turnstileTokenParameter = {
+  name: 'X-Turnstile-Token',
+  in: 'header',
+  required: true,
+  schema: { type: 'string', minLength: 1, maxLength: 2048 },
+  description: 'Single-use Cloudflare Turnstile token. Kept out of the URL, browser history, and query logs.',
+};
+
 type OpenApiFragment = Record<string, unknown>;
+
+const playgroundQuotaHeaders: Record<string, OpenApiFragment> = {
+  'x-playground-limit': {
+    description: 'Daily playground allowance for the caller IP. Defaults to 20 successful searches per UTC day.',
+    schema: { type: 'integer', minimum: 0 },
+  },
+  'x-playground-remaining': {
+    description: 'Successful playground searches remaining today for the caller IP after this request.',
+    schema: { type: 'integer', minimum: 0 },
+  },
+  'x-playground-reset-at': {
+    description: 'UTC timestamp when the daily playground allowance resets at 00:00 UTC.',
+    schema: { type: 'string', format: 'date-time' },
+  },
+};
+
+const playgroundRetryAfterHeader: OpenApiFragment = {
+  description: 'Seconds until the tripped playground window resets.',
+  schema: { type: 'integer', minimum: 0 },
+};
+
+function playgroundSearchResponses(): Record<string, OpenApiFragment> {
+  const errorBody = {
+    'application/json': {
+      schema: { $ref: '#/components/schemas/Error' },
+    },
+  };
+  return {
+    '200': {
+      description:
+        'Raw scored product rows identical to GET /v1/search. Zero matches is an empty array.',
+      headers: playgroundQuotaHeaders,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'array',
+            description: 'Scored product rows with public catalog fields plus a numeric score.',
+            items: {
+              type: 'object',
+              additionalProperties: true,
+              required: ['score'],
+              properties: { score: { type: 'number' } },
+            },
+          },
+        },
+      },
+    },
+    '400': {
+      description:
+        'VALIDATION_ERROR for unknown, missing, or malformed parameters, or UNSUPPORTED_COUNTRY with supportedCountries when the country is not an enabled market.',
+      content: errorBody,
+    },
+    '403': {
+      description:
+        'FORBIDDEN for a cross-site Sec-Fetch-Site or disallowed Origin, TURNSTILE_REQUIRED when X-Turnstile-Token is missing or blank, or TURNSTILE_FAILED when Cloudflare rejects or has already seen the token. TURNSTILE_FAILED also carries the playground quota headers.',
+      content: errorBody,
+    },
+    '429': {
+      description:
+        'PLAYGROUND_RATE_LIMITED when the per-IP daily allowance, per-IP minute budget, or global minute ceiling is exhausted. The daily slot is not consumed.',
+      headers: { ...playgroundQuotaHeaders, 'retry-after': playgroundRetryAfterHeader },
+      content: errorBody,
+    },
+    '503': {
+      description:
+        'PLAYGROUND_UNAVAILABLE when the playground is disabled or unconfigured, Redis is unavailable, or Cloudflare Turnstile verification cannot be reached.',
+      headers: { 'retry-after': playgroundRetryAfterHeader },
+      content: errorBody,
+    },
+  };
+}
 
 const meteringHeaders: Record<string, OpenApiFragment> = {
   'x-credits-remaining': {

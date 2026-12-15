@@ -1,21 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 
-import { LOCAL_CATALOG_ADAPTER, type MarketRegistry } from '../contracts/markets.ts';
-import { runSearch, type CatalogScope, type CatalogStore } from '../db/catalog.ts';
+import type { CatalogStore } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
-import { parseSearchCountry, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
 import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
-import type { HybridSearch } from '../search/hybrid-search.ts';
+import { createSearchRunner, parseSearchRequest, type SearchConfig } from '../search/execute.ts';
 
-export interface SearchConfig {
-  markets: MarketRegistry;
-  chainShortlistCap: number;
-  hybridSearch?: HybridSearch;
-}
+export type { SearchConfig } from '../search/execute.ts';
 
 export function registerSearch(
   app: FastifyInstance,
@@ -37,50 +31,12 @@ export function registerSearch(
     ...(preHandler.length > 0 ? { preHandler } : {}),
     ...(meteringPostHandler ? { onSend: meteringPostHandler } : {}),
   };
-  const { markets, chainShortlistCap, hybridSearch } = options.searchConfig;
+  const search = createSearchRunner(store, options.searchConfig, logger, 'search');
 
   app.get('/v1/search', gatedHooks, async (request) => {
     take(options.rateLimit, 'search');
-    const query = request.query as Record<string, unknown>;
-    rejectUnknownQueryKeys(query, ['country', 'queryType', 'q', 'alternativeQuery']);
-    const country = parseSearchCountry(query.country, markets);
-    const parsed = parseSearchQuery({ queryType: query.queryType, q: query.q, alternativeQuery: query.alternativeQuery });
-    request.observation.queryType = parsed.queryType;
-    const started = Date.now();
-    const result = hybridSearch
-      ? await guardDatabase(() => hybridSearch(parsed, country, markets.sourcesFor(country)))
-      : await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, catalogScope(country, markets)));
-    request.observation.resultCount = result.items.length;
-    logger.info('search', {
-      requestId: request.id,
-      queryType: parsed.queryType,
-      country,
-      resultCount: result.items.length,
-      candidatesScored: result.candidatesScored,
-      [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
-    });
-    return result.items;
+    return search(request, parseSearchRequest(request.query, options.searchConfig.markets));
   });
-}
-
-function catalogScope(country: CatalogScope['country'], markets: MarketRegistry): CatalogScope {
-  const chainIds = new Set<string>();
-  for (const source of markets.sourcesFor(country)) {
-    if (source.kind !== 'local' || source.adapterId !== LOCAL_CATALOG_ADAPTER) {
-      throw new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5);
-    }
-    for (const chainId of source.chainIds) chainIds.add(chainId);
-  }
-  return { country, chainIds: [...chainIds] };
-}
-
-async function guardDatabase<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
-  }
 }
 
 function take(rateLimit: RateLimiter, bucket: 'search'): void {

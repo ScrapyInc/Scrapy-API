@@ -1,4 +1,9 @@
-import type { AppConfig, AuthConfig, PaddleConfig } from '../../src/config.ts';
+import type {
+  AppConfig,
+  AuthConfig,
+  PaddleConfig,
+  PlaygroundConfig,
+} from '../../src/config.ts';
 
 /** Complete auth settings for tests that never exercise real providers. */
 export function createTestAuthConfig(overrides: Partial<AuthConfig> = {}): AuthConfig {
@@ -19,6 +24,19 @@ const defaultPaddleConfig: PaddleConfig = {
   sandbox: undefined,
   live: undefined,
 };
+
+/** Complete playground settings; disabled by default so tests opt in explicitly. */
+export function createTestPlaygroundConfig(
+  overrides: Partial<PlaygroundConfig> = {},
+): PlaygroundConfig {
+  return {
+    enabled: false,
+    globalRequestsPerMinute: 30,
+    ipRequestsPerMinute: 10,
+    ipRequestsPerDay: 20,
+    ...overrides,
+  };
+}
 
 /**
  * Single source of AppConfig defaults for tests. Callers override only the
@@ -52,6 +70,7 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     auth: createTestAuthConfig(),
     billing: { mockTopUpEnabled: false },
     paddle: defaultPaddleConfig,
+    playground: createTestPlaygroundConfig(),
     ...overrides,
   };
 }
