@@ -57,6 +57,7 @@ function fakeServicePool(): pg.Pool {
             revoked_at: null,
             expires_at: null,
             created_at: now,
+            last_used_at: new Date(now),
             allowed_ips: null,
             allowed_origins: null,
             restriction_mode: 'none',
