@@ -18,7 +18,6 @@ test('daily cap exceeded returns 429 with cap headers and charges nothing', asyn
   const tierId = await harness.createTier({
     dailySearchCap: 1,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
   });
   const developer = await harness.createUser();
   await harness.assignTier(developer.userId, tierId);

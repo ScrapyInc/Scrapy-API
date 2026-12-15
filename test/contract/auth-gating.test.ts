@@ -26,7 +26,6 @@ function fakeServicePool(): pg.Pool {
             daily_search_cap: 100,
             monthly_search_cap: null,
             credit_per_search: 1,
-            credit_per_batch_query: 1,
             created_at: new Date(),
           }],
         };
@@ -76,7 +75,6 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
 
   const gated = [
     { method: 'GET', url: '/v1/search?country=IL&queryType=name&q=milk' },
-    { method: 'POST', url: '/v1/search/batch?country=IL', payload: { queries: [] } },
     { method: 'GET', url: '/v1/chains' },
     { method: 'POST', url: '/v1/refreshes', payload: {} },
     { method: 'GET', url: '/v1/refreshes/00000000-0000-4000-8000-000000000001' },

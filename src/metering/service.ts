@@ -32,10 +32,7 @@ export interface CounterCheckConfig {
 }
 
 /** Credits charged for one successful request. */
-export function calculateCost(endpoint: string, queryCount: number, tier: Tier): number {
-  if (endpoint === '/v1/search/batch') {
-    return tier.creditPerBatchQuery * queryCount;
-  }
+export function calculateCost(endpoint: string, tier: Tier): number {
   if (endpoint === '/v1/search' || endpoint === '/v1/chains' || endpoint.startsWith('/v1/refreshes')) {
     return tier.creditPerSearch;
   }

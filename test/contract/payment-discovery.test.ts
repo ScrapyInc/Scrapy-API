@@ -57,6 +57,7 @@ function fakeServicePool(): pg.Pool {
             revoked_at: null,
             expires_at: null,
             created_at: now,
+            last_used_at: new Date(now),
             allowed_ips: null,
             allowed_origins: null,
             restriction_mode: 'none',
@@ -87,7 +88,6 @@ function fakeServicePool(): pg.Pool {
             daily_search_cap: null,
             monthly_search_cap: null,
             credit_per_search: 5,
-            credit_per_batch_query: 5,
             created_at: now,
           }],
         };

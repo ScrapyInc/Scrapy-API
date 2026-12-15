@@ -4,11 +4,11 @@ Generated from `openApiDocument()` in `src/openapi.ts`. Regenerate with `npm run
 
 - OpenAPI version: `3.1.0`
 - API version: `0.1.0`
-- Documented operations: 48
+- Documented operations: 47
 
 ## Overview
 
-Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.
+Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.
 
 ## Authentication schemes
 
@@ -66,110 +66,6 @@ Opaque session cookie. The production name is __Host-scrapy-session. It is not a
 **Responses**
 
 - `200`: Scored product rows include the selected countryCode. Zero matches is an empty array.
-- `400`: shared response `Error`
-- `401`: shared response `Error`
-- `429`: shared response `MeteringLimitExceeded`
-- `503`: shared response `Error`
-
-**Response headers**
-
-- `200`: `x-credits-remaining`, `x-tier-cap-remaining`, `x-tier-reset-at`
-- `429`: `retry-after`, `x-credits-remaining`, `x-payment-mode`, `x-tier-cap-remaining`, `x-tier-reset-at`
-
-### `POST /v1/search/batch`
-
-- Operation ID: `searchBatch`
-- Authentication: `apiKeyAuth` (bearer credential)
-- Environment: All environments
-
-**Parameters**
-
-- `country` (query, required) — `string`
-
-**Request body**
-
-`application/json` (required)
-
-Schema:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "queries": {
-      "items": {
-        "additionalProperties": false,
-        "dependentSchemas": {
-          "alternativeQuery": {
-            "properties": {
-              "queryType": {
-                "const": "name"
-              }
-            }
-          }
-        },
-        "properties": {
-          "alternativeQuery": {
-            "description": "Alternate wording for a name search.",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "id": {
-            "maxLength": 64,
-            "minLength": 1,
-            "type": "string"
-          },
-          "q": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "queryType": {
-            "enum": [
-              "name",
-              "sku"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "queryType",
-          "q"
-        ],
-        "type": "object"
-      },
-      "maxItems": 10,
-      "minItems": 1,
-      "type": "array"
-    }
-  },
-  "required": [
-    "queries"
-  ],
-  "type": "object"
-}
-```
-
-Example (generated from the schema):
-
-```json
-{
-  "queries": [
-    {
-      "alternativeQuery": "string",
-      "id": "string",
-      "q": "string",
-      "queryType": "name"
-    }
-  ]
-}
-```
-
-**Responses**
-
-- `200`: Results in request order
 - `400`: shared response `Error`
 - `401`: shared response `Error`
 - `429`: shared response `MeteringLimitExceeded`
@@ -2027,7 +1923,6 @@ Example (generated from the schema):
 {
   "tiers": [
     {
-      "credit_per_batch_query": 0,
       "credit_per_search": 0,
       "daily_search_cap": 0,
       "id": "free",
@@ -3085,9 +2980,6 @@ Schema: `string` (enum `mock`)
 ```json
 {
   "properties": {
-    "credit_per_batch_query": {
-      "type": "integer"
-    },
     "credit_per_search": {
       "type": "integer"
     },
@@ -3121,7 +3013,6 @@ Schema: `string` (enum `mock`)
     "daily_search_cap",
     "monthly_search_cap",
     "credit_per_search",
-    "credit_per_batch_query",
     "monthly_price_cents"
   ],
   "type": "object"

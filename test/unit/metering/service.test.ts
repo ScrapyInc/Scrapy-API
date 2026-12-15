@@ -57,20 +57,18 @@ function createTier(overrides: Partial<Tier> = {}): Tier {
     dailySearchCap: 10,
     monthlySearchCap: null,
     creditPerSearch: 2,
-    creditPerBatchQuery: 3,
     monthlyPriceCents: 0,
     createdAt: new Date(),
     ...overrides,
   };
 }
 
-test('calculateCost charges per endpoint and batch query count', () => {
+test('calculateCost charges per endpoint', () => {
   const tier = createTier();
-  assert.equal(calculateCost('/v1/search', 1, tier), 2);
-  assert.equal(calculateCost('/v1/chains', 1, tier), 2);
-  assert.equal(calculateCost('/v1/refreshes/:runId', 1, tier), 2);
-  assert.equal(calculateCost('/v1/search/batch', 4, tier), 12);
-  assert.equal(calculateCost('/health/live', 1, tier), 0);
+  assert.equal(calculateCost('/v1/search', tier), 2);
+  assert.equal(calculateCost('/v1/chains', tier), 2);
+  assert.equal(calculateCost('/v1/refreshes/:runId', tier), 2);
+  assert.equal(calculateCost('/health/live', tier), 0);
 });
 
 test('reset boundary and cap remaining respect daily before monthly caps', () => {

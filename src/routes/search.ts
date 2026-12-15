@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 
 import { LOCAL_CATALOG_ADAPTER, type MarketRegistry } from '../contracts/markets.ts';
-import { readSearch, runSearch, type CatalogScope, type CatalogStore } from '../db/catalog.ts';
+import { runSearch, type CatalogScope, type CatalogStore } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
-import { parseBatch, parseSearchCountry, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
+import { parseSearchCountry, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import { createMeteringMiddleware, type MeteringDeps } from '../http/metering-middleware.ts';
 import { createMeteringPostHandler } from '../http/metering-post-handler.ts';
@@ -48,7 +48,7 @@ export function registerSearch(
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
     const result = hybridSearch
-      ? (await guardDatabase(() => hybridSearch([parsed], country, markets.sourcesFor(country))))[0]!
+      ? await guardDatabase(() => hybridSearch(parsed, country, markets.sourcesFor(country)))
       : await guardDatabase(() => runSearch(store, parsed, chainShortlistCap, catalogScope(country, markets)));
     request.observation.resultCount = result.items.length;
     logger.info('search', {
@@ -60,37 +60,6 @@ export function registerSearch(
       [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
     });
     return result.items;
-  });
-
-  app.post('/v1/search/batch', gatedHooks, async (request) => {
-    take(options.rateLimit, 'search');
-    const query = request.query as Record<string, unknown>;
-    rejectUnknownQueryKeys(query, ['country']);
-    const country = parseSearchCountry(query.country, markets);
-    const queries = parseBatch(request.body);
-    request.observation.queryType = 'batch';
-    const started = Date.now();
-    const results = await guardDatabase(() => {
-      if (hybridSearch) return hybridSearch(queries, country, markets.sourcesFor(country));
-      const scope = catalogScope(country, markets);
-      return store.withSnapshot(async (reader) => {
-        const rows = [];
-        for (const entry of queries) {
-          rows.push(await readSearch(reader, entry, chainShortlistCap, scope));
-        }
-        return rows;
-      });
-    });
-    request.observation.resultCount = results.reduce((sum, row) => sum + row.items.length, 0);
-    logger.info('search', {
-      requestId: request.id,
-      queryType: 'batch',
-      country,
-      resultCount: request.observation.resultCount,
-      candidatesScored: results.reduce((sum, row) => sum + row.candidatesScored, 0),
-      [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
-    });
-    return { results: results.map(({ items }, index) => ({ id: queries[index]!.id, items })) };
   });
 }
 

@@ -18,7 +18,6 @@ const tier: Tier = {
   dailySearchCap: 100,
   monthlySearchCap: null,
   creditPerSearch: 5,
-  creditPerBatchQuery: 5,
   monthlyPriceCents: 0,
   createdAt: new Date(),
 };
@@ -81,7 +80,6 @@ function createReply(statusCode: number): { reply: FastifyReply; headers: Record
 function meteringContext(overrides: Partial<MeteringRequestContext> = {}): MeteringRequestContext {
   return {
     cost: 3,
-    queryCount: 1,
     tier,
     userId: 'user-1',
     apiKeyId: 'key-1',

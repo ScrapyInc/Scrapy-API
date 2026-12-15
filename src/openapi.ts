@@ -5,7 +5,7 @@ export function openApiDocument(): Record<string, unknown> {
       title: 'Supermarket API',
       version: '0.1.0',
       description:
-        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, batch search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
+        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
     },
     paths: {
       '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
@@ -20,15 +20,7 @@ export function openApiDocument(): Record<string, unknown> {
           ),
         },
       },
-      '/v1/search/batch': {
-        post: {
-          operationId: 'searchBatch',
-          security: [{ apiKeyAuth: [] }],
-          parameters: [countryParameter],
-          requestBody: batchRequestBody,
-          responses: meteredResponses('Results in request order'),
-        },
-      },
+
       '/v1/refreshes': {
         post: {
           operationId: 'createRefresh',
@@ -845,7 +837,6 @@ export function openApiDocument(): Record<string, unknown> {
             'daily_search_cap',
             'monthly_search_cap',
             'credit_per_search',
-            'credit_per_batch_query',
             'monthly_price_cents',
           ],
           properties: {
@@ -854,7 +845,6 @@ export function openApiDocument(): Record<string, unknown> {
             daily_search_cap: { type: 'integer', nullable: true },
             monthly_search_cap: { type: 'integer', nullable: true },
             credit_per_search: { type: 'integer' },
-            credit_per_batch_query: { type: 'integer' },
             monthly_price_cents: {
               type: 'integer',
               description: 'Monthly subscription price in USD cents',
@@ -1314,38 +1304,6 @@ function meteredResponses(
     '503': { $ref: '#/components/responses/Error' },
   };
 }
-
-const batchRequestBody: OpenApiFragment = {
-  required: true,
-  content: {
-    'application/json': {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['queries'],
-        properties: {
-          queries: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 10,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['id', 'queryType', 'q'],
-              properties: {
-                id: { type: 'string', minLength: 1, maxLength: 64 },
-                queryType: { type: 'string', enum: ['name', 'sku'] },
-                q: { type: 'string', minLength: 1, maxLength: 200 },
-                alternativeQuery: alternativeQuerySchema,
-              },
-              dependentSchemas: { alternativeQuery: { properties: { queryType: { const: 'name' } } } },
-            },
-          },
-        },
-      },
-    },
-  },
-};
 
 const consoleErrors = {
   '400': { $ref: '#/components/responses/Error' },

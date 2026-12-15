@@ -11,7 +11,7 @@ Refresh dispatch payload/locking work is a separate capability. It is listed und
 
 ## 1. Objective
 
-Scrapy-API stops translating database rows into Neuton's legacy `PriceResult` shape. For `GET /v1/search` and `POST /v1/search/batch`, the API:
+Scrapy-API stops translating database rows into Neuton's legacy `PriceResult` shape. For `GET /v1/search`, the API:
 
 1. Retrieves candidates from the scraper-owned `public.products` table.
 2. Converts `pg` rows to `camelCase` keys once, at the repository boundary.
@@ -34,8 +34,7 @@ Success means search works against the scraper's current schema (migrations 001�
 | D2 | Columns are discovered with `SELECT *`; a single denylist is stripped in code. Exposure is fail-open for future columns. |
 | D3 | Internal columns are `run_id`, `updated_at`, `name_tokens`. `normalized_name` is added to the denylist defensively in case the scraper restores it later. |
 | D4 | `subchain_id` and `store_id` stay in the response. |
-| D5 | Both single and batch search use the raw-row shape. |
-| D6 | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields. |
+| D5 | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields. |
 | D7 | Values are DB-native: `text` stays text, `numeric` arrives as a string from `pg`, `integer` as a number, `timestamptz` as an ISO string in JSON. The API does not format money or quantities. |
 | D8 | Exact-name recall uses option B: `lower(btrim(item_name)) = normalizeQuery(query)` in addition to `item_code` equality and `name_tokens` overlap. |
 | D9 | Scrapy-API never issues DDL and never owns migrations: no schema creation, no `db:migrate`. |
@@ -133,22 +132,7 @@ Response is an array of scored rows:
 
 Ordering is unchanged: score descending, then `chainId` ascending, then `itemCode` ascending. Per-chain top-N still applies before the global flatten.
 
-### 5.2 Batch search
-
-Request unchanged. Response:
-
-```json
-{
-  "results": [
-    { "id": "ingredient-1", "items": [ { "score": 9500, "chainId": "shufersal", "...": "..." } ] },
-    { "id": "ingredient-2", "items": [] }
-  ]
-}
-```
-
-Input order, duplicate-id rejection, 1–10 entries, one read snapshot, and all-or-nothing validation are unchanged.
-
-### 5.3 What must never appear
+### 5.2 What must never appear
 
 Contract failures:
 
@@ -319,7 +303,7 @@ src/search/rank.ts           scoring, chunking, top-N, ordering
 src/search/row-result.ts     denylist + { ...row, score } builder
 src/search/score.ts          unchanged scorer
 src/db/catalog.ts            pg reader, camelCase StoredProduct rows
-src/routes/search.ts         single + batch route handlers
+src/routes/search.ts         search route handler
 src/refresh/store.ts         public.* rename only
 test/unit/rows.test.ts       camelCase key conversion tests
 test/unit/row-result.test.ts denylist/score tests
@@ -366,7 +350,6 @@ Unit — `toSearchResult`:
 Contract:
 
 - Single search returns `{ score, ...row }` with camelCase keys and no PascalCase or legacy keys.
-- Batch preserves order, ids, and the same result shape.
 - Zero matches is `200 []`; invalid input is `400`; DB failure is `503`, never an empty success.
 
 Integration (real PostgreSQL, scraper 001–005):
@@ -410,7 +393,7 @@ Never:
 
 ## 12. Success criteria
 
-1. `GET /v1/search` and `POST /v1/search/batch` return flat `{ score, ...row }` objects.
+1. `GET /v1/search` returns flat `{ score, ...row }` objects.
 2. Every response key is the camelCase form of a real `public.products` column, except `score`.
 3. No response key is `snake_case`; no PascalCase or derived legacy key appears.
 4. `runId`, `updatedAt`, `nameTokens`, and `normalizedName` never appear.

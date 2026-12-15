@@ -52,7 +52,6 @@ interface MockTier {
   dailySearchCap: number | null;
   monthlySearchCap: number | null;
   creditPerSearch: number;
-  creditPerBatchQuery: number;
   monthlyPriceCents: number;
   createdAt: Date;
 }
@@ -88,7 +87,6 @@ function createMockPool() {
     dailySearchCap: 100,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 0,
     createdAt: new Date(),
   });
@@ -136,7 +134,6 @@ function createMockPool() {
       daily_search_cap: tier.dailySearchCap,
       monthly_search_cap: tier.monthlySearchCap,
       credit_per_search: tier.creditPerSearch,
-      credit_per_batch_query: tier.creditPerBatchQuery,
       monthly_price_cents: tier.monthlyPriceCents,
       created_at: tier.createdAt,
     };

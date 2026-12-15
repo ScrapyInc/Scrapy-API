@@ -36,7 +36,7 @@ function createHarness(t: TestContext, tier: PaddlePaidTier = 'paid_starter', pa
   const tiers: Tier[] = [
     { id: 'paid_starter', name: 'Starter', dailySearchCap: 1_000, monthlyPriceCents: 1000 },
     { id: 'paid_pro', name: 'Pro', dailySearchCap: null, monthlyPriceCents: 8000 },
-  ].map((row) => ({ ...row, monthlySearchCap: null, creditPerSearch: 1, creditPerBatchQuery: 1, createdAt: NOW }));
+  ].map((row) => ({ ...row, monthlySearchCap: null, creditPerSearch: 1, createdAt: NOW }));
   const reader = {
     findUserById: async () => ({ ...user, tierId: fixture.user.tierId }),
     findAllTiers: async () => tiers,
