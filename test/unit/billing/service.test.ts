@@ -19,7 +19,6 @@ const TIERS: Tier[] = [
     dailySearchCap: 100,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 0,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
@@ -29,7 +28,6 @@ const TIERS: Tier[] = [
     dailySearchCap: 10000,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 1000,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
@@ -39,7 +37,6 @@ const TIERS: Tier[] = [
     dailySearchCap: null,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 8000,
     createdAt: new Date('2026-01-01T00:00:00Z'),
   },
@@ -159,7 +156,7 @@ test('getTiers returns the database tier catalog with caps intact', async () => 
       ['paid_pro', null, null],
     ]
   );
-  assert.ok(tiers.every((tier) => tier.creditPerSearch === 1 && tier.creditPerBatchQuery === 1));
+  assert.ok(tiers.every((tier) => tier.creditPerSearch === 1));
 });
 
 test('topUpCredits adds the pack credits to the current balance', async () => {

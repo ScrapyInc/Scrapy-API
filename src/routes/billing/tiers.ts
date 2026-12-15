@@ -13,7 +13,6 @@ function toTierResponse(tier: Tier) {
     daily_search_cap: tier.dailySearchCap,
     monthly_search_cap: tier.monthlySearchCap,
     credit_per_search: tier.creditPerSearch,
-    credit_per_batch_query: tier.creditPerBatchQuery,
     monthly_price_cents: tier.monthlyPriceCents,
   };
 }

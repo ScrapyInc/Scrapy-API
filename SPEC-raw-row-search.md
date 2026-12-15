@@ -34,8 +34,7 @@ Success means search works against the scraper's current schema (migrations 001â
 | D2 | Columns are discovered with `SELECT *`; a single denylist is stripped in code. Exposure is fail-open for future columns. |
 | D3 | Internal columns are `run_id`, `updated_at`, `name_tokens`. `normalized_name` is added to the denylist defensively in case the scraper restores it later. |
 | D4 | `subchain_id` and `store_id` stay in the response. |
-| D5 | Both single and batch search use the raw-row shape. |
-| D6 | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields. |
+| D5 | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields. |
 | D7 | Values are DB-native: `text` stays text, `numeric` arrives as a string from `pg`, `integer` as a number, `timestamptz` as an ISO string in JSON. The API does not format money or quantities. |
 | D8 | Exact-name recall uses option B: `lower(btrim(item_name)) = normalizeQuery(query)` in addition to `item_code` equality and `name_tokens` overlap. |
 | D9 | Scrapy-API never issues DDL and never owns migrations: no schema creation, no `db:migrate`. |

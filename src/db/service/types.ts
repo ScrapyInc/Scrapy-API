@@ -71,7 +71,6 @@ export interface Tier {
   dailySearchCap: number | null;
   monthlySearchCap: number | null;
   creditPerSearch: number;
-  creditPerBatchQuery: number;
   monthlyPriceCents: number;
   createdAt: Date;
 }

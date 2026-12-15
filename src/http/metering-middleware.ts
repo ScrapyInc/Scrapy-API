@@ -5,7 +5,6 @@ import { createServiceStore } from '../db/service/index.ts';
 import type { RedisInstance } from '../db/redis.ts';
 import type { Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
-import { parseBatch } from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import {
   calculateCost,
@@ -25,7 +24,6 @@ export interface MeteringDeps {
 
 export interface MeteringRequestContext {
   cost: number;
-  queryCount: number;
   tier: Tier;
   userId: string;
   apiKeyId: string;
@@ -73,10 +71,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     const balance = await store.withSnapshot((reader) => reader.getCreditBalance(apiKeyUser.id));
     const currentBalance = balance?.balance ?? 0;
     const endpoint = request.routeOptions?.url ?? request.url;
-    const queryCount = endpoint === '/v1/search/batch'
-      ? parseBatch(request.body).length
-      : 1;
-    const cost = calculateCost(endpoint, queryCount, tier);
+    const cost = calculateCost(endpoint, tier);
 
     // One timestamp for both the reservation and any release, so a failure that
     // crosses a UTC window boundary cannot release the wrong bucket.
@@ -147,7 +142,6 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     reply.header('x-credits-remaining', String(credits.creditsRemaining));
     request.metering = {
       cost,
-      queryCount,
       tier,
       userId: apiKeyUser.id,
       apiKeyId: apiKeyUser.apiKeyId,

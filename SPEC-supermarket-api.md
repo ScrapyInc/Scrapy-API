@@ -9,7 +9,7 @@ Give Neuton's backend trustworthy sampled retail price estimates for ingredient/
 
 Serve ten chains: shufersal, carrefour, rami-levy, yochananof, osher-ad, victory, mahsanei-hashuk, hatzi-hinam, tiv-taam, keshet-teamim. Each daily ingestion randomly samples three branches anew, with bounded replacement attempts, and persists only a per-product/per-chain mean and metadata. A product may have only one contributing branch. The API must describe these as estimates, not guaranteed chain prices or stock availability.
 
-Required capabilities: single name or exact-code search, batch search capped at ten, one qualifying result per chain by default and up to ten, refresh dispatch and status, and stale-data visibility on returned products. No search filters beyond query type/text and per-chain limit. No per-chain coverage summary in search responses. No matches returns arrays, never strings or null.
+Required capabilities: single name or exact-code search, one qualifying result per chain by default and up to ten, refresh dispatch and status, and stale-data visibility on returned products. No search filters beyond query type/text and per-chain limit. No per-chain coverage summary in search responses. No matches returns arrays, never strings or null.
 
 ## 2. Architecture and technologies
 
@@ -33,7 +33,7 @@ Observed baseline: exact barcode score 10000; exact name score 9500; token overl
 
 Name searches use existing scoring. SKU searches are exact string equality only, no name fallback or leading-zero removal. Internal codes remain scoped to chain in output; a cross-chain exact-code query may legitimately return unrelated products sharing an internal code. Do not treat their averages as a single global product.
 
-Search responses are owned by `SPEC-raw-row-search.md` since 2026-11-01. `GET /v1/search` and `POST /v1/search/batch` return each scored product as a flat object: the full `public.products` row converted to camelCase, minus the internal columns `runId`, `updatedAt`, `nameTokens`, and `normalizedName`, plus `score`. There is no legacy `ProductResult` envelope. `ItemCode`, `ItemName`, and `ItemPrice` no longer exist; the raw columns arrive as `itemCode`, `itemName`, and `itemPrice`. The consumer owns semantic mapping and unit conversion.
+Search responses are owned by `SPEC-raw-row-search.md` since 2026-11-01. `GET /v1/search` returns each scored product as a flat object: the full `public.products` row converted to camelCase, minus the internal columns `runId`, `updatedAt`, `nameTokens`, and `normalizedName`, plus `score`. There is no legacy `ProductResult` envelope. `ItemCode`, `ItemName`, and `ItemPrice` no longer exist; the raw columns arrive as `itemCode`, `itemName`, and `itemPrice`. The consumer owns semantic mapping and unit conversion.
 
 Values are database-native: `text` stays text, `numeric` arrives as a string from `pg`, `integer` as a number, `timestamptz` as an ISO string. The API does not format money or derive comparison fields; `unitOfMeasure` and `unitOfMeasurePrice` are stored XML values, not computed ones. `subchainId` and `storeId` are returned because they are part of the row.
 
@@ -52,28 +52,6 @@ All endpoints use HTTPS, `/v1` prefix except minimal health endpoints, JSON, cam
 - Search every configured chain with available data; no client chain/brand/package filters.
 - 200 body: `SearchResult[]` (`{ score, ...row }`); zero qualifying matches returns `[]`.
 - Select top N within each chain; flatten results ordered score descending, then chain ID and item code ascending for stable ties. Maximum 100 results. Scores are not price ranking.
-
-### Batch search
-
-`POST /v1/search/batch?limitPerChain=1`
-```json
-{
-  "queries": [
-    {"id": "ingredient-1", "queryType": "name", "q": "milk"},
-    {"id": "ingredient-2", "queryType": "sku", "q": "7290000000000"}
-  ]
-}
-```
-```json
-{
-  "results": [
-    {"id": "ingredient-1", "items": []},
-    {"id": "ingredient-2", "items": []}
-  ]
-}
-```
-
-1..10 query entries, unique nonempty IDs up to 64 characters. Preserve input order and IDs. Limit is request-wide, same validation as single search. Duplicate query texts are allowed and may share computation. Validate the entire batch before work; invalid entry rejects request with 400 and field path. A backend failure returns an error for the request, never false empty matches. Use bounded database concurrency, initially 2, and one consistent PostgreSQL read snapshot for the whole batch. No background batch jobs or batch polling in v1.
 
 ### Refresh trigger
 
@@ -123,13 +101,13 @@ Do not impose an arbitrary SQL LIMIT before TypeScript scoring: it can discard t
 
 After scoring, enforce strict threshold and per-chain limit, then deterministic ordering. Test the optimized path against exhaustive scoring of fixture catalogs over Hebrew text, punctuation, numbers, short words, manufacturer terms, and missing terms. No silently weaker matching to fit a latency budget.
 
-Initial engineering targets, to validate on actual free infrastructure: warm single-search p95 <=2 seconds and ten-query batch <=10 seconds on a representative seeded catalog. Exclude cold start from warm latency metrics and report it separately. Query DB timeout 15 seconds, endpoint processing budget 30 seconds initially. Fail explicitly on timeout; do not return a falsely complete truncated result set. If benchmarks fail, report measurements and optimize indexing/processing before changing business semantics.
+Initial engineering targets, to validate on actual free infrastructure: warm single-search p95 <=2 seconds on a representative seeded catalog. Exclude cold start from warm latency metrics and report it separately. Query DB timeout 15 seconds, endpoint processing budget 30 seconds initially. Fail explicitly on timeout; do not return a falsely complete truncated result set. If benchmarks fail, report measurements and optimize indexing/processing before changing business semantics.
 
 ## 6. Operational safety
 
 No HTTP API keys in this version. Search, refresh, and status routes are not gated by a bearer credential. Disable browser CORS by default; Neuton calls server-to-server. Never put secrets in URLs.
 
-Use one `DATABASE_URL` for catalog reads and refresh control. Do not create separate search, control, or ingestion database roles. Do not expose that URL to clients. Use a small pool compatible with Supabase's connection allowance, and validate transaction behavior and SSL verification. Parameterize all queries, bound inputs, sanitize logs. Rate limits are configurable initial defaults: 60 search requests/minute and 5 refresh triggers/minute for the process; batch body cap remains ten. These are guardrails, not paid quotas, and must be load-tested with Neuton.
+Use one `DATABASE_URL` for catalog reads and refresh control. Do not create separate search, control, or ingestion database roles. Do not expose that URL to clients. Use a small pool compatible with Supabase's connection allowance, and validate transaction behavior and SSL verification. Parameterize all queries, bound inputs, sanitize logs. Rate limits are configurable initial defaults: 60 search requests/minute and 5 refresh triggers/minute for the process. These are guardrails, not paid quotas, and must be load-tested with Neuton.
 
 HTTP handlers call transport-independent search and refresh services. Public customer keys, quota accounting, payment authorization, and MCP are out of scope. Do not add 401/403 credential checks, fake 402 responses, wallet handling, payment code, or a dormant MCP server.
 
@@ -199,11 +177,11 @@ The snippet communicates boundaries, not an instruction to collect the full data
 
 Unit tests: unchanged scorer golden outputs, strict threshold, token normalization, exact SKU semantics, stable sorting, top-N per chain, camelCase key conversion, the raw-row denylist, and input validation. Fixtures must include Hebrew names; unit conversion is no longer an API concern.
 
-Contract tests: default one/result-per-chain, limit 1..10, batch 1..10, duplicate IDs rejected, empty successful results as arrays, all/selected refresh bodies, zero matches vs DB failure, error shapes, and sanitized status.
+Contract tests: default one/result-per-chain, limit 1..10, duplicate IDs rejected, empty successful results as arrays, all/selected refresh bodies, zero matches vs DB failure, error shapes, and sanitized status.
 
 Real PostgreSQL tests: candidate results equal exhaustive baseline, stable read snapshot while importer replaces catalogs, concurrent refresh conflicts, all-or-nothing lease acquisition, duplicate workflow delivery, dispatch uncertainty and expiry, fencing against late workers. Mock GitHub HTTP boundaries; one opt-in deployment smoke validates actual dispatch without coupling ordinary tests to external portals.
 
-End-to-end: daily or manual run publishes rows into `public.products`; the API returns the stored row fields unchanged plus `score`; absent products disappear; zero-success chain retains old products; all queries retain original scoring. Load test representative catalog and worst allowed batch, record storage including indexes and staging headroom under Supabase free limits. Do not claim production readiness solely from mocked tests.
+End-to-end: daily or manual run publishes rows into `public.products`; the API returns the stored row fields unchanged plus `score`; absent products disappear; zero-success chain retains old products; all queries retain original scoring. Load test representative catalog, record storage including indexes and staging headroom under Supabase free limits. Do not claim production readiness solely from mocked tests.
 
 ## 10. Implementation plan
 
@@ -211,10 +189,10 @@ End-to-end: daily or manual run publishes rows into `public.products`; the API r
 2. Extract the existing scorer and normalization into pure modules with golden tests; define the raw scored-row contract with a single internal-column denylist. Gate: representative original and extracted scores are identical.
 3. Read the scraper-owned `public.products` schema; implement pooled access and exact SKU lookup. Gate: real PostgreSQL integration against the scraper's migrations passes.
 4. Implement recall-preserving name candidate retrieval, chunked scoring, stable top-N, and freshness. Gate: compare against exhaustive baseline over fixture catalogs; no arbitrary pre-scoring truncation.
-5. Add single/batch routes, validation, error shapes, and limits. Gate: contract tests for ten-query cap and all empty-result behavior pass.
+5. Add single search route, validation, error shapes, and limits. Gate: contract tests for limit 1..10 and all empty-result behavior pass.
 6. Implement manual refresh controller, atomic admission, dispatch correlation, uncertainty recovery, and protected status. Reuse companion lease protocol. Gate: concurrency, timeout, and late-worker tests pass.
 7. Add observability, health checks, OpenAPI, Render configuration, and secret setup documentation. Gate: deployment smoke and warm/cold performance measurements.
-8. Integrate both services in a controlled environment and measure free-tier resource fit. Document Neuton client migration separately: new endpoint, batch chunk size ten, explicit queryType, cold-start timeout/retries, and response adapter. Existing Neuton production integration requires its own authorized change.
+8. Integrate both services in a controlled environment and measure free-tier resource fit. Document Neuton client migration separately: new endpoint, explicit queryType, cold-start timeout/retries, and response adapter. Existing Neuton production integration requires its own authorized change.
 
 ## 11. Boundaries and remaining gates
 

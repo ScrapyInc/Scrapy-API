@@ -62,7 +62,7 @@ function appFor(rows: StoredProduct[], fail = false) {
   return buildApp({ config: config(), logger, catalog: memory(rows, fail), searchConfig, now: () => NOW });
 }
 
-test('hybrid search shares a batch snapshot and reranks scoped keyword and vector candidates', async () => {
+test('hybrid search shares a single snapshot and reranks scoped keyword and vector candidates', async () => {
   const keyword = { ...product('shufersal', '0123', 'oat milk'), countryCode: 'IL' };
   const semantic = { ...product('shufersal', 'second', 'barista drink'), countryCode: 'IL' };
   let snapshot = false;
@@ -109,23 +109,13 @@ test('hybrid search shares a batch snapshot and reranks scoped keyword and vecto
     },
   });
   try {
-    const batch = await app.inject({
-      method: 'POST', url: '/v1/search/batch?country=il',
-      payload: { queries: [
-        { id: 'name', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
-        { id: 'sku', queryType: 'sku', q: '0123' },
-      ] },
-    });
-    assert.equal(batch.statusCode, 200);
-    assert.equal(snapshotCount, 1);
-    assert.deepEqual(remotePhrases, ['oat milk', 'milk']);
-    assert.deepEqual(batch.json().results.map((entry: { id: string; items: StoredProduct[] }) =>
-      [entry.id, entry.items.map(({ itemCode, score }) => [itemCode, score])]), [
-      ['name', [['second', 3], ['0123', 1]]], ['sku', [['0123', 10000]]],
-    ]);
     const single = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk&alternativeQuery=milk');
     assert.equal(single.statusCode, 200);
-    assert.deepEqual(single.json(), batch.json().results[0].items);
+    assert.equal(snapshotCount, 1);
+    assert.deepEqual(remotePhrases, ['oat milk', 'milk']);
+    assert.deepEqual(single.json().map(({ itemCode, score }: { itemCode: string; score: number }) => [itemCode, score]), [
+      ['second', 3], ['0123', 1],
+    ]);
   } finally {
     await app.close();
   }
@@ -192,24 +182,21 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   const app = buildApp({ config: config(), logger, catalog: store, searchConfig: { ...searchConfig, markets, hybridSearch } });
   t.after(() => app.close());
 
-  const mixed = await app.inject({
-    method: 'POST', url: '/v1/search/batch?country=es',
-    payload: { queries: [{ id: 'recipe', queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, ...skuBatch.queries] },
-  });
-  assert.equal(mixed.statusCode, 200);
-  const { results } = mixed.json();
-  assert.deepEqual(results.map(({ id }: { id: string }) => id), ['recipe', 'receipt-line']);
-  assert.deepEqual(results[0].items[0], {
-    chainId: 'carrefour-es', countryCode: 'ES', itemCode: '00123',
-    itemName: 'live oat milk', itemPrice: '3.00', currency: 'EUR', score: 4,
-  });
-  assert.deepEqual(results[0].items.map(({ itemCode }: { itemCode: string }) => itemCode), ['00123', '00234']);
+  const single = await app.inject('/v1/search?country=es&queryType=name&q=oat%20milk&alternativeQuery=milk');
+  assert.equal(single.statusCode, 200);
+  const items = single.json();
+  assert.equal(items[0].chainId, 'carrefour-es');
+  assert.equal(items[0].countryCode, 'ES');
+  assert.equal(items[0].itemCode, '00123');
+  assert.equal(items[0].itemName, 'live oat milk');
+  assert.equal(items[0].itemPrice, '3.00');
+  assert.equal(items[0].currency, 'EUR');
+  assert.equal(items[0].score, 4);
+  assert.deepEqual(items.map(({ itemCode }: { itemCode: string }) => itemCode), ['00123', '00234']);
   assert.deepEqual(rerankInputSizes, [4]);
-  assert.equal(results[1].items[0]?.score, 10000);
-  assert.equal(results[1].items[0]?.itemName, 'catalog oat milk');
   assert.equal(snapshots, 1);
   assert.deepEqual(calls, [
-    'vector:ES:oat milk', 'vector:ES:milk', 'live:ES:name:oat milk', 'live:ES:name:milk', 'rerank', 'live:ES:sku:00123',
+    'vector:ES:oat milk', 'vector:ES:milk', 'live:ES:name:oat milk', 'live:ES:name:milk', 'rerank',
   ]);
 
   calls.length = 0;
@@ -290,50 +277,6 @@ test('single search returns flat scored rows with camelCase columns', async () =
   await app.close();
 });
 
-test('batch preserves order, rejects duplicate ids, and fails closed on a database error', async () => {
-  const app = appFor([product('shufersal', '7290000000000', 'חלב')]);
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/search/batch?country=IL',
-    payload: {
-      queries: [
-        { id: 'ingredient-1', queryType: 'name', q: 'אין מוצר' },
-        { id: 'ingredient-2', queryType: 'sku', q: '7290000000000' },
-      ],
-    },
-  });
-  assert.equal(response.statusCode, 200);
-  const body = response.json<{ results: Array<{ id: string; items: Array<Record<string, unknown>> }> }>();
-  assert.deepEqual(body.results.map((row) => row.id), ['ingredient-1', 'ingredient-2']);
-  assert.deepEqual(body.results[0]?.items, []);
-  assert.equal(body.results[1]?.items.length, 1);
-  assert.equal(body.results[1]?.items[0]?.score, 10000);
-  assert.equal(body.results[1]?.items[0]?.itemCode, '7290000000000');
-  assert.equal(body.results[1]?.items[0] !== undefined && 'runId' in body.results[1].items[0], false);
-
-  const duplicate = await app.inject({
-    method: 'POST',
-    url: '/v1/search/batch?country=IL',
-    payload: {
-      queries: [
-        { id: 'same', queryType: 'name', q: 'חלב' },
-        { id: 'same', queryType: 'sku', q: '1' },
-      ],
-    },
-  });
-  assert.equal(duplicate.statusCode, 400);
-
-  const broken = appFor([], true);
-  const failure = await broken.inject({ method: 'GET', url: '/v1/search?country=IL&queryType=sku&q=1' });
-  assert.equal(failure.statusCode, 503);
-  assert.deepEqual(failure.json<{ error: { message: string } }>().error, {
-    code: 'UNAVAILABLE',
-    message: 'Database unavailable',
-  });
-  await app.close();
-  await broken.close();
-});
-
 test('search rate limit does not require a bearer token', async () => {
   const clock = 0;
   const logger = createLoggerFactory({
@@ -400,8 +343,6 @@ function scopedApp(catalog: CatalogStore) {
   return buildApp({ config: config(), logger, catalog, searchConfig, now: () => NOW });
 }
 
-const skuBatch = { queries: [{ id: 'receipt-line', queryType: 'sku', q: '00123' }] };
-
 test('scoped search rejects invalid markets and variants before opening a snapshot', async (t) => {
   let snapshots = 0;
   const app = scopedApp({
@@ -414,37 +355,25 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
 
   for (const suffix of ['', '&country=', '&country=ESP', '&country=I%C4%B1', '&country=IL&country=IL']) {
     const single = await app.inject('/v1/search?queryType=sku&q=00123' + suffix);
-    const batch = await app.inject({
-      method: 'POST',
-      url: '/v1/search/batch' + suffix.replace(/^&/, '?'),
-      payload: skuBatch,
-    });
-    for (const response of [single, batch]) {
-      assert.equal(response.statusCode, 400);
-      assert.deepEqual(response.json().error.details, [{ path: 'country' }]);
-    }
+    assert.equal(single.statusCode, 400);
+    assert.deepEqual(single.json().error.details, [{ path: 'country' }]);
   }
 
-  for (const response of [
-    await app.inject('/v1/search?queryType=sku&q=00123&country=us'),
-    await app.inject({ method: 'POST', url: '/v1/search/batch?country=US', payload: skuBatch }),
-  ]) {
-    assert.equal(response.statusCode, 400);
-    assert.deepEqual(response.json().error, {
-      code: 'UNSUPPORTED_COUNTRY',
-      message: 'Country is not supported',
-      supportedCountries: ['ES', 'IL'],
-    });
-    assert.equal(response.headers['x-request-id'], response.json().requestId);
-  }
+  const response = await app.inject('/v1/search?queryType=sku&q=00123&country=us');
+  assert.equal(response.statusCode, 400);
+  assert.deepEqual(response.json().error, {
+    code: 'UNSUPPORTED_COUNTRY',
+    message: 'Country is not supported',
+    supportedCountries: ['ES', 'IL'],
+  });
+  assert.equal(response.headers['x-request-id'], response.json().requestId);
 
   const override = await app.inject({
-    method: 'POST',
-    url: '/v1/search/batch?country=IL',
-    payload: { queries: [{ ...skuBatch.queries[0], country: 'ES' }] },
+    method: 'GET',
+    url: '/v1/search?country=IL&queryType=sku&q=00123&country=ES',
   });
   assert.equal(override.statusCode, 400);
-  assert.deepEqual(override.json().error.details, [{ path: 'queries.0.country' }]);
+  assert.deepEqual(override.json().error.details, [{ path: 'country' }]);
 
   for (const [url, path] of [
     ['/v1/search?country=IL&queryType=sku&q=00123&alternativeQuery=123', 'alternativeQuery'],
@@ -458,7 +387,7 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
   assert.equal(snapshots, 0);
 });
 
-test('single and batch send canonical country and exact SKU to the same scoped reader', async (t) => {
+test('single search sends canonical country and exact SKU to the scoped reader', async (t) => {
   const calls: Array<[string, CatalogScope]> = [];
   const app = scopedApp({
     async withSnapshot(fn) {
@@ -478,28 +407,18 @@ test('single and batch send canonical country and exact SKU to the same scoped r
 
   for (const country of ['IL', 'il', 'Il', 'iL']) {
     const single = await app.inject(`/v1/search?queryType=sku&q=00123&country=${country}`);
-    const batch = await app.inject({
-      method: 'POST',
-      url: `/v1/search/batch?country=${country}`,
-      payload: { queries: [...skuBatch.queries, { id: 'no-match', queryType: 'sku', q: '123' }] },
-    });
     assert.equal(single.statusCode, 200);
-    assert.equal(batch.statusCode, 200);
     assert.equal(single.json()[0]?.countryCode, 'IL');
     assert.equal(single.json()[0]?.itemCode, '00123');
-    assert.deepEqual(batch.json().results, [
-      { id: 'receipt-line', items: single.json() },
-      { id: 'no-match', items: [] },
-    ]);
   }
   for (const [code, scope] of calls) {
     assert.ok(code === '00123' || code === '123');
     assert.deepEqual(scope, { country: 'IL', chainIds: ['carrefour'] });
   }
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 4);
 });
 
-test('scoped name search keeps primary and alternative phrases in one batch snapshot', async (t) => {
+test('scoped name search keeps primary and alternative phrases in one snapshot', async (t) => {
   let snapshots = 0;
   const phrases: string[] = [];
   const app = scopedApp({
@@ -518,19 +437,13 @@ test('scoped name search keeps primary and alternative phrases in one batch snap
   });
   t.after(() => app.close());
   const response = await app.inject({
-    method: 'POST',
-    url: '/v1/search/batch?country=ES',
-    payload: {
-      queries: [
-        { id: 'receipt', queryType: 'name', q: 'OTLY BRST 1L', alternativeQuery: 'oat milk' },
-        { id: 'recipe', queryType: 'name', q: 'unsweetened oat milk', alternativeQuery: 'unsweetened oat milk' },
-      ],
-    },
+    method: 'GET',
+    url: '/v1/search?country=ES&queryType=name&q=OTLY%20BRST%201L&alternativeQuery=oat%20milk',
   });
   assert.equal(response.statusCode, 200);
   assert.equal(snapshots, 1);
-  assert.deepEqual(phrases, ['OTLY BRST 1L', 'oat milk', 'unsweetened oat milk']);
-  assert.equal(response.json().results[0]?.items[0]?.countryCode, 'ES');
+  assert.deepEqual(phrases, ['OTLY BRST 1L', 'oat milk']);
+  assert.equal(response.json()[0]?.countryCode, 'ES');
 });
 
 test('scoped OpenAPI publishes required country and the supported-market error', async (t) => {
@@ -540,21 +453,17 @@ test('scoped OpenAPI publishes required country and the supported-market error',
   assert.equal(response.statusCode, 200);
   const document = response.json();
   const single = document.paths['/v1/search'].get;
-  const batch = document.paths['/v1/search/batch'].post;
   assert.deepEqual(single.parameters.map((parameter: { name: string }) => parameter.name), [
     'queryType', 'q', 'country', 'alternativeQuery',
   ]);
   assert.equal(single.parameters[2].required, true);
-  assert.deepEqual(batch.parameters, [single.parameters[2]]);
-  const batchSchema = batch.requestBody.content['application/json'].schema;
-  assert.equal(batchSchema.properties.queries.items.properties.alternativeQuery.type, 'string');
   assert.equal(document.components.schemas.Error.properties.error.properties.supportedCountries.type, 'array');
 });
 
 test('a scoped catalog failure returns 503 and leaves the supported market list intact', async (t) => {
   const app = scopedApp(memory([], true));
   t.after(() => app.close());
-  const failure = await app.inject({ method: 'POST', url: '/v1/search/batch?country=ES', payload: skuBatch });
+  const failure = await app.inject({ method: 'GET', url: '/v1/search?country=ES&queryType=sku&q=00123' });
   assert.equal(failure.statusCode, 503);
   const unsupported = await app.inject('/v1/search?country=US&queryType=sku&q=00123');
   assert.deepEqual(unsupported.json().error.supportedCountries, ['ES', 'IL']);

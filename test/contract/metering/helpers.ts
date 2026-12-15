@@ -32,7 +32,6 @@ export interface MeteringHarness {
     dailySearchCap: number | null;
     monthlySearchCap?: number | null;
     creditPerSearch: number;
-    creditPerBatchQuery: number;
   }): Promise<string>;
   assignTier(userId: string, tierId: string): Promise<void>;
   setBalance(userId: string, balance: number): Promise<void>;
@@ -136,20 +135,18 @@ export async function createHarness(): Promise<MeteringHarness> {
       tierCounter += 1;
       const id = `${TIER_PREFIX}${process.pid}_${tierCounter}`;
       await servicePool.query(
-        `INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET
            daily_search_cap = EXCLUDED.daily_search_cap,
            monthly_search_cap = EXCLUDED.monthly_search_cap,
-           credit_per_search = EXCLUDED.credit_per_search,
-           credit_per_batch_query = EXCLUDED.credit_per_batch_query`,
+           credit_per_search = EXCLUDED.credit_per_search`,
         [
           id,
           `Test ${id}`,
           options.dailySearchCap,
           options.monthlySearchCap ?? null,
           options.creditPerSearch,
-          options.creditPerBatchQuery,
         ]
       );
       return id;

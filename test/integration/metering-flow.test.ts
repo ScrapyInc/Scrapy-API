@@ -156,13 +156,12 @@ before(async () => {
 
   servicePool = createServicePool(serviceUrl, 15_000);
   await servicePool.query(
-    `INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
-     VALUES ($1, $2, 2, NULL, 3, 2)
+    `INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search)
+     VALUES ($1, $2, 2, NULL, 3)
      ON CONFLICT (id) DO UPDATE SET
        daily_search_cap = EXCLUDED.daily_search_cap,
        monthly_search_cap = EXCLUDED.monthly_search_cap,
-       credit_per_search = EXCLUDED.credit_per_search,
-       credit_per_batch_query = EXCLUDED.credit_per_batch_query`,
+       credit_per_search = EXCLUDED.credit_per_search`,
     [TIER_ID, 'Integration metering']
   );
 

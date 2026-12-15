@@ -87,7 +87,6 @@ function fakeServicePool(): pg.Pool {
             daily_search_cap: null,
             monthly_search_cap: null,
             credit_per_search: 5,
-            credit_per_batch_query: 5,
             created_at: now,
           }],
         };

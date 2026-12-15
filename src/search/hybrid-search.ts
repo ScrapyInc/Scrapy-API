@@ -27,10 +27,10 @@ interface SearchOutcome {
 
 export function createHybridSearch(options: HybridOptions) {
   return async (
-    queries: readonly SearchQuery[],
+    query: SearchQuery,
     country: CatalogScope['country'],
     sources: readonly SourceBinding[],
-  ): Promise<SearchOutcome[]> => {
+  ): Promise<SearchOutcome> => {
     const chainIds = new Set<string>();
     const liveSources = [];
     for (const source of sources) {
@@ -49,7 +49,7 @@ export function createHybridSearch(options: HybridOptions) {
     const vectorLists = new Map<string, VectorHit[]>();
     const searchVectors = options.searchVectors;
     if (searchVectors && chainIds.size > 0) {
-      const phrases = new Set(queries.filter(({ queryType }) => queryType === 'name').flatMap(searchPhrases));
+      const phrases = query.queryType === 'name' ? searchPhrases(query) : [];
       for (const phrase of phrases) {
         const hits = await upstream('semantic', scope, () => searchVectors(phrase, scope.country));
         vectorLists.set(phrase, hits);
@@ -57,52 +57,42 @@ export function createHybridSearch(options: HybridOptions) {
     }
 
     const localLists = chainIds.size > 0 ? await options.catalog.withSnapshot(async (reader) => {
-      const entries: CandidateRow[][][] = [];
-      for (const query of queries) {
-        if (query.queryType === 'sku') {
-          const rows = await reader.findBySku(query.q, scope);
-          entries.push([rows.map(localRow)]);
-          continue;
-        }
-        const lists: CandidateRow[][] = [];
-        for (const { phrase, hits } of await readRankedKeywordLists(reader, query, scope)) {
-          lists.push(hits.map(({ product }) => localRow(product)));
-          const ids = vectorLists.get(phrase)?.map(({ documentId }) => documentId);
-          if (ids?.length) lists.push((await reader.findByDocumentIds(ids, scope)).map(localRow));
-        }
-        entries.push(lists);
+      if (query.queryType === 'sku') {
+        const rows = await reader.findBySku(query.q, scope);
+        return [rows.map(localRow)];
       }
-      return entries;
+      const lists: CandidateRow[][] = [];
+      for (const { phrase, hits } of await readRankedKeywordLists(reader, query, scope)) {
+        lists.push(hits.map(({ product }) => localRow(product)));
+        const ids = vectorLists.get(phrase)?.map(({ documentId }) => documentId);
+        if (ids?.length) lists.push((await reader.findByDocumentIds(ids, scope)).map(localRow));
+      }
+      return lists;
     }) : [];
 
-    const results: SearchOutcome[] = [];
+    const lists = localLists;
+    const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
     const liveLists = new Map<string, CandidateRow[]>();
-    for (const [index, query] of queries.entries()) {
-      const lists = localLists[index] ?? [];
-      const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
-      for (const [sourceIndex, { id, adapter }] of liveSources.entries()) {
-        for (const q of phrases) {
-          const cacheKey = JSON.stringify([id, query.queryType, q]);
-          let rows = liveLists.get(cacheKey);
-          if (!rows) {
-            rows = await upstream(id, scope, () =>
-              readLiveCandidates(adapter, id, sourceIndex + 1, { queryType: query.queryType, q }, country));
-            liveLists.set(cacheKey, rows);
-          }
-          lists.push(rows);
+    for (const [sourceIndex, { id, adapter }] of liveSources.entries()) {
+      for (const q of phrases) {
+        const cacheKey = JSON.stringify([id, query.queryType, q]);
+        let rows = liveLists.get(cacheKey);
+        if (!rows) {
+          rows = await upstream(id, scope, () =>
+            readLiveCandidates(adapter, id, sourceIndex + 1, { queryType: query.queryType, q }, country));
+          liveLists.set(cacheKey, rows);
         }
+        lists.push(rows);
       }
-      const candidatesScored = lists.reduce((sum, list) => sum + list.length, 0);
-      if (query.queryType === 'sku') {
-        results.push({ items: exactSkuResults(lists, query.q), candidatesScored });
-        continue;
-      }
-      const fused = fuseRankedLists(lists, options.chainCap);
-      const shortlist = selectRerankRows(fused, options.rerankCap);
-      const items = await upstream('rerank', scope, () => rerankProducts(shortlist, query, options.rerank));
-      results.push({ items: items.slice(0, options.resultLimit), candidatesScored });
     }
-    return results;
+    const candidatesScored = lists.reduce((sum, list) => sum + list.length, 0);
+    if (query.queryType === 'sku') {
+      return { items: exactSkuResults(lists, query.q), candidatesScored };
+    }
+    const fused = fuseRankedLists(lists, options.chainCap);
+    const shortlist = selectRerankRows(fused, options.rerankCap);
+    const items = await upstream('rerank', scope, () => rerankProducts(shortlist, query, options.rerank));
+    return { items: items.slice(0, options.resultLimit), candidatesScored };
   };
 
   async function upstream<T extends readonly unknown[]>(

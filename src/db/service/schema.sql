@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS tiers (
   daily_search_cap INTEGER,           -- null = unlimited
   monthly_search_cap INTEGER,         -- null = unlimited
   credit_per_search INTEGER NOT NULL DEFAULT 1,
-  credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
   monthly_price_cents INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -184,17 +183,16 @@ CREATE TABLE IF NOT EXISTS sandbox_payments (
 );
 
 -- Seed tiers
-INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query, monthly_price_cents)
+INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, monthly_price_cents)
 VALUES
-  ('free', 'Free', 100, NULL, 1, 1, 0),
-  ('paid_starter', 'Starter', 10000, NULL, 1, 1, 1000),
-  ('paid_pro', 'Pro', NULL, NULL, 1, 1, 8000)
+  ('free', 'Free', 100, NULL, 1, 0),
+  ('paid_starter', 'Starter', 10000, NULL, 1, 1000),
+  ('paid_pro', 'Pro', NULL, NULL, 1, 8000)
 ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
   daily_search_cap = EXCLUDED.daily_search_cap,
   monthly_search_cap = EXCLUDED.monthly_search_cap,
   credit_per_search = EXCLUDED.credit_per_search,
-  credit_per_batch_query = EXCLUDED.credit_per_batch_query,
   monthly_price_cents = EXCLUDED.monthly_price_cents;
 
 -- Paddle subscription state is independent of prepaid credits.

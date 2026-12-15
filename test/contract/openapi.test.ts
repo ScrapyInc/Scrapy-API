@@ -77,7 +77,6 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
 
   const meteredOperations: Array<[path: string, method: string, successStatus: string]> = [
     ['/v1/search', 'get', '200'],
-    ['/v1/search/batch', 'post', '200'],
     ['/v1/refreshes', 'post', '202'],
     ['/v1/refreshes/{runId}', 'get', '200'],
     ['/v1/chains', 'get', '200'],

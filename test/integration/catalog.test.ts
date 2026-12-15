@@ -173,25 +173,6 @@ async function verifyScopedSearch(
     assert.deepEqual(sku.json().map(({ chainId, itemCode, countryCode, score }: Record<string, unknown>) =>
       [chainId, itemCode, countryCode, score]), [['carrefour-es', '00123', 'ES', 10000]]);
 
-    const batch = await app.inject({
-      method: 'POST',
-      url: '/v1/search/batch?country=ES',
-      payload: {
-        queries: [
-          { id: 'exact', queryType: 'sku', q: '00123' },
-          { id: 'missing', queryType: 'sku', q: '123' },
-          { id: 'ingredient', queryType: 'name', q: 'oat milk' },
-        ],
-      },
-    });
-    assert.equal(batch.statusCode, 200);
-    const { results } = batch.json();
-    assert.deepEqual(results.map((entry: { id: string }) => entry.id), ['exact', 'missing', 'ingredient']);
-    assert.deepEqual(results[0].items, sku.json());
-    assert.deepEqual(results[1].items, []);
-    assert.equal(results[2].items.length, 1);
-    assert.equal(results[2].items[0].chainId, 'carrefour-es');
-
     const scopedCandidates = await catalog.withSnapshot((reader) =>
       reader.findNameCandidates('oat milk', { country: 'ES', chainIds: ['shufersal', 'carrefour-es'] }));
     assert.deepEqual(scopedCandidates.map((row) => row.chainId), ['carrefour-es']);

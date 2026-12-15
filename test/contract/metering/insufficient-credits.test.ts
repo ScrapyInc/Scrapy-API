@@ -18,7 +18,6 @@ test('insufficient credits returns 429 without executing the request or charging
   const tierId = await harness.createTier({
     dailySearchCap: 5,
     creditPerSearch: 2,
-    creditPerBatchQuery: 2,
   });
   const developer = await harness.createUser();
   await harness.assignTier(developer.userId, tierId);

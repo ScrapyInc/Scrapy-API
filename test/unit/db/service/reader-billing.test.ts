@@ -32,7 +32,6 @@ function createMockClient() {
     dailySearchCap: 100,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 0,
     createdAt: new Date(),
   });
@@ -42,7 +41,6 @@ function createMockClient() {
     dailySearchCap: 10000,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 1000,
     createdAt: new Date(),
   });
@@ -52,7 +50,6 @@ function createMockClient() {
     dailySearchCap: null,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 8000,
     createdAt: new Date(),
   });
@@ -64,7 +61,6 @@ function createMockClient() {
       daily_search_cap: tier.dailySearchCap,
       monthly_search_cap: tier.monthlySearchCap,
       credit_per_search: tier.creditPerSearch,
-      credit_per_batch_query: tier.creditPerBatchQuery,
       monthly_price_cents: tier.monthlyPriceCents,
       created_at: tier.createdAt,
     };

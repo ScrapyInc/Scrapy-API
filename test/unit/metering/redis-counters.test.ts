@@ -72,7 +72,6 @@ function createTier(overrides: Partial<Tier> = {}): Tier {
     dailySearchCap: 100,
     monthlySearchCap: null,
     creditPerSearch: 1,
-    creditPerBatchQuery: 1,
     monthlyPriceCents: 0,
     createdAt: new Date(),
     ...overrides,

@@ -281,11 +281,10 @@ test('service schema adds nullable credit_transactions.amount_cents on both fres
         daily_search_cap INTEGER,
         monthly_search_cap INTEGER,
         credit_per_search INTEGER NOT NULL DEFAULT 1,
-        credit_per_batch_query INTEGER NOT NULL DEFAULT 1,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
-      INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search, credit_per_batch_query)
-      VALUES ('free', 'Free', 100, NULL, 1, 1);
+      INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search)
+      VALUES ('free', 'Free', 100, NULL, 1);
       CREATE TABLE users (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         email TEXT NOT NULL UNIQUE,
@@ -382,7 +381,6 @@ test('PgServiceStore finds tier by id', async () => {
   assert.equal(tier?.dailySearchCap, 100);
   assert.equal(tier?.monthlySearchCap, null);
   assert.equal(tier?.creditPerSearch, 1);
-  assert.equal(tier?.creditPerBatchQuery, 1);
 
   const proTier = await store.withSnapshot(async (reader) => reader.findTierById('paid_pro'));
   assert.ok(proTier);
