@@ -81,3 +81,38 @@ test('Redis rejection, malformed response, and timeout all fail closed', async (
     assert.deepEqual(await limiter.reserve(IP), { kind: 'unavailable', retryAfterSeconds: 5 });
   }
 });
+
+test('refund uses the original daily key and reservation ID after UTC rollover', async () => {
+  let now = NOW;
+  let reply = [0, 2];
+  const { redis, calls } = fakeRedis(() => reply);
+  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => now });
+  const admission = await limiter.reserve(IP);
+  assert.equal(admission.kind, 'admitted');
+
+  now = Date.parse(RESET_AT);
+  reply = [1, 1];
+  assert.deepEqual(await limiter.refund(admission.reservation), {
+    kind: 'ok', refunded: true, dailyRemaining: 19,
+  });
+  reply = [0, 1];
+  assert.deepEqual(await limiter.refund(admission.reservation), {
+    kind: 'ok', refunded: false, dailyRemaining: 19,
+  });
+  const refundCall = { numKeys: 1, args: [admission.reservation.dailyKey, admission.reservation.reservationId] };
+  assert.match(admission.reservation.dailyKey, /:2026-12-15$/);
+  assert.deepEqual(calls.slice(1), [refundCall, refundCall]);
+});
+
+test('refund reports unavailable if Redis cannot confirm the remaining allowance', async () => {
+  let respond: () => unknown = () => [0, 1];
+  const { redis } = fakeRedis(() => respond());
+  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, timeoutMs: 10 });
+  const admission = await limiter.reserve(IP);
+  assert.equal(admission.kind, 'admitted');
+
+  respond = () => { throw new Error('connection lost'); };
+  assert.deepEqual(await limiter.refund(admission.reservation), { kind: 'unavailable', retryAfterSeconds: 5 });
+  respond = () => new Promise(() => {});
+  assert.deepEqual(await limiter.refund(admission.reservation), { kind: 'unavailable', retryAfterSeconds: 5 });
+});

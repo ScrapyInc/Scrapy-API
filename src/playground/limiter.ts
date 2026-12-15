@@ -22,6 +22,11 @@ if daily_count == 0 then redis.call('PEXPIREAT', KEYS[3], ARGV[4]) end
 return {0, daily_count + 1}
 `;
 
+const REFUND_SCRIPT = `
+local removed = redis.call('SREM', KEYS[1], ARGV[1])
+return {removed, redis.call('SCARD', KEYS[1])}
+`;
+
 interface PlaygroundRedis {
   eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
 }
@@ -47,6 +52,10 @@ export type PlaygroundAdmission =
   | ({ kind: 'limited'; window: (typeof LIMIT_WINDOWS)[number]; retryAfterSeconds: number } & PlaygroundQuota)
   | typeof UNAVAILABLE;
 
+export type PlaygroundRefund =
+  | { kind: 'ok'; refunded: boolean; dailyRemaining: number }
+  | typeof UNAVAILABLE;
+
 export class PlaygroundLimiter {
   private readonly redis: PlaygroundRedis;
   private readonly secret: string;
@@ -68,7 +77,7 @@ export class PlaygroundLimiter {
     const reservationId = randomUUID();
     const dailyLimit = this.options.ipRequestsPerDay;
 
-    const result = await this.eval(
+    const result = await this.evalWithCount(
       RESERVE_SCRIPT,
       3,
       `${KEY_PREFIX}:global:min:${minute}`,
@@ -80,14 +89,11 @@ export class PlaygroundLimiter {
       String(dailyReset + MINUTE_MS),
       reservationId,
     );
-    if (!Array.isArray(result) || result.length !== 2) return UNAVAILABLE;
-    const [status, dailyCount] = result as [unknown, unknown];
-    if (typeof dailyCount !== 'number' || !Number.isSafeInteger(dailyCount) || dailyCount < 0) {
-      return UNAVAILABLE;
-    }
-
+    if (result === null) return UNAVAILABLE;
+    const [status, dailyCount] = result;
     const dailyRemaining = Math.max(0, dailyLimit - dailyCount);
     if (status === 0) {
+      if (dailyCount < 1 || dailyCount > dailyLimit) return UNAVAILABLE;
       return {
         kind: 'admitted',
         reservation: { dailyKey, reservationId },
@@ -96,7 +102,6 @@ export class PlaygroundLimiter {
         resetAt: new Date(dailyReset).toISOString(),
       };
     }
-    if (typeof status !== 'number') return UNAVAILABLE;
     const window = LIMIT_WINDOWS[status - 1];
     if (window === undefined) return UNAVAILABLE;
     const reset = window === 'ip_day' ? dailyReset : (minute + 1) * MINUTE_MS;
@@ -110,15 +115,36 @@ export class PlaygroundLimiter {
     };
   }
 
-  private async eval(script: string, numKeys: number, ...args: string[]): Promise<unknown> {
+  async refund(reservation: PlaygroundReservation): Promise<PlaygroundRefund> {
+    const result = await this.evalWithCount(REFUND_SCRIPT, 1, reservation.dailyKey, reservation.reservationId);
+    if (result === null) return UNAVAILABLE;
+    const [removed, dailyCount] = result;
+    if (removed !== 0 && removed !== 1) return UNAVAILABLE;
+    return {
+      kind: 'ok',
+      refunded: removed === 1,
+      dailyRemaining: Math.max(0, this.options.ipRequestsPerDay - dailyCount),
+    };
+  }
+
+  private async evalWithCount(
+    script: string,
+    numKeys: number,
+    ...args: string[]
+  ): Promise<[status: number, dailyCount: number] | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
-      return await Promise.race([
+      const result = await Promise.race([
         this.redis.eval(script, numKeys, ...args),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), this.options.timeoutMs ?? 1_000);
         }),
       ]);
+      if (!Array.isArray(result) || result.length !== 2) return null;
+      const [status, dailyCount] = result as [unknown, unknown];
+      if (typeof status !== 'number' || !Number.isSafeInteger(status)) return null;
+      if (typeof dailyCount !== 'number' || !Number.isSafeInteger(dailyCount) || dailyCount < 0) return null;
+      return [status, dailyCount];
     } catch {
       return null;
     } finally {
