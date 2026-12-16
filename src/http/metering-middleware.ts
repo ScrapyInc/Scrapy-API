@@ -74,7 +74,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     }
 
     const balance = await store.withSnapshot((reader) => reader.getCreditBalance(apiKeyUser.id));
-    const currentBalance = balance?.balance ?? 0;
+    const currentBalance = Number(balance?.balance ?? 0);
     const endpoint = request.routeOptions?.url ?? request.url;
     const cost = calculateCost(endpoint, tier);
 

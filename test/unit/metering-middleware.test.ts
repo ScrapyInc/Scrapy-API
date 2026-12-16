@@ -43,7 +43,8 @@ function createServicePool(balance: number, tier = tierRow()): pg.Pool {
         return {
           rows: [{
             user_id: 'user-1',
-            balance,
+            // pg returns BIGINT balances as strings.
+            balance: String(balance),
             updated_at: new Date().toISOString(),
           }],
         };
