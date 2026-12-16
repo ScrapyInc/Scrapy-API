@@ -14,7 +14,7 @@ after(async () => {
   await harness.close();
 });
 
-test('daily cap exceeded returns 429 with cap headers and charges nothing', async () => {
+test('over-quota calls are served with credits and keep cap headers at zero', async () => {
   const tierId = await harness.createTier({
     dailySearchCap: 1,
     creditPerSearch: 1,
@@ -28,14 +28,18 @@ test('daily cap exceeded returns 429 with cap headers and charges nothing', asyn
   const first = await harness.app.inject({ method: 'GET', url, headers });
   assert.equal(first.statusCode, 200);
   assert.equal(first.headers['x-tier-cap-remaining'], '0');
+  assert.equal(first.headers['x-credits-remaining'], '10');
 
   const second = await harness.app.inject({ method: 'GET', url, headers });
-  assert.equal(second.statusCode, 429);
-  assert.equal(second.json<{ error: { code: string } }>().error.code, 'TIER_CAP_EXCEEDED');
+  assert.equal(second.statusCode, 200);
   assert.equal(second.headers['x-tier-cap-remaining'], '0');
-  assert.ok(second.headers['retry-after']);
+  assert.equal(second.headers['x-credits-remaining'], '9');
   assert.match(String(second.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
 
   assert.equal(await harness.balanceOf(developer.userId), 9);
-  assert.equal((await harness.transactionsOf(developer.userId)).length, 1);
+  const transactions = await harness.transactionsOf(developer.userId);
+  assert.equal(transactions.length, 1);
+  assert.deepEqual(transactions.map((transaction) => transaction.amount), [-1]);
+  assert.equal(transactions[0]?.reason, 'api_call');
+  assert.equal(transactions[0]?.referenceId, second.headers['x-request-id']);
 });

@@ -14,7 +14,7 @@ after(async () => {
   await harness.close();
 });
 
-test('successful metered calls return headers, deduct credits, and write ledger entries', async () => {
+test('quota-covered calls return headers and charge nothing', async () => {
   const tierId = await harness.createTier({
     dailySearchCap: 5,
     creditPerSearch: 3,
@@ -30,8 +30,32 @@ test('successful metered calls return headers, deduct credits, and write ledger 
     headers,
   });
   assert.equal(search.statusCode, 200);
-  assert.equal(search.headers['x-credits-remaining'], '7');
+  assert.equal(search.headers['x-credits-remaining'], '10');
   assert.equal(search.headers['x-tier-cap-remaining'], '4');
+  assert.match(String(search.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
+
+  assert.equal(await harness.balanceOf(developer.userId), 10);
+  assert.deepEqual(await harness.transactionsOf(developer.userId), []);
+});
+
+test('over-quota calls deduct credits and write ledger entries', async () => {
+  const tierId = await harness.createTier({
+    dailySearchCap: 0,
+    creditPerSearch: 3,
+  });
+  const developer = await harness.createUser();
+  await harness.assignTier(developer.userId, tierId);
+  await harness.setBalance(developer.userId, 10);
+  const headers = { authorization: `Bearer ${developer.apiKey}` };
+
+  const search = await harness.app.inject({
+    method: 'GET',
+    url: '/v1/search?country=IL&queryType=name&q=milk',
+    headers,
+  });
+  assert.equal(search.statusCode, 200);
+  assert.equal(search.headers['x-credits-remaining'], '7');
+  assert.equal(search.headers['x-tier-cap-remaining'], '0');
   assert.match(String(search.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
 
   assert.equal(await harness.balanceOf(developer.userId), 7);

@@ -43,11 +43,12 @@ export interface MeteringHarness {
 
 function createRedis(): RedisInstance {
   const values = new Map<string, string>();
-  type Command = { cmd: 'incr' | 'get' | 'expire'; key: string; seconds?: number };
+  type Command = { cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string; seconds?: number };
   let commands: Command[] = [];
 
   const pipeline = {
     incr(key: string) { commands.push({ cmd: 'incr', key }); return pipeline; },
+    decr(key: string) { commands.push({ cmd: 'decr', key }); return pipeline; },
     get(key: string) { commands.push({ cmd: 'get', key }); return pipeline; },
     expire(key: string, seconds: number) { commands.push({ cmd: 'expire', key, seconds }); return pipeline; },
     async exec() {
@@ -55,6 +56,10 @@ function createRedis(): RedisInstance {
       for (const command of commands) {
         if (command.cmd === 'incr') {
           const next = Number(values.get(command.key) ?? '0') + 1;
+          values.set(command.key, String(next));
+          results.push([null, next]);
+        } else if (command.cmd === 'decr') {
+          const next = Number(values.get(command.key) ?? '0') - 1;
           values.set(command.key, String(next));
           results.push([null, next]);
         } else if (command.cmd === 'get') {
