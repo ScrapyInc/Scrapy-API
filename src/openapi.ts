@@ -5,7 +5,7 @@ export function openApiDocument(): Record<string, unknown> {
       title: 'Supermarket API',
       version: '0.1.0',
       description:
-        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.',
+        'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier quota and credit balance. Calls within the tier quota are free; calls beyond it are paid from credits, and 429 INSUFFICIENT_CREDITS is returned when credits cannot cover the request.',
     },
     paths: {
       '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
@@ -1206,7 +1206,7 @@ export function openApiDocument(): Record<string, unknown> {
       headers: {
         'x-payment-mode': {
           description:
-            'Sandbox-only discovery hint on 429 INSUFFICIENT_CREDITS. Absent in production and on other 429 causes such as tier caps.',
+            'Sandbox-only discovery hint on 429 INSUFFICIENT_CREDITS. Absent in production and on other 429 responses.',
           schema: { type: 'string', enum: ['mock'] },
         },
       },
@@ -1243,7 +1243,7 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
         MeteringLimitExceeded: {
-          description: 'Tier cap exceeded (TIER_CAP_EXCEEDED) or insufficient credits (INSUFFICIENT_CREDITS)',
+          description: 'Tier quota exhausted and credits insufficient to cover the request (INSUFFICIENT_CREDITS)',
           headers: {
             ...meteringHeaders,
             'x-payment-mode': { $ref: '#/components/headers/x-payment-mode' },
@@ -1355,11 +1355,11 @@ function playgroundSearchResponses(): Record<string, OpenApiFragment> {
 
 const meteringHeaders: Record<string, OpenApiFragment> = {
   'x-credits-remaining': {
-    description: 'Credits remaining after the request is settled. Failed requests are not charged. Zero when denied for insufficient credits.',
+    description: 'Credits remaining after the request is settled. Quota-covered calls leave the balance unchanged; failed requests are not charged. Zero when denied for insufficient credits.',
     schema: { type: 'integer', minimum: 0 },
   },
   'x-tier-cap-remaining': {
-    description: 'Requests remaining in the active daily or monthly tier cap. Only successful calls consume the cap. Zero when the cap is exhausted, -1 when unlimited.',
+    description: 'Requests remaining in the active daily or monthly tier cap. Quota-covered successful calls consume the cap; over-quota calls are billed to credits and leave it at zero. -1 when unlimited.',
     schema: { type: 'integer' },
   },
   'x-tier-reset-at': {
@@ -1367,7 +1367,7 @@ const meteringHeaders: Record<string, OpenApiFragment> = {
     schema: { type: 'string', format: 'date-time' },
   },
   'retry-after': {
-    description: 'Seconds until the active tier window resets. Sent when the tier cap is exceeded.',
+    description: 'Seconds until the client may retry. Sent on 429 INSUFFICIENT_CREDITS as 0 because a top-up unblocks the request immediately.',
     schema: { type: 'integer', minimum: 0 },
   },
 };
