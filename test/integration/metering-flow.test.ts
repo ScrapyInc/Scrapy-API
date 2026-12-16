@@ -196,7 +196,7 @@ after(async () => {
   await stopLocalTestDatabase();
 });
 
-test('tier caps and credits settle through search', async () => {
+test('tier quota calls are free and over-quota calls settle through credits', async () => {
   const email = `metering-flow-${process.pid}@example.com`;
   const user = await store.createUser(email, null);
   const userId = user.id;
@@ -227,7 +227,7 @@ test('tier caps and credits settle through search', async () => {
   const url = '/v1/search?country=IL&queryType=name&q=milk';
   const first = await app.inject({ method: 'GET', url, headers });
   assert.equal(first.statusCode, 200);
-  assert.equal(first.headers['x-credits-remaining'], '9997');
+  assert.equal(first.headers['x-credits-remaining'], '10000');
   assert.equal(first.headers['x-tier-cap-remaining'], '1');
   assert.match(String(first.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
 
@@ -235,19 +235,23 @@ test('tier caps and credits settle through search', async () => {
   const invalid = await app.inject({ method: 'GET', url: `${url}&unexpected=1`, headers });
   assert.equal(invalid.statusCode, 400);
   assert.equal(invalid.json<{ error: { code: string } }>().error.code, 'VALIDATION_ERROR');
-  assert.equal(invalid.headers['x-credits-remaining'], '9997');
+  assert.equal(invalid.headers['x-credits-remaining'], '10000');
   assert.equal(invalid.headers['x-tier-cap-remaining'], '1');
 
   const second = await app.inject({ method: 'GET', url, headers });
   assert.equal(second.statusCode, 200);
-  assert.equal(second.headers['x-credits-remaining'], '9994');
+  assert.equal(second.headers['x-credits-remaining'], '10000');
   assert.equal(second.headers['x-tier-cap-remaining'], '0');
 
-  const denied = await app.inject({ method: 'GET', url, headers });
-  assert.equal(denied.statusCode, 429);
-  assert.equal(denied.json<{ error: { code: string } }>().error.code, 'TIER_CAP_EXCEEDED');
-  assert.equal(denied.headers['x-tier-cap-remaining'], '0');
-  assert.ok(Number(denied.headers['retry-after']) > 0);
+  const third = await app.inject({ method: 'GET', url, headers });
+  assert.equal(third.statusCode, 200);
+  assert.equal(third.headers['x-credits-remaining'], '9997');
+  assert.equal(third.headers['x-tier-cap-remaining'], '0');
+
+  const fourth = await app.inject({ method: 'GET', url, headers });
+  assert.equal(fourth.statusCode, 200);
+  assert.equal(fourth.headers['x-credits-remaining'], '9994');
+  assert.equal(fourth.headers['x-tier-cap-remaining'], '0');
 
   const balance = await servicePool.query<{ balance: string }>(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
@@ -272,15 +276,61 @@ test('tier caps and credits settle through search', async () => {
   assert.equal(apiCalls.length, 2);
   assert.deepEqual(apiCalls.map((row) => Number(row.amount)), [-3, -3]);
   assert.deepEqual(apiCalls.map((row) => row.reference_id), [
-    first.headers['x-request-id'],
-    second.headers['x-request-id'],
+    third.headers['x-request-id'],
+    fourth.headers['x-request-id'],
   ]);
 
   const dailyKey = `metering:daily:user:${userId}:${new Date().toISOString().slice(0, 10)}`;
-  // Only the two successful searches count; the failed call and the denial do not.
+  // Only the two quota-covered searches count; failed and credit-paid calls do not.
   assert.equal(redis.values.get(dailyKey), 2);
   const ttl = redis.ttls.get(dailyKey);
   assert.ok(ttl !== undefined && ttl > 0 && ttl <= 86_400);
+});
+
+test('quota-exhausted user without credits is denied until top-up', async () => {
+  const user = await store.createUser(`metering-no-credits-${process.pid}@example.com`, null);
+  const headers = await createLiveKeyHeaders(user.id);
+  await servicePool.query('UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2', [TIER_ID, user.id]);
+
+  const url = '/v1/search?country=IL&queryType=name&q=milk';
+  const first = await app.inject({ method: 'GET', url, headers });
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.headers['x-credits-remaining'], '0');
+  assert.equal(first.headers['x-tier-cap-remaining'], '1');
+
+  const second = await app.inject({ method: 'GET', url, headers });
+  assert.equal(second.statusCode, 200);
+  assert.equal(second.headers['x-credits-remaining'], '0');
+  assert.equal(second.headers['x-tier-cap-remaining'], '0');
+
+  const denied = await app.inject({ method: 'GET', url, headers });
+  assert.equal(denied.statusCode, 429);
+  assert.equal(denied.json<{ error: { code: string } }>().error.code, 'INSUFFICIENT_CREDITS');
+  assert.equal(denied.headers['x-tier-cap-remaining'], '0');
+  assert.equal(denied.headers['x-credits-remaining'], '0');
+  assert.equal(denied.headers['retry-after'], '0');
+
+  const paidBefore = await servicePool.query<{ count: string }>(
+    'SELECT count(*)::text AS count FROM credit_transactions WHERE user_id = $1',
+    [user.id]
+  );
+  assert.equal(Number(paidBefore.rows[0]!.count), 0);
+
+  const topUp = await app.inject({
+    method: 'POST',
+    url: '/v1/billing/credits/topup',
+    headers,
+    payload: { pack_id: 'pack_10usd' },
+  });
+  assert.equal(topUp.statusCode, 200);
+
+  const retry = await app.inject({ method: 'GET', url, headers });
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.headers['x-credits-remaining'], '9997');
+  assert.equal(retry.headers['x-tier-cap-remaining'], '0');
+
+  const dailyKey = `metering:daily:user:${user.id}:${new Date().toISOString().slice(0, 10)}`;
+  assert.equal(redis.values.get(dailyKey), 2);
 });
 
 async function createLiveKeyHeaders(userId: string): Promise<{ authorization: string }> {
@@ -333,6 +383,7 @@ test('two live keys owned by one user share the daily cap independently from oth
   const firstKeyCall = await app.inject({ method: 'GET', url, headers: firstKeyHeaders });
   assert.equal(firstKeyCall.statusCode, 200);
   assert.equal(firstKeyCall.headers['x-tier-cap-remaining'], '1');
+  assert.equal(firstKeyCall.headers['x-credits-remaining'], '10000');
   assert.equal(redis.values.get(firstUserDailyKey), 1);
 
   // A failed request on the second key releases the shared user reservation.
@@ -344,34 +395,38 @@ test('two live keys owned by one user share the daily cap independently from oth
   assert.equal(failedCall.statusCode, 400);
   assert.equal(failedCall.json<{ error: { code: string } }>().error.code, 'VALIDATION_ERROR');
   assert.equal(failedCall.headers['x-tier-cap-remaining'], '1');
+  assert.equal(failedCall.headers['x-credits-remaining'], '10000');
   assert.equal(redis.values.get(firstUserDailyKey), 1);
 
   const secondKeyCall = await app.inject({ method: 'GET', url, headers: secondKeyHeaders });
   assert.equal(secondKeyCall.statusCode, 200);
   assert.equal(secondKeyCall.headers['x-tier-cap-remaining'], '0');
+  assert.equal(secondKeyCall.headers['x-credits-remaining'], '10000');
   assert.equal(redis.values.get(firstUserDailyKey), 2);
 
-  // Once the shared cap is exhausted, both keys are blocked without inflating the counter.
-  const secondKeyBlocked = await app.inject({ method: 'GET', url, headers: secondKeyHeaders });
-  assert.equal(secondKeyBlocked.statusCode, 429);
-  assert.equal(secondKeyBlocked.json<{ error: { code: string } }>().error.code, 'TIER_CAP_EXCEEDED');
-  assert.equal(secondKeyBlocked.headers['x-tier-cap-remaining'], '0');
+  // Once the shared quota is exhausted, both keys pay from credits without inflating the counter.
+  const secondKeyOverage = await app.inject({ method: 'GET', url, headers: secondKeyHeaders });
+  assert.equal(secondKeyOverage.statusCode, 200);
+  assert.equal(secondKeyOverage.headers['x-tier-cap-remaining'], '0');
+  assert.equal(secondKeyOverage.headers['x-credits-remaining'], '9997');
   assert.equal(redis.values.get(firstUserDailyKey), 2);
 
-  const firstKeyBlocked = await app.inject({ method: 'GET', url, headers: firstKeyHeaders });
-  assert.equal(firstKeyBlocked.statusCode, 429);
-  assert.equal(firstKeyBlocked.json<{ error: { code: string } }>().error.code, 'TIER_CAP_EXCEEDED');
-  assert.equal(firstKeyBlocked.headers['x-tier-cap-remaining'], '0');
+  const firstKeyOverage = await app.inject({ method: 'GET', url, headers: firstKeyHeaders });
+  assert.equal(firstKeyOverage.statusCode, 200);
+  assert.equal(firstKeyOverage.headers['x-tier-cap-remaining'], '0');
+  assert.equal(firstKeyOverage.headers['x-credits-remaining'], '9994');
   assert.equal(redis.values.get(firstUserDailyKey), 2);
 
-  // A second user on the same tier still has a full daily cap.
+  // A second user on the same tier still has a full daily quota.
   const otherUserFirst = await app.inject({ method: 'GET', url, headers: otherUserHeaders });
   assert.equal(otherUserFirst.statusCode, 200);
   assert.equal(otherUserFirst.headers['x-tier-cap-remaining'], '1');
+  assert.equal(otherUserFirst.headers['x-credits-remaining'], '10000');
   assert.equal(redis.values.get(secondUserDailyKey), 1);
 
   const otherUserSecond = await app.inject({ method: 'GET', url, headers: otherUserHeaders });
   assert.equal(otherUserSecond.statusCode, 200);
   assert.equal(otherUserSecond.headers['x-tier-cap-remaining'], '0');
+  assert.equal(otherUserSecond.headers['x-credits-remaining'], '10000');
   assert.equal(redis.values.get(secondUserDailyKey), 2);
 });

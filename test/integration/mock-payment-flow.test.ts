@@ -45,15 +45,38 @@ function fakeCatalog(): CatalogStore {
 }
 
 function fakeRedis(): RedisInstance {
-  const pipeline = {
-    get: () => pipeline,
-    incr: () => pipeline,
-    expire: () => pipeline,
-    async exec() {
-      return [];
-    },
+  const values = new Map<string, number>();
+  const pipeline = () => {
+    const commands: Array<{ cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string }> = [];
+    const p = {
+      incr(key: string) { commands.push({ cmd: 'incr', key }); return p; },
+      decr(key: string) { commands.push({ cmd: 'decr', key }); return p; },
+      get(key: string) { commands.push({ cmd: 'get', key }); return p; },
+      expire(key: string) { commands.push({ cmd: 'expire', key }); return p; },
+      async exec() {
+        const results: Array<[null, number | string | null]> = [];
+        for (const command of commands) {
+          if (command.cmd === 'incr') {
+            const next = (values.get(command.key) ?? 0) + 1;
+            values.set(command.key, next);
+            results.push([null, next]);
+          } else if (command.cmd === 'decr') {
+            const next = (values.get(command.key) ?? 0) - 1;
+            values.set(command.key, next);
+            results.push([null, next]);
+          } else if (command.cmd === 'get') {
+            results.push([null, values.get(command.key) ?? null]);
+          } else {
+            results.push([null, 1]);
+          }
+        }
+        commands.length = 0;
+        return results;
+      },
+    };
+    return p;
   };
-  return { pipeline: () => pipeline } as unknown as RedisInstance;
+  return { pipeline } as unknown as RedisInstance;
 }
 
 before(async () => {
@@ -103,6 +126,20 @@ before(async () => {
   userId = user.id;
   await store.updateCreditBalance(userId, 0);
 
+  // Exhaust the tier quota so search calls must be paid from credits.
+  await sandboxPool.query(
+    `INSERT INTO tiers (id, name, daily_search_cap, monthly_search_cap, credit_per_search)
+     VALUES ('mock_payment_no_quota', 'Mock payment no quota', 0, NULL, 1)
+     ON CONFLICT (id) DO UPDATE SET
+       daily_search_cap = EXCLUDED.daily_search_cap,
+       monthly_search_cap = EXCLUDED.monthly_search_cap,
+       credit_per_search = EXCLUDED.credit_per_search`
+  );
+  await sandboxPool.query(
+    'UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2',
+    ['mock_payment_no_quota', userId]
+  );
+
   const generated = generateApiKey('test');
   apiKey = generated.plaintext;
   await store.createApiKey(
@@ -143,7 +180,7 @@ after(async () => {
   await stopLocalTestDatabase();
 });
 
-test('out of credits → mock top-up → retry succeeds in the sandbox', async () => {
+test('out of quota and credits → mock top-up → retry succeeds in the sandbox', async () => {
   const exhausted = await app.inject({
     method: 'GET',
     url: '/v1/search?country=IL&queryType=name&q=test',

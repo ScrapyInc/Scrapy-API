@@ -408,12 +408,12 @@ test('anonymous, session-cookie, and API-key requests share IP quota independent
 
   const customer = await app.inject({ url: `/v1/search?${SKU_QUERY}`, remoteAddress: IP, headers: { authorization } });
   assert.equal(customer.statusCode, 200, customer.body);
-  assert.equal(customer.headers['x-credits-remaining'], '47');
+  assert.equal(customer.headers['x-credits-remaining'], '50');
   assert.equal(customer.headers['x-tier-cap-remaining'], '4');
   assert.equal(customer.headers['x-playground-limit'], undefined);
-  assert.equal(balance, 47);
+  assert.equal(balance, 50);
   assert.equal(usage, 1);
-  assert.deepEqual(ledger, [[userId, -3, customer.headers['x-request-id'], key.id]]);
+  assert.deepEqual(ledger, []);
   assert.equal(key.last_used_at, NOW);
   assert.deepEqual([...dailyByIp.values()], [3]);
   assert.equal(events.filter((event) => event === 'search').length, 4);

@@ -43,7 +43,8 @@ function createServicePool(balance: number, tier = tierRow()): pg.Pool {
         return {
           rows: [{
             user_id: 'user-1',
-            balance,
+            // pg returns BIGINT balances as strings.
+            balance: String(balance),
             updated_at: new Date().toISOString(),
           }],
         };
@@ -136,54 +137,46 @@ function createReply(): { reply: FastifyReply; headers: Record<string, string> }
   return { reply, headers };
 }
 
-test('metering advertises mock payments on sandbox insufficient credits', async () => {
-  const middleware = createMeteringMiddleware(createDeps({ sandboxPaymentsEnabled: true }));
+test('quota-covered requests are served free even with zero credits', async () => {
+  const deps = createDeps({ balance: 0, counterValue: 0, tier: { daily_search_cap: 100 } });
   const { reply, headers } = createReply();
+  const request = createRequest();
 
-  await assert.rejects(
-    () => middleware(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
-  );
-  assert.equal(headers['x-payment-mode'], 'mock');
-  assert.equal(headers['retry-after'], '0');
+  await createMeteringMiddleware(deps)(request, reply);
+
+  const redis = deps.redis as unknown as TestRedis;
+  assert.equal(redis.value, 1);
+  assert.equal(redis.commands.includes('decr'), false);
+  assert.equal(headers['x-tier-cap-remaining'], '99');
+  assert.equal(headers['x-credits-remaining'], '0');
+  assert.equal(request.metering?.cost, 0);
+  assert.equal(request.metering?.quotaCovered, true);
+  assert.equal(request.metering?.creditsRemaining, 0);
+  assert.equal(request.metering?.tierCapRemaining, 99);
 });
 
-test('metering does not advertise mock payments outside the sandbox', async () => {
-  const middleware = createMeteringMiddleware(createDeps({ sandboxPaymentsEnabled: false }));
+test('unlimited tier quotas serve free with zero credits', async () => {
+  const deps = createDeps({ balance: 0, counterValue: 0 });
   const { reply, headers } = createReply();
+  const request = createRequest();
 
-  await assert.rejects(
-    () => middleware(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
-  );
-  assert.equal(headers['x-payment-mode'], undefined);
-  assert.equal(headers['retry-after'], '0');
+  await createMeteringMiddleware(deps)(request, reply);
+
+  const redis = deps.redis as unknown as TestRedis;
+  assert.equal(redis.value, 0);
+  assert.deepEqual(redis.commands, []);
+  assert.equal(headers['x-tier-cap-remaining'], '-1');
+  assert.equal(headers['x-credits-remaining'], '0');
+  assert.equal(request.metering?.cost, 0);
+  assert.equal(request.metering?.quotaCovered, true);
 });
 
-test('metering does not advertise mock payments for tier cap denials', async () => {
-  const middleware = createMeteringMiddleware(createDeps({
-    sandboxPaymentsEnabled: true,
-    balance: 100,
-    counterValue: 1,
-    tier: { daily_search_cap: 0 },
-  }));
-  const { reply, headers } = createReply();
-
-  await assert.rejects(
-    () => middleware(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'TIER_CAP_EXCEEDED',
-  );
-  assert.equal(headers['x-payment-mode'], undefined);
-});
-
-test('tier cap denials return the reserved cap unit', async () => {
+test('over-quota requests with sufficient credits are admitted and charged', async () => {
   const deps = createDeps({ balance: 100, counterValue: 1, tier: { daily_search_cap: 1 } });
   const { reply, headers } = createReply();
+  const request = createRequest();
 
-  await assert.rejects(
-    () => createMeteringMiddleware(deps)(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'TIER_CAP_EXCEEDED',
-  );
+  await createMeteringMiddleware(deps)(request, reply);
 
   const redis = deps.redis as unknown as TestRedis;
   assert.equal(redis.value, 1);
@@ -192,25 +185,52 @@ test('tier cap denials return the reserved cap unit', async () => {
     'decr',
   ]);
   assert.equal(headers['x-tier-cap-remaining'], '0');
-  assert.equal(headers['x-credits-remaining'], '100');
+  assert.equal(headers['x-credits-remaining'], '95');
+  assert.equal(request.metering?.cost, 5);
+  assert.equal(request.metering?.quotaCovered, false);
+  assert.equal(request.metering?.creditsRemaining, 95);
+  assert.equal(request.metering?.tierCapRemaining, 0);
 });
 
-test('insufficient credits return the reserved cap unit', async () => {
-  const deps = createDeps({ balance: 0, counterValue: 5, tier: { daily_search_cap: 100 } });
+test('metering advertises mock payments on sandbox insufficient credits', async () => {
+  const deps = createDeps({
+    sandboxPaymentsEnabled: true,
+    balance: 0,
+    counterValue: 100,
+    tier: { daily_search_cap: 100 },
+  });
   const { reply, headers } = createReply();
 
   await assert.rejects(
     () => createMeteringMiddleware(deps)(createRequest(), reply),
     (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
   );
-
   const redis = deps.redis as unknown as TestRedis;
-  assert.equal(redis.value, 5);
-  assert.equal(headers['x-tier-cap-remaining'], '95');
+  assert.equal(redis.value, 100);
+  assert.equal(headers['x-tier-cap-remaining'], '0');
   assert.equal(headers['x-credits-remaining'], '0');
+  assert.equal(headers['x-payment-mode'], 'mock');
+  assert.equal(headers['retry-after'], '0');
 });
 
-test('admitted requests keep their reservation for the response handler', async () => {
+test('metering does not advertise mock payments outside the sandbox', async () => {
+  const deps = createDeps({
+    sandboxPaymentsEnabled: false,
+    balance: 0,
+    counterValue: 100,
+    tier: { daily_search_cap: 100 },
+  });
+  const { reply, headers } = createReply();
+
+  await assert.rejects(
+    () => createMeteringMiddleware(deps)(createRequest(), reply),
+    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
+  );
+  assert.equal(headers['x-payment-mode'], undefined);
+  assert.equal(headers['retry-after'], '0');
+});
+
+test('admitted quota-covered requests keep their reservation for the response handler', async () => {
   const deps = createDeps({ balance: 100, counterValue: 0, tier: { daily_search_cap: 100 } });
   const { reply, headers } = createReply();
 
@@ -220,6 +240,7 @@ test('admitted requests keep their reservation for the response handler', async 
   assert.equal(redis.value, 1);
   assert.equal(redis.commands.includes('decr'), false);
   assert.equal(headers['x-tier-cap-remaining'], '99');
+  assert.equal(headers['x-credits-remaining'], '100');
 });
 
 test('metering skips billing routes entirely', async () => {

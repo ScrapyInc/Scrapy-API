@@ -85,7 +85,7 @@ function fakeServicePool(): pg.Pool {
           rows: [{
             id: 'free',
             name: 'Free',
-            daily_search_cap: null,
+            daily_search_cap: 0,
             monthly_search_cap: null,
             credit_per_search: 5,
             created_at: now,
@@ -109,15 +109,38 @@ function fakeServicePool(): pg.Pool {
 }
 
 function fakeRedis(): RedisInstance {
-  const pipeline = {
-    get: () => pipeline,
-    incr: () => pipeline,
-    expire: () => pipeline,
-    async exec() {
-      return [];
-    },
+  const values = new Map<string, number>();
+  const pipeline = () => {
+    const commands: Array<{ cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string }> = [];
+    const p = {
+      incr(key: string) { commands.push({ cmd: 'incr', key }); return p; },
+      decr(key: string) { commands.push({ cmd: 'decr', key }); return p; },
+      get(key: string) { commands.push({ cmd: 'get', key }); return p; },
+      expire(key: string) { commands.push({ cmd: 'expire', key }); return p; },
+      async exec() {
+        const results: Array<[null, number | string | null]> = [];
+        for (const command of commands) {
+          if (command.cmd === 'incr') {
+            const next = (values.get(command.key) ?? 0) + 1;
+            values.set(command.key, next);
+            results.push([null, next]);
+          } else if (command.cmd === 'decr') {
+            const next = (values.get(command.key) ?? 0) - 1;
+            values.set(command.key, next);
+            results.push([null, next]);
+          } else if (command.cmd === 'get') {
+            results.push([null, values.get(command.key) ?? null]);
+          } else {
+            results.push([null, 1]);
+          }
+        }
+        commands.length = 0;
+        return results;
+      },
+    };
+    return p;
   };
-  return { pipeline: () => pipeline } as unknown as RedisInstance;
+  return { pipeline } as unknown as RedisInstance;
 }
 
 function fakeCatalog(): CatalogStore {

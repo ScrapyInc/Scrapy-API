@@ -23,7 +23,10 @@ export interface MeteringDeps {
 }
 
 export interface MeteringRequestContext {
+  /** Credits deducted on success; 0 when the tier quota covers the call. */
   cost: number;
+  /** True when the tier quota covers the call and its counter reservation must settle. */
+  quotaCovered: boolean;
   tier: Tier;
   userId: string;
   apiKeyId: string;
@@ -43,10 +46,12 @@ declare module 'fastify' {
 
 /**
  * Per-route preHandler for authenticated, metered endpoints. Reserves one
- * tier-cap unit atomically (so concurrent callers cannot both pass a cap),
- * enforces credits, and records what the post-handler must settle.
- * Denials release their reservation immediately; a request that fails later
- * releases it in the onSend handler, so only successful calls consume quota.
+ * tier-cap unit atomically (so concurrent callers cannot both pass a cap) and
+ * serves calls within the tier quota for free. Over-quota calls release that
+ * reservation and are admitted only when credits cover the cost; otherwise
+ * they fail with INSUFFICIENT_CREDITS. Quota-covered requests that fail later
+ * release their reservation in the onSend handler, so only successful calls
+ * consume quota.
  */
 export function createMeteringMiddleware(deps: MeteringDeps) {
   return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -69,7 +74,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     }
 
     const balance = await store.withSnapshot((reader) => reader.getCreditBalance(apiKeyUser.id));
-    const currentBalance = balance?.balance ?? 0;
+    const currentBalance = Number(balance?.balance ?? 0);
     const endpoint = request.routeOptions?.url ?? request.url;
     const cost = calculateCost(endpoint, tier);
 
@@ -108,28 +113,30 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     reply.header('x-tier-cap-remaining', String(counters.tierCapRemaining));
     reply.header('x-tier-reset-at', counters.tierResetAt);
 
-    if (!counters.allowed) {
-      // The cap decision reserves a slot before rejecting; give it back so a
-      // client retrying against an exhausted cap never inflates the counter.
-      await release();
+    if (counters.allowed) {
+      // Within the tier quota: serve for free without checking credits.
       reply.header('x-credits-remaining', String(currentBalance));
-      reply.header('retry-after', String(counters.retryAfterSeconds ?? 60));
-      throw new HttpError(
-        429,
-        'TIER_CAP_EXCEEDED',
-        'Tier cap exceeded',
-        undefined,
-        counters.retryAfterSeconds ?? 60,
-      );
+      request.metering = {
+        cost: 0,
+        quotaCovered: true,
+        tier,
+        userId: apiKeyUser.id,
+        apiKeyId: apiKeyUser.apiKeyId,
+        referenceId: request.id,
+        creditsRemaining: currentBalance,
+        tierCapRemaining: counters.tierCapRemaining,
+        tierResetAt: counters.tierResetAt,
+        counterDate: now,
+      };
+      return;
     }
+
+    // Over quota: the cap decision reserved a slot before rejecting it; give
+    // it back so credit-paid calls never inflate the free quota counter.
+    await release();
 
     const credits = checkCredits(currentBalance, cost);
     if (!credits.allowed) {
-      // Rejected for credits, so the reserved cap slot is unused.
-      const released = await release();
-      if (released && counters.tierCapRemaining >= 0) {
-        reply.header('x-tier-cap-remaining', String(counters.tierCapRemaining + 1));
-      }
       reply.header('x-credits-remaining', '0');
       // Insufficient credits are retryable immediately after a top-up.
       reply.header('retry-after', '0');
@@ -142,6 +149,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     reply.header('x-credits-remaining', String(credits.creditsRemaining));
     request.metering = {
       cost,
+      quotaCovered: false,
       tier,
       userId: apiKeyUser.id,
       apiKeyId: apiKeyUser.apiKeyId,

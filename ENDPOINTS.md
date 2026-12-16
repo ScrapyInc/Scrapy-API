@@ -8,7 +8,7 @@ Generated from `openApiDocument()` in `src/openapi.ts`. Regenerate with `npm run
 
 ## Overview
 
-Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier cap and credit balance.
+Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier quota and credit balance. Calls within the tier quota are free; calls beyond it are paid from credits, and 429 INSUFFICIENT_CREDITS is returned when credits cannot cover the request.
 
 ## Authentication schemes
 
@@ -2276,7 +2276,7 @@ Example (generated from the schema):
 
 ### `MeteringLimitExceeded`
 
-Tier cap exceeded (TIER_CAP_EXCEEDED) or insufficient credits (INSUFFICIENT_CREDITS)
+Tier quota exhausted and credits insufficient to cover the request (INSUFFICIENT_CREDITS)
 
 `application/json`
 
@@ -2306,7 +2306,7 @@ Headers: `retry-after`, `x-credits-remaining`, `x-payment-mode`, `x-tier-cap-rem
 
 ### `x-payment-mode`
 
-Sandbox-only discovery hint on 429 INSUFFICIENT_CREDITS. Absent in production and on other 429 causes such as tier caps.
+Sandbox-only discovery hint on 429 INSUFFICIENT_CREDITS. Absent in production and on other 429 responses.
 
 Schema: `string` (enum `mock`)
 

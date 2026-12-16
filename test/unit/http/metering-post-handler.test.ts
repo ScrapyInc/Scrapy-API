@@ -65,8 +65,11 @@ function createRequest(metering: MeteringRequestContext): FastifyRequest {
   return { id: 'req-1', metering } as unknown as FastifyRequest;
 }
 
-function createReply(statusCode: number): { reply: FastifyReply; headers: Record<string, string> } {
-  const headers: Record<string, string> = {};
+function createReply(
+  statusCode: number,
+  initialHeaders: Record<string, string> = {},
+): { reply: FastifyReply; headers: Record<string, string> } {
+  const headers: Record<string, string> = { ...initialHeaders };
   const reply = {
     statusCode,
     header(name: string, value: string | number) {
@@ -80,6 +83,7 @@ function createReply(statusCode: number): { reply: FastifyReply; headers: Record
 function meteringContext(overrides: Partial<MeteringRequestContext> = {}): MeteringRequestContext {
   return {
     cost: 3,
+    quotaCovered: false,
     tier,
     userId: 'user-1',
     apiKeyId: 'key-1',
@@ -122,13 +126,45 @@ test('successful responses pass the key ID through settlement to the ledger inse
   assert.equal(headers['x-credits-remaining'], '7');
 });
 
-test('failed responses release the reservation and leave credits uncharged', async (t) => {
+test('successful quota-covered responses leave credits and counters untouched', async (t) => {
+  const redis = createRedis(10);
+  const { reply, headers } = createReply(200, {
+    'x-credits-remaining': '10',
+    'x-tier-cap-remaining': '4',
+  });
+  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const payload = await finalizeMetering(
+    createDeps(redis, connect),
+    createRequest(meteringContext({
+      cost: 0,
+      quotaCovered: true,
+      creditsRemaining: 10,
+    })),
+    reply,
+    'body',
+  );
+
+  assert.equal(payload, 'body');
+  assert.equal(connect.mock.callCount(), 0);
+  assert.equal(redis.value, 10);
+  assert.deepEqual(redis.commands, []);
+  assert.deepEqual(headers, {
+    'x-credits-remaining': '10',
+    'x-tier-cap-remaining': '4',
+  });
+});
+
+test('failed quota-covered responses release the reservation and leave credits uncharged', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(503);
   const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
   const payload = await finalizeMetering(
     createDeps(redis, connect),
-    createRequest(meteringContext()),
+    createRequest(meteringContext({
+      cost: 0,
+      quotaCovered: true,
+      creditsRemaining: 10,
+    })),
     reply,
     { error: 'unavailable' },
   );
@@ -141,6 +177,25 @@ test('failed responses release the reservation and leave credits uncharged', asy
   assert.equal(headers['x-tier-cap-remaining'], '5');
 });
 
+test('failed over-quota responses restore credits without releasing a counter reservation', async (t) => {
+  const redis = createRedis(10);
+  const { reply, headers } = createReply(503);
+  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const payload = await finalizeMetering(
+    createDeps(redis, connect),
+    createRequest(meteringContext({ tierCapRemaining: 0 })),
+    reply,
+    { error: 'unavailable' },
+  );
+
+  assert.deepEqual(payload, { error: 'unavailable' });
+  assert.equal(connect.mock.callCount(), 0);
+  assert.equal(redis.value, 10);
+  assert.deepEqual(redis.commands, []);
+  assert.equal(headers['x-credits-remaining'], '10');
+  assert.equal(headers['x-tier-cap-remaining'], undefined);
+});
+
 test('429 responses leave unlimited tier caps at -1 and do not settle credits', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(429);
@@ -148,7 +203,13 @@ test('429 responses leave unlimited tier caps at -1 and do not settle credits', 
 
   await finalizeMetering(
     createDeps(redis, connect),
-    createRequest(meteringContext({ tierCapRemaining: -1, tier: { ...tier, dailySearchCap: null } })),
+    createRequest(meteringContext({
+      cost: 0,
+      quotaCovered: true,
+      creditsRemaining: 10,
+      tierCapRemaining: -1,
+      tier: { ...tier, dailySearchCap: null },
+    })),
     reply,
     { error: 'rate limited' },
   );
