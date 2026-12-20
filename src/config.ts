@@ -9,6 +9,7 @@ import {
   type SourceAdapters,
 } from './contracts/markets.ts';
 import type { SemanticSearchConfig } from './search/semantic-search.ts';
+import type { SearchTraceConfigSnapshot } from './search/trace-types.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
@@ -137,13 +138,44 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 type Env = Readonly<Record<string, string | undefined>>;
 const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 
-interface StartupConfig extends AppConfig {
+export const DEFAULT_RRF_K = 60;
+
+export interface StartupConfig extends AppConfig {
   searchMarkets: MarketRegistry;
   chainShortlistCap: number;
   rerankLenCap: number;
   rerankResultLimit: number;
   semanticSearch?: SemanticSearchConfig;
   reranker?: { model: string; nvidiaApiKey: string; timeoutMs: number };
+  evalsDatabaseUrl?: string;
+  evalsTraceTimeoutMs: number;
+}
+
+export function buildSearchTraceConfigSnapshot(
+  config: Pick<
+    StartupConfig,
+    | 'appVersion'
+    | 'chainShortlistCap'
+    | 'rerankLenCap'
+    | 'rerankResultLimit'
+    | 'semanticSearch'
+    | 'reranker'
+  >,
+): SearchTraceConfigSnapshot {
+  const semantic = config.semanticSearch;
+  return {
+    appVersion: config.appVersion,
+    chainShortlistCap: config.chainShortlistCap,
+    rerankLenCap: config.rerankLenCap,
+    rerankResultLimit: config.rerankResultLimit,
+    rrfK: DEFAULT_RRF_K,
+    embeddingModel: semantic ? semantic.embeddingModel : null,
+    vectorDimensions: semantic ? semantic.dimensions : null,
+    vectorTopK: semantic ? semantic.topK : null,
+    similarityThreshold: semantic?.similarityThreshold ?? null,
+    zillizCollection: semantic ? semantic.collection : null,
+    rerankModel: config.reranker ? config.reranker.model : null,
+  };
 }
 
 export function requireDatabaseUrl(env: Env): string {
@@ -182,6 +214,8 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   const billing = readBillingConfig(env, logEnv, Boolean(sandboxPayments), invalid);
   const paddle = readPaddleConfig(env, missing, invalid);
   const playground = readPlaygroundConfig(env, production, missing, invalid);
+  const evalsDatabaseUrl = readOptionalDatabaseUrl(env.EVALS_DATABASE_URL, 'EVALS_DATABASE_URL', invalid);
+  const evalsTraceTimeoutMs = readInt(env, 'EVALS_TRACE_TIMEOUT_MS', 3_000, 100, 30_000, invalid);
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -213,6 +247,8 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
     rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
     ...readHybridSettings(env, requestTimeoutMs, missing, invalid),
+    evalsTraceTimeoutMs,
+    ...(evalsDatabaseUrl ? { evalsDatabaseUrl } : {}),
     ...(sandboxPayments ? { sandboxPayments } : {}),
   };
 
@@ -816,6 +852,19 @@ function readBounded(
     return '';
   }
   return value;
+}
+
+function readOptionalDatabaseUrl(
+  value: string | undefined,
+  name: string,
+  invalid: string[],
+): string | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (value.trim() === '') {
+    invalid.push(name);
+    return undefined;
+  }
+  return readDatabaseUrl(value, name, invalid);
 }
 
 function readDatabaseUrl(
