@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { buildApp } from '../../src/app.ts';
+import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import type { VectorCatalogReader } from '../../src/db/catalog.ts';
+import type { RedisInstance } from '../../src/db/redis.ts';
 import { HttpError } from '../../src/http/errors.ts';
+import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { buildRerankPassage } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
-import { readSearchErrorTrace } from '../../src/search/trace-types.ts';
+import { createPgSearchTraceSink } from '../../src/search/trace-sink.ts';
+import {
+  readSearchErrorTrace,
+  type SearchTraceConfigSnapshot,
+  type SearchTraceRecord,
+  type SearchTraceSink,
+} from '../../src/search/trace-types.ts';
+import { createTestConfig, createTestPlaygroundConfig } from '../fixtures/config.ts';
 
 function makeLogger() {
   return createLoggerFactory({
@@ -426,4 +437,250 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
       return true;
     },
   );
+});
+
+const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
+  appVersion: 'test',
+  chainShortlistCap: 6,
+  rerankLenCap: 60,
+  rerankResultLimit: 10,
+  rrfK: 60,
+  embeddingModel: 'nvidia/nemotron-3.5-embed-8b',
+  vectorDimensions: 768,
+  vectorTopK: 100,
+  similarityThreshold: 0.45,
+  zillizCollection: 'products_v1',
+  rerankModel: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+};
+
+function makeCatalog(rows: StoredProduct[], fail = false) {
+  return {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      if (fail) {
+        throw new Error('catalog offline');
+      }
+      return fn({
+        async findBySku(code) {
+          return rows.filter((row) => row.itemCode === code);
+        },
+        async findNameCandidates() {
+          return rows;
+        },
+        async findByDocumentIds() {
+          return [];
+        },
+      });
+    },
+  };
+}
+
+function makeRecordingSink() {
+  const traces: SearchTraceRecord[] = [];
+  const sink: SearchTraceSink = {
+    record(trace) {
+      traces.push(trace);
+    },
+    async drain() {},
+  };
+  return { sink, traces };
+}
+
+test('GET /v1/search and GET /v1/playground/search emit traces without changing HTTP responses', async () => {
+  const rows = [product('shufersal', '100', 'oat milk')];
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const redis = {
+    async eval() {
+      return [0, 1];
+    },
+  } as unknown as RedisInstance;
+  const config = createTestConfig({
+    playground: createTestPlaygroundConfig({ enabled: true, turnstileSecretKey: 'fixture-secret' }),
+  });
+
+  const baselineApp = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog(rows),
+    searchConfig: { markets, chainShortlistCap: 6 },
+    redis,
+    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+  });
+
+  const { sink, traces } = makeRecordingSink();
+  const tracedApp = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog(rows),
+    searchConfig: { markets, chainShortlistCap: 6 },
+    traceSink: sink,
+    traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+    redis,
+    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+  });
+
+  try {
+    const baseSearch = await baselineApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const tracedSearch = await tracedApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(baseSearch.statusCode, 200);
+    assert.equal(tracedSearch.statusCode, 200);
+    assert.equal(tracedSearch.body, baseSearch.body);
+
+    const basePlay = await baselineApp.inject({
+      method: 'GET',
+      url: '/v1/playground/search?country=IL&queryType=name&q=oat%20milk',
+      headers: { 'x-turnstile-token': 'tok-1' },
+    });
+    const tracedPlay = await tracedApp.inject({
+      method: 'GET',
+      url: '/v1/playground/search?country=IL&queryType=name&q=oat%20milk',
+      headers: { 'x-turnstile-token': 'tok-2' },
+    });
+    assert.equal(basePlay.statusCode, 200);
+    assert.equal(tracedPlay.statusCode, 200);
+    assert.equal(tracedPlay.body, basePlay.body);
+
+    assert.equal(traces.length, 2);
+    assert.equal(traces[0]?.source, 'search');
+    assert.equal(traces[0]?.searchMode, 'keyword_only');
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.requestId, tracedSearch.headers['x-request-id']);
+    assert.deepEqual(traces[0]?.configSnapshot, SAMPLE_CONFIG_SNAPSHOT);
+    assert.equal(traces[0]?.resultCount, 1);
+    assert.equal(traces[0]?.shortlistCount, 0);
+    assert.equal(traces[0]?.stageOutputs.finalResults.length, 1);
+
+    assert.equal(traces[1]?.source, 'playground_search');
+    assert.equal(traces[1]?.requestId, tracedPlay.headers['x-request-id']);
+    assert.equal(traces[1]?.status, 'ok');
+  } finally {
+    await baselineApp.close();
+    await tracedApp.close();
+  }
+});
+
+test('400 and 429 responses are not traced while 0-result 200 and 503 failures are traced', async () => {
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const { sink, traces } = makeRecordingSink();
+
+  const emptyApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([]),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+    rateLimit: createRateLimiter({ searchPerMinute: 3, refreshPerMinute: 5, now: () => 0 }),
+  });
+
+  const failingHybridApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: {
+      markets,
+      chainShortlistCap: 6,
+      traceSink: sink,
+      traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+      hybridSearch: createHybridSearch({
+        catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+        logger: makeLogger(),
+        chainCap: 6,
+        rerankCap: 60,
+        resultLimit: 10,
+        async rerank() {
+          throw new Error('reranker down');
+        },
+      }),
+    },
+  });
+
+  const failingKeywordApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([], true),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+  });
+
+  try {
+    const bad = await emptyApp.inject('/v1/search?queryType=name&q=oat');
+    assert.equal(bad.statusCode, 400);
+
+    const zero = await emptyApp.inject('/v1/search?country=IL&queryType=name&q=nothing');
+    assert.equal(zero.statusCode, 200);
+    assert.deepEqual(zero.json(), []);
+
+    const okTwo = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    assert.equal(okTwo.statusCode, 200);
+
+    const limited = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    assert.equal(limited.statusCode, 429);
+
+    const hybridErr = await failingHybridApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(hybridErr.statusCode, 503);
+    assert.equal(hybridErr.json().error.code, 'UNAVAILABLE');
+
+    const kwErr = await failingKeywordApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(kwErr.statusCode, 503);
+    assert.equal(kwErr.json().error.code, 'UNAVAILABLE');
+
+    assert.equal(traces.length, 4);
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.resultCount, 0);
+    assert.equal(traces[1]?.status, 'ok');
+    assert.equal(traces[1]?.queryType, 'sku');
+    assert.equal(traces[2]?.status, 'error');
+    assert.equal(traces[2]?.searchMode, 'hybrid');
+    assert.equal(traces[2]?.errorStage, 'rerank');
+    assert.equal(traces[2]?.errorCode, 'UNAVAILABLE');
+    assert.equal(traces[2]?.shortlistCount, 1);
+    assert.equal(traces[3]?.status, 'error');
+    assert.equal(traces[3]?.searchMode, 'keyword_only');
+    assert.equal(traces[3]?.errorStage, 'local_db');
+    assert.equal(traces[3]?.errorCode, 'UNAVAILABLE');
+  } finally {
+    await emptyApp.close();
+    await failingHybridApp.close();
+    await failingKeywordApp.close();
+  }
+});
+
+test('hanging Eval DB writes never block /v1/search or fail /health/ready', async () => {
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const logger = makeLogger();
+  const sink = createPgSearchTraceSink(
+    {
+      query() {
+        return new Promise((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          timer.unref?.();
+        });
+      },
+    },
+    logger,
+  );
+  const app = buildApp({
+    config: createTestConfig(),
+    logger,
+    readyCheck: async () => true,
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+  });
+
+  try {
+    const start = performance.now();
+    const searchRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const elapsed = performance.now() - start;
+    assert.equal(searchRes.statusCode, 200);
+    assert.ok(elapsed < 100, `search waited on slow eval db: ${elapsed}ms`);
+
+    const readyRes = await app.inject('/health/ready');
+    assert.equal(readyRes.statusCode, 200);
+  } finally {
+    await app.close();
+    await sink.drain(20);
+  }
 });
