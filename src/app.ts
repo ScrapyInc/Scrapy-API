@@ -192,17 +192,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.get('/openapi.json', async () => openApiDocument());
 
-  const resolvedSearchConfig = options.searchConfig
-    ? {
-        ...options.searchConfig,
-        ...(options.traceSink && !options.searchConfig.traceSink
-          ? { traceSink: options.traceSink }
-          : {}),
-        ...(options.traceConfigSnapshot && !options.searchConfig.traceConfigSnapshot
-          ? { traceConfigSnapshot: options.traceConfigSnapshot }
-          : {}),
-      }
-    : undefined;
+  let resolvedSearchConfig: SearchConfig | undefined;
+  if (options.searchConfig) {
+    resolvedSearchConfig = { ...options.searchConfig };
+    if (options.traceSink && !resolvedSearchConfig.traceSink) {
+      resolvedSearchConfig.traceSink = options.traceSink;
+    }
+    if (options.traceConfigSnapshot && !resolvedSearchConfig.traceConfigSnapshot) {
+      resolvedSearchConfig.traceConfigSnapshot = options.traceConfigSnapshot;
+    }
+  }
 
   registerReady(app, options.readyCheck ?? (async () => false));
   if (options.catalog && resolvedSearchConfig) {

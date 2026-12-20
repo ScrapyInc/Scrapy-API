@@ -17,6 +17,7 @@ import {
   type SearchTraceRecord,
   type SearchTraceSink,
   type SearchTraceSource,
+  type SearchTraceTimingsMs,
 } from './trace-types.ts';
 
 export interface SearchConfig {
@@ -127,16 +128,8 @@ function buildSuccessTrace(input: {
   const stageOutputs = stageTrace
     ? stageTrace.stageOutputs
     : { ...emptyStageOutputs(), finalResults: buildTraceFinalResults(result.items) };
-  const timingsMs = stageTrace
-    ? { totalMs, ...stageTrace.timingsMs }
-    : {
-        totalMs,
-        semanticMs: 0,
-        localDbMs: searchMode === 'keyword_only' ? totalMs : 0,
-        liveMs: 0,
-        fusionMs: 0,
-        rerankMs: 0,
-      };
+  const fallbackLocalDbMs = searchMode === 'keyword_only' ? totalMs : 0;
+  const timingsMs = resolveTimingsMs(totalMs, stageTrace?.timingsMs, fallbackLocalDbMs);
   const shortlistCount = stageTrace ? stageTrace.shortlistCount : 0;
 
   return {
@@ -190,16 +183,8 @@ function buildErrorTrace(input: {
     errorCode = 'UNAVAILABLE';
   }
 
-  const timingsMs = attached
-    ? { totalMs: input.totalMs, ...attached.timingsMs }
-    : {
-        totalMs: input.totalMs,
-        semanticMs: 0,
-        localDbMs: input.enteredLocalDb ? input.totalMs : 0,
-        liveMs: 0,
-        fusionMs: 0,
-        rerankMs: 0,
-      };
+  const fallbackLocalDbMs = input.enteredLocalDb ? input.totalMs : 0;
+  const timingsMs = resolveTimingsMs(input.totalMs, attached?.timingsMs, fallbackLocalDbMs);
 
   return {
     requestId: input.requestId,
@@ -219,6 +204,24 @@ function buildErrorTrace(input: {
     candidatesScored: attached ? attached.candidatesScored : 0,
     shortlistCount: attached ? attached.shortlistCount : 0,
     resultCount: 0,
+  };
+}
+
+function resolveTimingsMs(
+  totalMs: number,
+  stageTimings: Omit<SearchTraceTimingsMs, 'totalMs'> | undefined,
+  fallbackLocalDbMs: number,
+): SearchTraceTimingsMs {
+  if (stageTimings) {
+    return { totalMs, ...stageTimings };
+  }
+  return {
+    totalMs,
+    semanticMs: 0,
+    localDbMs: fallbackLocalDbMs,
+    liveMs: 0,
+    fusionMs: 0,
+    rerankMs: 0,
   };
 }
 
