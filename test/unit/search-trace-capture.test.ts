@@ -1,0 +1,686 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { buildApp } from '../../src/app.ts';
+import { createMarketRegistry } from '../../src/contracts/markets.ts';
+import type { SourceBinding } from '../../src/contracts/markets.ts';
+import type { VectorCatalogReader } from '../../src/db/catalog.ts';
+import type { RedisInstance } from '../../src/db/redis.ts';
+import { HttpError } from '../../src/http/errors.ts';
+import { createRateLimiter } from '../../src/http/rate-limit.ts';
+import { createLoggerFactory } from '../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createHybridSearch } from '../../src/search/hybrid-search.ts';
+import type { StoredProduct } from '../../src/search/rank.ts';
+import { buildRerankPassage } from '../../src/search/rerank.ts';
+import { tokenize } from '../../src/search/score.ts';
+import { createPgSearchTraceSink } from '../../src/search/trace-sink.ts';
+import {
+  readSearchErrorTrace,
+  type SearchTraceConfigSnapshot,
+  type SearchTraceRecord,
+  type SearchTraceSink,
+} from '../../src/search/trace-types.ts';
+import { createTestConfig, createTestPlaygroundConfig } from '../fixtures/config.ts';
+
+function makeLogger() {
+  return createLoggerFactory({
+    level: 'debug',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+}
+
+function product(
+  chainId: string,
+  itemCode: string,
+  itemName: string,
+  extra: Record<string, unknown> = {},
+): StoredProduct {
+  return {
+    chainId,
+    countryCode: 'IL',
+    itemCode,
+    itemName,
+    manufactureName: 'Oatly',
+    itemPrice: '14.90',
+    quantity: '1',
+    unitQty: 'L',
+    nameTokens: tokenize(itemName),
+    runId: '00000000-0000-4000-8000-000000000001',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+    ...extra,
+  };
+}
+
+const MIXED_SOURCES: readonly SourceBinding[] = [
+  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  { country: 'IL', kind: 'live', adapterId: 'adapter-x', enabled: true },
+];
+
+test('hybrid name search populates all 7 stageOutputs arrays with exact rerank passages', async () => {
+  const keywordProduct = product('shufersal', '100', 'oat milk unsweetened');
+  const vectorProduct = product('shufersal', '200', 'barista oat drink');
+  const rerankPassagesSeen: string[] = [];
+
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 2,
+    catalog: {
+      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        return fn({
+          async findBySku() {
+            return [];
+          },
+          async findNameCandidates(phrase) {
+            return phrase === 'oat milk' ? [keywordProduct] : [];
+          },
+          async findByDocumentIds(ids) {
+            return ids.includes('doc-1') ? [vectorProduct] : [];
+          },
+        });
+      },
+    },
+    async searchVectors(phrase) {
+      if (phrase === 'oat milk') {
+        return [{ documentId: 'doc-1', similarity: 0.91 }];
+      }
+      return [{ documentId: 'doc-stale', similarity: 0.55 }];
+    },
+    liveAdapters: new Map([
+      [
+        'adapter-x',
+        {
+          timeoutMs: 500,
+          async search(_query, country) {
+            return [
+              {
+                countryCode: country,
+                chainId: 'chain-x',
+                rowId: 'live-row-1',
+                retailerSku: 'SKU-LIVE',
+                data: {
+                  itemName: 'organic oat milk',
+                  manufactureName: 'BrandX',
+                  itemPrice: '12.50',
+                  quantity: '1',
+                  unitQty: 'L',
+                },
+              },
+            ];
+          },
+        },
+      ],
+    ]),
+    async rerank(_query, passages) {
+      rerankPassagesSeen.push(...passages);
+      return passages.map((text) => {
+        if (text.includes('barista')) return 9.5;
+        if (text.includes('organic')) return 5.0;
+        return 2.0;
+      });
+    },
+  });
+
+  const outcome = await search(
+    { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+    'IL',
+    MIXED_SOURCES,
+  );
+
+  assert.ok(outcome.trace);
+  const { stageOutputs, timingsMs, shortlistCount } = outcome.trace;
+  assert.equal(shortlistCount, 3);
+  assert.equal(outcome.candidatesScored, 4);
+  assert.equal(outcome.items.length, 2);
+
+  for (const duration of Object.values(timingsMs)) {
+    assert.equal(Number.isInteger(duration) && duration >= 0, true);
+  }
+
+  assert.deepEqual(stageOutputs.vectorRawHits, [
+    { phrase: 'oat milk', rank: 1, documentId: 'doc-1', similarity: 0.91 },
+    { phrase: 'milk', rank: 1, documentId: 'doc-stale', similarity: 0.55 },
+  ]);
+  assert.deepEqual(stageOutputs.vectorResolved, [
+    { phrase: 'oat milk', rank: 1, chainId: 'shufersal', sku: '200', itemName: 'barista oat drink' },
+  ]);
+  assert.deepEqual(stageOutputs.keywordHits, [
+    { phrase: 'oat milk', rank: 1, chainId: 'shufersal', sku: '100', itemName: 'oat milk unsweetened' },
+  ]);
+  assert.equal(stageOutputs.liveHits.length, 2);
+  assert.deepEqual(stageOutputs.liveHits[0], {
+    sourceId: 'adapter-x',
+    phrase: 'oat milk',
+    rank: 1,
+    chainId: 'chain-x',
+    sku: 'SKU-LIVE',
+    itemName: 'organic oat milk',
+  });
+  assert.equal(stageOutputs.fusedResults.length, 3);
+  assert.deepEqual(
+    stageOutputs.fusedResults.map((entry) => entry.rank),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    stageOutputs.rerankShortlist.map((entry) => entry.passage),
+    rerankPassagesSeen,
+  );
+  assert.deepEqual(
+    stageOutputs.rerankShortlist.map((entry) => entry.preRank),
+    [1, 2, 3],
+  );
+  assert.deepEqual(stageOutputs.finalResults, [
+    {
+      rank: 1,
+      chainId: 'shufersal',
+      sku: '200',
+      itemName: 'barista oat drink',
+      manufactureName: 'Oatly',
+      itemPrice: '14.90',
+      quantity: '1',
+      unitQty: 'L',
+      score: 9.5,
+      passage: buildRerankPassage(vectorProduct),
+    },
+    {
+      rank: 2,
+      chainId: 'chain-x',
+      sku: 'SKU-LIVE',
+      itemName: 'organic oat milk',
+      manufactureName: 'BrandX',
+      itemPrice: '12.50',
+      quantity: '1',
+      unitQty: 'L',
+      score: 5.0,
+      passage: buildRerankPassage({
+        itemName: 'organic oat milk',
+        manufactureName: 'BrandX',
+        quantity: '1',
+        unitQty: 'L',
+      }),
+    },
+  ]);
+});
+
+test('hybrid sku search and 0-result name search emit valid traces with empty unused stages', async () => {
+  const skuItem = product('shufersal', '00123', 'milk');
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: {
+      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        return fn({
+          async findBySku(code) {
+            return code === '00123' ? [skuItem] : [];
+          },
+          async findNameCandidates() {
+            return [];
+          },
+          async findByDocumentIds() {
+            return [];
+          },
+        });
+      },
+    },
+    async searchVectors() {
+      return [];
+    },
+    async rerank() {
+      assert.fail('rerank should not run for sku or 0-result searches');
+    },
+  });
+
+  const localOnly: readonly SourceBinding[] = [
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ];
+
+  const skuOutcome = await search({ queryType: 'sku', q: '00123' }, 'IL', localOnly);
+  assert.ok(skuOutcome.trace);
+  assert.equal(skuOutcome.trace.shortlistCount, 0);
+  assert.equal(skuOutcome.trace.timingsMs.rerankMs, 0);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.vectorRawHits, []);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.vectorResolved, []);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.keywordHits, []);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.liveHits, []);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.fusedResults, []);
+  assert.deepEqual(skuOutcome.trace.stageOutputs.rerankShortlist, []);
+  assert.equal(skuOutcome.trace.stageOutputs.finalResults.length, 1);
+  assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.sku, '00123');
+  assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.score, 10000);
+
+  const emptyOutcome = await search({ queryType: 'name', q: 'missing' }, 'IL', localOnly);
+  assert.ok(emptyOutcome.trace);
+  assert.equal(emptyOutcome.items.length, 0);
+  assert.equal(emptyOutcome.trace.shortlistCount, 0);
+  assert.equal(emptyOutcome.trace.timingsMs.rerankMs, 0);
+  assert.deepEqual(emptyOutcome.trace.stageOutputs.rerankShortlist, []);
+  assert.deepEqual(emptyOutcome.trace.stageOutputs.finalResults, []);
+});
+
+test('upstream stage failures throw HttpError 503 and attach partial traces for every stage', async () => {
+  const kwProduct = product('shufersal', '100', 'oat milk');
+  const localOnly: readonly SourceBinding[] = [
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ];
+
+  const semanticFail = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: {
+      async withSnapshot() {
+        assert.fail('catalog should not run after semantic failure');
+      },
+    },
+    async searchVectors(phrase) {
+      if (phrase === 'alt') {
+        throw new Error('zilliz down');
+      }
+      return [{ documentId: 'doc-1', similarity: 0.8 }];
+    },
+    async rerank() {
+      return [];
+    },
+  });
+
+  await assert.rejects(
+    semanticFail({ queryType: 'name', q: 'oat milk', alternativeQuery: 'alt' }, 'IL', localOnly),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 503);
+      assert.equal(error.code, 'UNAVAILABLE');
+      const attached = readSearchErrorTrace(error);
+      assert.ok(attached);
+      assert.equal(attached.errorStage, 'semantic');
+      assert.equal(attached.errorCode, 'UNAVAILABLE');
+      assert.equal(attached.stageOutputs.vectorRawHits.length, 1);
+      assert.equal(attached.candidatesScored, 0);
+      return true;
+    },
+  );
+
+  const localDbFail = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: {
+      async withSnapshot() {
+        throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      },
+    },
+    async searchVectors() {
+      return [{ documentId: 'doc-1', similarity: 0.8 }];
+    },
+    async rerank() {
+      return [];
+    },
+  });
+
+  await assert.rejects(
+    localDbFail({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 503);
+      const attached = readSearchErrorTrace(error);
+      assert.ok(attached);
+      assert.equal(attached.errorStage, 'local_db');
+      assert.equal(attached.errorCode, 'UNAVAILABLE');
+      assert.equal(attached.stageOutputs.vectorRawHits.length, 1);
+      return true;
+    },
+  );
+
+  const liveFail = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: {
+      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        return fn({
+          async findBySku() {
+            return [];
+          },
+          async findNameCandidates() {
+            return [kwProduct];
+          },
+          async findByDocumentIds() {
+            return [];
+          },
+        });
+      },
+    },
+    liveAdapters: new Map([
+      [
+        'adapter-x',
+        {
+          timeoutMs: 500,
+          async search() {
+            throw new Error('upstream boom');
+          },
+        },
+      ],
+    ]),
+    async rerank() {
+      return [];
+    },
+  });
+
+  await assert.rejects(
+    liveFail({ queryType: 'name', q: 'oat milk' }, 'IL', MIXED_SOURCES),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 503);
+      const attached = readSearchErrorTrace(error);
+      assert.ok(attached);
+      assert.equal(attached.errorStage, 'live:adapter-x');
+      assert.equal(attached.errorCode, 'UNAVAILABLE');
+      assert.equal(attached.stageOutputs.keywordHits.length, 1);
+      assert.equal(attached.candidatesScored, 1);
+      return true;
+    },
+  );
+
+  const rerankFail = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: {
+      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        return fn({
+          async findBySku() {
+            return [];
+          },
+          async findNameCandidates() {
+            return [kwProduct];
+          },
+          async findByDocumentIds() {
+            return [];
+          },
+        });
+      },
+    },
+    async searchVectors() {
+      return [{ documentId: 'doc-1', similarity: 0.77 }];
+    },
+    async rerank() {
+      throw new Error('nvidia 500');
+    },
+  });
+
+  await assert.rejects(
+    rerankFail({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.statusCode, 503);
+      const attached = readSearchErrorTrace(error);
+      assert.ok(attached);
+      assert.equal(attached.errorStage, 'rerank');
+      assert.equal(attached.errorCode, 'UNAVAILABLE');
+      assert.equal(attached.candidatesScored, 1);
+      assert.equal(attached.shortlistCount, 1);
+      assert.equal(attached.stageOutputs.vectorRawHits.length, 1);
+      assert.equal(attached.stageOutputs.keywordHits.length, 1);
+      assert.equal(attached.stageOutputs.fusedResults.length, 1);
+      assert.equal(attached.stageOutputs.rerankShortlist.length, 1);
+      assert.equal(attached.stageOutputs.rerankShortlist[0]?.passage, buildRerankPassage(kwProduct));
+      assert.deepEqual(attached.stageOutputs.finalResults, []);
+      return true;
+    },
+  );
+});
+
+const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
+  appVersion: 'test',
+  chainShortlistCap: 6,
+  rerankLenCap: 60,
+  rerankResultLimit: 10,
+  rrfK: 60,
+  embeddingModel: 'nvidia/nemotron-3.5-embed-8b',
+  vectorDimensions: 768,
+  vectorTopK: 100,
+  similarityThreshold: 0.45,
+  zillizCollection: 'products_v1',
+  rerankModel: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+};
+
+function makeCatalog(rows: StoredProduct[], fail = false) {
+  return {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      if (fail) {
+        throw new Error('catalog offline');
+      }
+      return fn({
+        async findBySku(code) {
+          return rows.filter((row) => row.itemCode === code);
+        },
+        async findNameCandidates() {
+          return rows;
+        },
+        async findByDocumentIds() {
+          return [];
+        },
+      });
+    },
+  };
+}
+
+function makeRecordingSink() {
+  const traces: SearchTraceRecord[] = [];
+  const sink: SearchTraceSink = {
+    record(trace) {
+      traces.push(trace);
+    },
+    async drain() {},
+  };
+  return { sink, traces };
+}
+
+test('GET /v1/search and GET /v1/playground/search emit traces without changing HTTP responses', async () => {
+  const rows = [product('shufersal', '100', 'oat milk')];
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const redis = {
+    async eval() {
+      return [0, 1];
+    },
+  } as unknown as RedisInstance;
+  const config = createTestConfig({
+    playground: createTestPlaygroundConfig({ enabled: true, turnstileSecretKey: 'fixture-secret' }),
+  });
+
+  const baselineApp = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog(rows),
+    searchConfig: { markets, chainShortlistCap: 6 },
+    redis,
+    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+  });
+
+  const { sink, traces } = makeRecordingSink();
+  const tracedApp = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog(rows),
+    searchConfig: { markets, chainShortlistCap: 6 },
+    traceSink: sink,
+    traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+    redis,
+    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+  });
+
+  try {
+    const baseSearch = await baselineApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const tracedSearch = await tracedApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(baseSearch.statusCode, 200);
+    assert.equal(tracedSearch.statusCode, 200);
+    assert.equal(tracedSearch.body, baseSearch.body);
+
+    const basePlay = await baselineApp.inject({
+      method: 'GET',
+      url: '/v1/playground/search?country=IL&queryType=name&q=oat%20milk',
+      headers: { 'x-turnstile-token': 'tok-1' },
+    });
+    const tracedPlay = await tracedApp.inject({
+      method: 'GET',
+      url: '/v1/playground/search?country=IL&queryType=name&q=oat%20milk',
+      headers: { 'x-turnstile-token': 'tok-2' },
+    });
+    assert.equal(basePlay.statusCode, 200);
+    assert.equal(tracedPlay.statusCode, 200);
+    assert.equal(tracedPlay.body, basePlay.body);
+
+    assert.equal(traces.length, 2);
+    assert.equal(traces[0]?.source, 'search');
+    assert.equal(traces[0]?.searchMode, 'keyword_only');
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.requestId, tracedSearch.headers['x-request-id']);
+    assert.deepEqual(traces[0]?.configSnapshot, SAMPLE_CONFIG_SNAPSHOT);
+    assert.equal(traces[0]?.resultCount, 1);
+    assert.equal(traces[0]?.shortlistCount, 0);
+    assert.equal(traces[0]?.stageOutputs.finalResults.length, 1);
+
+    assert.equal(traces[1]?.source, 'playground_search');
+    assert.equal(traces[1]?.requestId, tracedPlay.headers['x-request-id']);
+    assert.equal(traces[1]?.status, 'ok');
+  } finally {
+    await baselineApp.close();
+    await tracedApp.close();
+  }
+});
+
+test('400 and 429 responses are not traced while 0-result 200 and 503 failures are traced', async () => {
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const { sink, traces } = makeRecordingSink();
+
+  const emptyApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([]),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+    rateLimit: createRateLimiter({ searchPerMinute: 3, refreshPerMinute: 5, now: () => 0 }),
+  });
+
+  const failingHybridApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: {
+      markets,
+      chainShortlistCap: 6,
+      traceSink: sink,
+      traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+      hybridSearch: createHybridSearch({
+        catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+        logger: makeLogger(),
+        chainCap: 6,
+        rerankCap: 60,
+        resultLimit: 10,
+        async rerank() {
+          throw new Error('reranker down');
+        },
+      }),
+    },
+  });
+
+  const failingKeywordApp = buildApp({
+    config: createTestConfig(),
+    logger: makeLogger(),
+    catalog: makeCatalog([], true),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+  });
+
+  try {
+    const bad = await emptyApp.inject('/v1/search?queryType=name&q=oat');
+    assert.equal(bad.statusCode, 400);
+
+    const zero = await emptyApp.inject('/v1/search?country=IL&queryType=name&q=nothing');
+    assert.equal(zero.statusCode, 200);
+    assert.deepEqual(zero.json(), []);
+
+    const okTwo = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    assert.equal(okTwo.statusCode, 200);
+
+    const limited = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    assert.equal(limited.statusCode, 429);
+
+    const hybridErr = await failingHybridApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(hybridErr.statusCode, 503);
+    assert.equal(hybridErr.json().error.code, 'UNAVAILABLE');
+
+    const kwErr = await failingKeywordApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(kwErr.statusCode, 503);
+    assert.equal(kwErr.json().error.code, 'UNAVAILABLE');
+
+    assert.equal(traces.length, 4);
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.resultCount, 0);
+    assert.equal(traces[1]?.status, 'ok');
+    assert.equal(traces[1]?.queryType, 'sku');
+    assert.equal(traces[2]?.status, 'error');
+    assert.equal(traces[2]?.searchMode, 'hybrid');
+    assert.equal(traces[2]?.errorStage, 'rerank');
+    assert.equal(traces[2]?.errorCode, 'UNAVAILABLE');
+    assert.equal(traces[2]?.shortlistCount, 1);
+    assert.equal(traces[3]?.status, 'error');
+    assert.equal(traces[3]?.searchMode, 'keyword_only');
+    assert.equal(traces[3]?.errorStage, 'local_db');
+    assert.equal(traces[3]?.errorCode, 'UNAVAILABLE');
+  } finally {
+    await emptyApp.close();
+    await failingHybridApp.close();
+    await failingKeywordApp.close();
+  }
+});
+
+test('hanging Eval DB writes never block /v1/search or fail /health/ready', async () => {
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const logger = makeLogger();
+  const sink = createPgSearchTraceSink(
+    {
+      query() {
+        return new Promise((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          timer.unref?.();
+        });
+      },
+    },
+    logger,
+  );
+  const app = buildApp({
+    config: createTestConfig(),
+    logger,
+    readyCheck: async () => true,
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+  });
+
+  try {
+    const start = performance.now();
+    const searchRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const elapsed = performance.now() - start;
+    assert.equal(searchRes.statusCode, 200);
+    assert.ok(elapsed < 100, `search waited on slow eval db: ${elapsed}ms`);
+
+    const readyRes = await app.inject('/health/ready');
+    assert.equal(readyRes.statusCode, 200);
+  } finally {
+    await app.close();
+    await sink.drain(20);
+  }
+});

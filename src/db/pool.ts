@@ -54,3 +54,22 @@ export function createServicePool(
   });
   return pool;
 }
+
+export function createEvalsPool(
+  connectionString: string,
+  statementTimeoutMs: number,
+  connectionTimeoutMs = 3_000,
+): pg.Pool {
+  const url = new URL(connectionString);
+  const local = isLocalDatabase(connectionString);
+  if (!local) {
+    url.searchParams.set('sslmode', 'verify-full');
+  }
+  return new Pool({
+    connectionString: url.toString(),
+    max: 2,
+    connectionTimeoutMillis: connectionTimeoutMs,
+    statement_timeout: statementTimeoutMs,
+    ssl: local ? undefined : { rejectUnauthorized: true },
+  });
+}

@@ -7,7 +7,7 @@ import { rootCertificates } from 'node:tls';
 
 import pg from 'pg';
 
-import { createPool, createServicePool } from '../../src/db/pool.ts';
+import { createEvalsPool, createPool, createServicePool } from '../../src/db/pool.ts';
 
 test('remote connections use the configured CA even with sslmode in DATABASE_URL', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'api-ca-'));
@@ -69,4 +69,31 @@ test('createServicePool uses SSL for remote connections', () => {
   assert.ok(ssl);
   assert.notEqual(ssl.rejectUnauthorized, false);
   pool.end();
+});
+
+test('createEvalsPool uses small dedicated pool limits and local SSL disabled', async () => {
+  const pool = createEvalsPool('postgresql://app@127.0.0.1:5432/evals_db', 3_000);
+  try {
+    assert.equal(pool.options.max, 2);
+    assert.equal(pool.options.connectionTimeoutMillis, 3_000);
+    assert.equal(pool.options.statement_timeout, 3_000);
+    assert.equal(pool.options.ssl, undefined);
+  } finally {
+    await pool.end();
+  }
+});
+
+test('createEvalsPool enforces certificate verification for remote URLs', async () => {
+  const pool = createEvalsPool('postgresql://app:password@db.example:5432/evals_db?sslmode=no-verify', 2_500);
+  try {
+    assert.equal(pool.options.max, 2);
+    assert.equal(pool.options.connectionTimeoutMillis, 3_000);
+    assert.equal(pool.options.statement_timeout, 2_500);
+    const client = new pg.Client(pool.options);
+    const ssl = client.ssl as unknown as { rejectUnauthorized?: boolean };
+    assert.ok(ssl);
+    assert.notEqual(ssl.rejectUnauthorized, false);
+  } finally {
+    await pool.end();
+  }
 });

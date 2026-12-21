@@ -43,7 +43,7 @@ export async function rerankProducts(
   if (query.alternativeQuery && query.alternativeQuery !== query.q) {
     text += `\nAlternative wording: ${query.alternativeQuery}`;
   }
-  const scores = await rerank(text, items.map(({ row }) => passage(row.data)));
+  const scores = await rerank(text, items.map(({ row }) => buildRerankPassage(row.data)));
   const ranked = items.map((item, index) => {
     const score = scores[index];
     if (score === undefined || !Number.isFinite(score)) throw new Error('Missing reranker score');
@@ -75,11 +75,21 @@ function readScores(response: unknown, count: number): number[] {
   return Array.from({ length: count }, (_, index) => scores.get(index)!);
 }
 
-function passage(data: Record<string, unknown>): string {
-  const text = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+export function buildRerankPassage(data: Record<string, unknown>): string {
+  const text = (value: unknown): string => {
+    if (typeof value === 'string' || typeof value === 'number') {
+      return String(value).trim();
+    }
+    return '';
+  };
   const name = text(data.itemName);
   const quantity = [text(data.quantity), text(data.unitQty)].filter(Boolean).join(' ');
   const description = text(data.manufactureItemDescription);
-  return [name, text(data.manufactureName), quantity, description === name ? '' : description]
-    .filter(Boolean).join('\n') || text(data.itemCode) || 'Product';
+  const rendered = [name, text(data.manufactureName), quantity, description === name ? '' : description]
+    .filter(Boolean)
+    .join('\n');
+  if (rendered) return rendered;
+  const itemCode = text(data.itemCode);
+  if (itemCode) return itemCode;
+  return 'Product';
 }

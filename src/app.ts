@@ -27,6 +27,7 @@ import { registerRefresh } from './routes/refreshes.ts';
 import { registerReady } from './routes/health.ts';
 import { registerPlayground } from './routes/playground.ts';
 import { registerSearch, type SearchConfig } from './routes/search.ts';
+import type { SearchTraceConfigSnapshot, SearchTraceSink } from './search/trace-types.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
@@ -61,6 +62,8 @@ interface CommonAppOptions {
   turnstileVerifier?: TurnstileVerifier;
   googleOidc?: GoogleOidcClientOptions;
   paddle?: PaddleAppDeps;
+  traceSink?: SearchTraceSink;
+  traceConfigSnapshot?: SearchTraceConfigSnapshot;
 }
 
 export type BuildAppOptions = CommonAppOptions & (
@@ -189,20 +192,31 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.get('/openapi.json', async () => openApiDocument());
 
+  let resolvedSearchConfig: SearchConfig | undefined;
+  if (options.searchConfig) {
+    resolvedSearchConfig = { ...options.searchConfig };
+    if (options.traceSink && !resolvedSearchConfig.traceSink) {
+      resolvedSearchConfig.traceSink = options.traceSink;
+    }
+    if (options.traceConfigSnapshot && !resolvedSearchConfig.traceConfigSnapshot) {
+      resolvedSearchConfig.traceConfigSnapshot = options.traceConfigSnapshot;
+    }
+  }
+
   registerReady(app, options.readyCheck ?? (async () => false));
-  if (options.catalog) {
+  if (options.catalog && resolvedSearchConfig) {
     registerSearch(app, options.catalog, logger, {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: meteringDeps,
-      searchConfig: options.searchConfig,
+      searchConfig: resolvedSearchConfig,
     });
   }
-  const { config, catalog, searchConfig, redis } = options;
-  const playground = config.playground.enabled && catalog && searchConfig && redis
+  const { config, catalog, redis } = options;
+  const playground = config.playground.enabled && catalog && resolvedSearchConfig && redis
     ? {
         catalog,
-        searchConfig,
+        searchConfig: resolvedSearchConfig,
         limiter: new PlaygroundLimiter(redis, config.auth.authRateLimitKeySecret, {
           ...config.playground,
           useTurnstileTestKey: config.logEnv === 'development' &&

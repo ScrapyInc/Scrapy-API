@@ -2,9 +2,9 @@ import { pathToFileURL } from 'node:url';
 
 import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildApp } from './app.ts';
-import { loadConfig } from './config.ts';
+import { buildSearchTraceConfigSnapshot, loadConfig } from './config.ts';
 import { PgCatalog } from './db/catalog.ts';
-import { createPool, createServicePool } from './db/pool.ts';
+import { createEvalsPool, createPool, createServicePool } from './db/pool.ts';
 import { createRedisClient, validateRedisConnection } from './db/redis.ts';
 import { createLoggerFactory } from './logger/factory.ts';
 import { createConsoleTransport } from './logger/transports/console.ts';
@@ -14,6 +14,7 @@ import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createHybridSearch } from './search/hybrid-search.ts';
 import { createNvidiaReranker } from './search/rerank.ts';
 import { createSemanticSearch } from './search/semantic-search.ts';
+import { createPgSearchTraceSink } from './search/trace-sink.ts';
 
 export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = loadConfig(env);
@@ -31,8 +32,21 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     ? createServicePool(config.sandboxPayments.serviceDatabaseUrl, config.dbQueryTimeoutMs)
     : undefined;
   const redisClient = createRedisClient(config.redisUrl);
+  const evalsPool = config.evalsDatabaseUrl
+    ? createEvalsPool(config.evalsDatabaseUrl, config.evalsTraceTimeoutMs)
+    : undefined;
+  const traceSink = evalsPool ? createPgSearchTraceSink(evalsPool, logger) : undefined;
 
   await validateStartupDependencies(logger, catalogPool, servicePool, redisClient, sandboxPool);
+
+  if (evalsPool) {
+    const evalsOk = await checkDatabase(logger, evalsPool);
+    if (evalsOk) {
+      logger.info('Evals database connection verified');
+    } else {
+      logger.warn('Evals database unavailable at startup; search tracing will continue asynchronously');
+    }
+  }
 
   // In sandbox mode all credit state — including auth, metering, and top-ups —
   // lives in the dedicated sandbox database. The production pool is validated
@@ -67,7 +81,17 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
       return true;
     },
     catalog,
-    searchConfig: { markets: config.searchMarkets, chainShortlistCap: config.chainShortlistCap, hybridSearch },
+    searchConfig: {
+      markets: config.searchMarkets,
+      chainShortlistCap: config.chainShortlistCap,
+      hybridSearch,
+      ...(traceSink
+        ? {
+            traceSink,
+            traceConfigSnapshot: buildSearchTraceConfigSnapshot(config),
+          }
+        : {}),
+    },
     serviceStore: new PgServiceStore(activeServicePool, logger),
     servicePool: activeServicePool,
     ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),
@@ -84,9 +108,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     closing = true;
     stopCleanup();
     await app.close();
+    if (traceSink) {
+      await traceSink.drain(2_000);
+    }
     await catalogPool.end();
     await servicePool.end();
     if (sandboxPool) await sandboxPool.end();
+    if (evalsPool) await evalsPool.end();
     await redisClient.quit();
     await factory.shutdown();
   };
