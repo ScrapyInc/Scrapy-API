@@ -8,7 +8,6 @@ import {
   type MarketRegistry,
   type SourceAdapters,
 } from './contracts/markets.ts';
-import type { SemanticSearchConfig } from './search/semantic-search.ts';
 import type { SearchTraceConfigSnapshot } from './search/trace-types.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
@@ -139,14 +138,33 @@ type Env = Readonly<Record<string, string | undefined>>;
 const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 
 export const DEFAULT_RRF_K = 60;
+export const DEFAULT_EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
+
+/** Embedding + Zilliz settings carried by StartupConfig once vector search is active. */
+export interface SemanticSearchSettings {
+  /** Gemini embedding model slug, e.g. gemini-embedding-2. */
+  embeddingModel: string;
+  /** Gemini API key dedicated to query embeddings. */
+  embeddingApiKey: string;
+  /** Gemini REST base URL; trailing slashes stripped. */
+  embeddingBaseUrl: string;
+  dimensions: number;
+  zillizUri: string;
+  zillizToken: string;
+  collection: string;
+  topK: number;
+  similarityThreshold?: number;
+  timeoutMs: number;
+}
 
 export interface StartupConfig extends AppConfig {
   searchMarkets: MarketRegistry;
   chainShortlistCap: number;
   rerankLenCap: number;
   rerankResultLimit: number;
-  semanticSearch?: SemanticSearchConfig;
-  reranker?: { model: string; nvidiaApiKey: string; timeoutMs: number };
+  semanticSearch?: SemanticSearchSettings;
+  reranker?: { model: string; apiKey: string; timeoutMs: number };
   evalsDatabaseUrl?: string;
   evalsTraceTimeoutMs: number;
 }
@@ -262,38 +280,89 @@ function readHybridSettings(env: Env, timeoutMs: number, missing: string[], inva
   const rerankLenCap = readInt(env, 'RERANK_LEN_CAP', 60, 1, Number.MAX_SAFE_INTEGER, invalid);
   const topK = readInt(env, 'VECTOR_SEARCH_TOP_K', 100, 1, 16_383, invalid);
   const similarityThreshold = readNumber(env, 'VECTOR_SIMILARITY_THRESHOLD', undefined, -1, 1, invalid);
-  const embeddingModel = env.EMBEDDING_MODEL ?? 'nvidia/nemotron-3.5-embed-8b';
+  const embeddingModel = readEmbeddingModel(env, invalid);
+  const dimensions = readInt(env, 'EMBEDDING_DIMENSIONS', 768, 128, 3072, invalid);
+  const embeddingBaseUrl = readEmbeddingBaseUrl(env, invalid);
+
   const model = env.RERANK_MODEL;
-  const modelId = /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-  if (!modelId.test(embeddingModel)) invalid.push('EMBEDDING_MODEL');
   if (model !== undefined && !/^nvidia\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)) {
     invalid.push('RERANK_MODEL');
   }
-  const dimensions = env.VECTOR_SEARCH_DIMENSIONS ?? '768';
-  if (dimensions !== '768' && dimensions !== '2048') invalid.push('VECTOR_SEARCH_DIMENSIONS');
 
   const zilliz = ['ZILLIZ_URI', 'ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION'] as const;
   const vectorEnabled = zilliz.some((name) => env[name] !== undefined);
   if (model === undefined && !vectorEnabled) return { rerankLenCap };
-  if (model === undefined) missing.push('RERANK_MODEL');
-  if (!present(env.NVIDIA_API_KEY)) missing.push('NVIDIA_API_KEY');
-  const nvidiaApiKey = readSecret(env.NVIDIA_API_KEY, 'NVIDIA_API_KEY', 1, invalid);
-  const reranker = model && nvidiaApiKey ? { model, nvidiaApiKey, timeoutMs } : undefined;
-  if (!vectorEnabled) return { rerankLenCap, reranker };
-  for (const name of zilliz) {
-    if (!present(env[name])) missing.push(name);
+
+  if (vectorEnabled) {
+    if (model === undefined) missing.push('RERANK_MODEL');
+    for (const name of zilliz) {
+      if (!present(env[name])) missing.push(name);
+    }
+    if (!present(env.EMBEDDING_API_KEY)) missing.push('EMBEDDING_API_KEY');
   }
+  if (!present(env.RERANK_API_KEY)) missing.push('RERANK_API_KEY');
+
+  const embeddingApiKey = vectorEnabled
+    ? readSecret(env.EMBEDDING_API_KEY, 'EMBEDDING_API_KEY', 1, invalid)
+    : undefined;
+  const rerankApiKey = readSecret(env.RERANK_API_KEY, 'RERANK_API_KEY', 1, invalid);
+  const reranker = model && rerankApiKey ? { model, apiKey: rerankApiKey, timeoutMs } : undefined;
+  if (!vectorEnabled) return { rerankLenCap, reranker };
+
   const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
   const zillizUri = env.ZILLIZ_URI;
   const collection = env.ZILLIZ_COLLECTION;
   if (present(zillizUri) && !isClusterUrl(zillizUri)) invalid.push('ZILLIZ_URI');
   if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) invalid.push('ZILLIZ_COLLECTION');
-  if (!nvidiaApiKey || !zillizToken || !collection || !zillizUri) return { rerankLenCap, reranker };
-  const semanticSearch: SemanticSearchConfig = {
-    embeddingModel, nvidiaApiKey, zillizUri, zillizToken, collection,
-    dimensions: dimensions === '2048' ? 2048 : 768, topK, similarityThreshold, timeoutMs,
+  if (!embeddingApiKey || !zillizToken || !collection || !zillizUri) return { rerankLenCap, reranker };
+  const semanticSearch: SemanticSearchSettings = {
+    embeddingModel,
+    embeddingApiKey,
+    embeddingBaseUrl,
+    dimensions,
+    topK,
+    similarityThreshold,
+    zillizUri,
+    zillizToken,
+    collection,
+    timeoutMs,
   };
   return { rerankLenCap, reranker, semanticSearch };
+}
+
+function readEmbeddingModel(env: Env, invalid: string[]): string {
+  const value = env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value)) {
+    invalid.push('EMBEDDING_MODEL');
+    return DEFAULT_EMBEDDING_MODEL;
+  }
+  return value;
+}
+
+function readEmbeddingBaseUrl(env: Env, invalid: string[]): string {
+  const value = env.EMBEDDING_BASE_URL;
+  if (value === undefined) return DEFAULT_EMBEDDING_BASE_URL;
+  const trimmed = value.trim();
+  let url: URL | undefined;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    url = undefined;
+  }
+  if (
+    url === undefined ||
+    url.protocol !== 'https:' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    invalid.push('EMBEDDING_BASE_URL');
+    return DEFAULT_EMBEDDING_BASE_URL;
+  }
+  return trimmed.replace(/\/+$/, '');
 }
 
 function isClusterUrl(value: string): boolean {

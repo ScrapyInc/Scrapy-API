@@ -9,7 +9,8 @@ import {
 } from '../../src/config.ts';
 
 const SECRETS = {
-  NVIDIA_API_KEY: 'super-secret-nvidia-key-12345',
+  EMBEDDING_API_KEY: 'super-secret-embedding-key-11111',
+  RERANK_API_KEY: 'super-secret-rerank-key-22222',
   ZILLIZ_TOKEN: 'super-secret-zilliz-token-67890',
   DATABASE_URL: 'postgresql://catalog_user:catalog-secret@db.example:5432/postgres?sslmode=require',
   SERVICE_DATABASE_URL: 'postgresql://service_user:service-secret@db.example:5432/service_db?sslmode=require',
@@ -101,13 +102,14 @@ test('buildSearchTraceConfigSnapshot captures active params and excludes all sec
     RERANK_LEN_CAP: '40',
     RERANK_RESULT_LIMIT: '12',
     EVALS_DATABASE_URL: SECRETS.EVALS_DATABASE_URL,
-    NVIDIA_API_KEY: SECRETS.NVIDIA_API_KEY,
+    EMBEDDING_API_KEY: SECRETS.EMBEDDING_API_KEY,
+    RERANK_API_KEY: SECRETS.RERANK_API_KEY,
     RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
     ZILLIZ_URI: 'https://cluster.example',
     ZILLIZ_TOKEN: SECRETS.ZILLIZ_TOKEN,
     ZILLIZ_COLLECTION: 'products_v1',
-    EMBEDDING_MODEL: 'nvidia/nemotron-3.5-embed-8b',
-    VECTOR_SEARCH_DIMENSIONS: '2048',
+    EMBEDDING_MODEL: 'gemini-embedding-2',
+    EMBEDDING_DIMENSIONS: '1536',
     VECTOR_SEARCH_TOP_K: '80',
     VECTOR_SIMILARITY_THRESHOLD: '0.45',
   });
@@ -119,8 +121,8 @@ test('buildSearchTraceConfigSnapshot captures active params and excludes all sec
     rerankLenCap: 40,
     rerankResultLimit: 12,
     rrfK: DEFAULT_RRF_K,
-    embeddingModel: 'nvidia/nemotron-3.5-embed-8b',
-    vectorDimensions: 2048,
+    embeddingModel: 'gemini-embedding-2',
+    vectorDimensions: 1536,
     vectorTopK: 80,
     similarityThreshold: 0.45,
     zillizCollection: 'products_v1',
