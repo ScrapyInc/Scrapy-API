@@ -46,6 +46,52 @@ Tasks 2 and 3 can proceed independently after the baseline. Task 4 depends on 1 
 
 Can snapshot validation reliably preserve visibility and improve latency under actual write traffic? Task 1 tests correctness and estimates cost. Task 6 measures the full implementation. No catalog schema change is assumed.
 
+## Task 1 baseline and snapshot validation (Wave 1)
+
+Implemented in `test/integration/catalog.test.ts` against the disposable PostgreSQL 18.3 fixture on port 55432. Tests print JSON reports prefixed `TASK1_SNAPSHOT` and `TASK1_BASELINE`.
+
+### Snapshot guard validation
+
+- Two distinct PostgreSQL backends (`pg.Client`) run the keyword repeatable-read transaction and the vector-resolution repeatable-read transaction. The resolution transaction captures `pg_current_snapshot()::text`; it reuses the first transaction's keyword rows only when the snapshot text is identical, otherwise it rereads keywords once in the resolution transaction and uses only those rows. Each comparison is checked against a separate single-transaction reference reading both tables.
+- Matrix (5 repeats per row unless noted; 8 comparisons per repeat + 1 direct UPDATE = 41 comparisons):
+  - Stable data: equal snapshots, keyword rows reused, prices match reference.
+  - Unrelated commit (`task1_unrelated` UPDATE): snapshot changes, conservative reread, catalog rows unchanged. Counted as a false mismatch.
+  - In-flight replacement (writer `BEGIN`, chain lock `FOR NO KEY UPDATE`, `DELETE` + 26-column publication `INSERT`, chains/run updates, uncommitted): equal snapshots, pre-publication rows visible to both reads, reused safely.
+  - Writer starts between reads: snapshot text stays equal on PG 18.3 because the new uncommitted xid is not visible in either snapshot; pre-publication rows reused safely. Once that writer commits, the snapshot advances and later reads see the new prices.
+  - Production-like replacement committed between reads: snapshot changes, stale keyword rows rejected, reread sees new prices in the same resolution snapshot.
+  - Replacement in flight at first snapshot, committed before second: snapshot changes, reread sees new prices.
+  - Direct product `UPDATE` committed between reads: snapshot changes, reread sees updated price.
+- Results: comparisons `41`, reused `25`, rereads `16`, false mismatches `5` (only unrelated commits; `5/41 = 12.2%` overall, `5/5` of unrelated commits), necessary mismatches `11`, stale reuses `0`, errors `0`. Inspected prices from guarded reads matched the single-transaction reference in every case.
+- Snapshot query cost (`SELECT pg_current_snapshot()::text` inside repeatable-read transaction; 200 samples after warmup): p50 `0.136 ms`, p95 `0.214 ms`; `SELECT 1` control p50 `0.130 ms`, p95 `0.215 ms`. Two snapshot statements add two round trips (~0.27 ms p50 combined at this measurement).
+- Local read cost (two phrases, 100 samples after warmup, two transactions/clients for guarded path):
+  - Single snapshot transaction: p50 `2.016 ms`, p95 `3.052 ms`.
+  - Guarded, equal snapshots (reuse): p50 `2.572 ms`, p95 `3.556 ms` (+0.56 ms p50, +0.50 ms p95).
+  - Guarded, mismatch + keyword reread: p50 `3.240 ms`, p95 `4.525 ms` (+1.22 ms p50, +1.47 ms p95).
+- Decision: adopt the snapshot reuse guard for Task 4. Equality held only when visibility matched, no stale rows were reused, false mismatches were limited to unrelated commits, and measured local overhead is small relative to semantic overlap savings. Keep the plan's fallback: if Task 6 shows pool waits, errors or latency regressions, retain a single post-semantic snapshot for local reads while keeping phrase-level semantic concurrency, and review that reduced overlap before adopting it. Skip snapshot comparisons for paths with no vector hydration, never repeat remote work, and use only the resolution transaction's rows after a reread.
+- Supported write assumption: standard transactional PostgreSQL MVCC DML on the catalog tables in the same database/cluster, including autocommit updates and the scraper's chain replacement (`DELETE` + `INSERT` + chains/run metadata update in one transaction); unrelated committed transactions may force a conservative reread.
+- Unsupported or untested write patterns: non-MVCC/external writes (FDW, dblink, foreign tables, replication/logical apply), triggers/functions with external side effects, prepared/2PC in-doubt transactions, DDL/`TRUNCATE`/maintenance/sequence/unlogged or temp-table state, session-dependent visibility (RLS/GUC), exported snapshots or snapshot captured outside the repeatable-read transaction, read-committed misuse, and reads routed across replicas/databases/clusters or caches/materialized state refreshed outside the transaction. The guard compares only PostgreSQL snapshot text; it does not make Gemini/Zilliz results consistent, and ready-product hydration still filters to products visible in the resolution snapshot.
+
+### Sequential baseline
+
+- Fixture: IL local chains `shufersal` and `carrefour`; products `B01` shufersal `oat milk` 10.90 (doc 9201), `B02` shufersal `barista oat drink` 14.50 (doc 9202), `B03` carrefour `oat milk barista` 13.20 (doc 9203), `B04` carrefour `milk chocolate` 8.00 (doc 9204). Rerank scores B01=9, B02=6, B03=4, B04=2. Real `PgCatalog` (pool max 4) + sequential `createHybridSearch` + `buildApp`/`app.inject`.
+- Fixed nominal remote delays: embedding `oat milk` 12 ms / `barista` 24 ms; Zilliz `oat milk` 18 ms / `barista` 12 ms; rerank 15 ms. (Host `setTimeout` granularity quantizes these on Windows; compare only under the same harness.)
+- Workload: 3 warmup requests per scenario; one-phrase `q=oat milk` and two-phrase `q=oat milk&alternativeQuery=barista`; sequential scenarios 24 measured requests each; concurrent scenarios 8 concurrent requests (over pool max 4) × 4 waves = 32 samples each; refresh scenarios run a separate writer loop performing production-like `shufersal` replacements (DELETE+INSERT+metadata) with 2 ms spacing. Percentiles use nearest-rank. All 176 measured requests succeeded with 0 errors; pool connect errors 0.
+- Ranking (RRF `k=60`; final order after rerank):
+  - One phrase `oat milk`: RRF order `B03` (`1/62 + 1/61 = 0.0325224749`) then `B01` (`1/61 + 1/62 = 0.0325224749`); final `B01` (score 9, price 10.90), `B03` (score 4, price 13.20).
+  - Two phrases `oat milk` + `barista`: RRF order `B03` (`1/62 + 1/61 + 1/62 + 1/62 = 0.0647805394`), `B02` (`2/61 = 0.0327868852`), `B01` (`1/61 + 1/62 = 0.0325224749`); final `B01` (9, 10.90), `B02` (6, 14.50), `B03` (4, 13.20).
+- Measured scenarios (latency ms; pool acquisition wait ms):
+
+| Scenario | Samples | Errors | p50 ms | p95 ms | Pool acquisitions | Wait p50 ms | Wait p95 ms | Wait max ms | Refresh commits |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sequential_one_phrase | 24 | 0 | 78.359 | 79.509 | 24 | 0.062 | 0.093 | 0.321 | — |
+| sequential_two_phrases | 24 | 0 | 125.462 | 127.296 | 24 | 0.057 | 0.105 | 0.121 | — |
+| concurrent_one_phrase | 32 | 0 | 78.137 | 80.008 | 32 | 1.166 | 5.455 | 5.707 | — |
+| concurrent_two_phrases | 32 | 0 | 125.030 | 127.253 | 32 | 0.079 | 5.091 | 5.324 | — |
+| concurrent_one_phrase_with_refresh | 32 | 0 | 62.309 | 63.152 | 32 | 0.081 | 5.094 | 6.260 | 19 |
+| concurrent_two_phrases_with_refresh | 32 | 0 | 109.091 | 110.627 | 32 | 0.061 | 7.424 | 7.714 | 29 |
+
+- During refresh scenarios every response matched a single catalog version (V1 or V2), never mixed prices, and refresh writer errors were 0. No environment variables, migrations, dependency changes, shared database/Redis/worker changes, or app server were needed; the fixture used only the disposable local Postgres database.
+
 ---
 
 ## Completed work from earlier plans
