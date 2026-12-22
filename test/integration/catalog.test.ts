@@ -1116,7 +1116,7 @@ async function measureGuardedLocalMs(
   return { localMs, reread };
 }
 
-// --- Task 1: sequential hybrid-search baseline ---
+// --- Hybrid search latency and ranking fixture ---
 
 const BASELINE_DB_NAME = 'supermarket_api_test_catalog_baseline';
 const BASELINE_CHAIN_IDS = ['shufersal', 'carrefour'] as const;
@@ -1406,7 +1406,7 @@ function validateBaselineResponse(
   );
 }
 
-test('sequential hybrid search baseline records rankings, latency, and pool waits', async () => {
+test('hybrid search records rankings, latency, and pool waits', async () => {
   const databaseUrl = await baselineFixtureDatabase();
   const pool = createPool(databaseUrl, 15_000);
   const logger = createLoggerFactory({
@@ -1680,7 +1680,7 @@ test('sequential hybrid search baseline records rankings, latency, and pool wait
       score: item.score,
     }));
     const baselineReport = {
-      task: 'Task 1 sequential hybrid-search baseline',
+      task: 'Concurrent hybrid search',
       percentileMethod: 'nearest-rank',
       fixture: {
         database: BASELINE_DB_NAME,
@@ -1723,13 +1723,13 @@ test('sequential hybrid search baseline records rankings, latency, and pool wait
       },
       scenarios,
     };
-    console.log(`TASK1_BASELINE ${JSON.stringify(baselineReport)}`);
+    console.log(`HYBRID_SEARCH_MEASUREMENT ${JSON.stringify(baselineReport)}`);
 
     for (const scenario of scenarios) {
       assert.equal(scenario.errors, 0, `${scenario.name}: ${scenario.requestErrors.join('; ')}`);
       assert.equal(scenario.poolConnectErrors, 0, `${scenario.name}: pool connect errors`);
       assert.ok(scenario.samples > 0, `${scenario.name}: no successful samples`);
-      assert.equal(scenario.poolAcquisitions, scenario.samples, `${scenario.name}: expected one acquisition per request`);
+      assert.equal(scenario.poolAcquisitions, scenario.samples * 2, `${scenario.name}: expected keyword and hydration acquisitions per request`);
       assert.equal(scenario.poolWaitMs.samples, scenario.poolAcquisitions);
       if (scenario.refresh) {
         assert.equal(scenario.refresh.errors, 0, `${scenario.name}: ${scenario.refresh.errorMessages.join('; ')}`);
