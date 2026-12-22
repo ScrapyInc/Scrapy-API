@@ -626,3 +626,68 @@ test('a scoped catalog failure returns 503 and leaves the supported market list 
   const unsupported = await app.inject('/v1/search?country=US&queryType=sku&q=00123');
   assert.deepEqual(unsupported.json().error.supportedCountries, ['ES', 'IL']);
 });
+
+test('both phrases reach the vector stage in parallel and a phrase failure surfaces semantic 503', async (t) => {
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [],
+  }).create();
+  const phrases: string[] = [];
+  let releasePrimary!: () => void;
+  const primaryReady = new Promise<void>((resolve) => {
+    releasePrimary = resolve;
+  });
+
+  const catalog = {
+    async withSnapshot(): Promise<never> {
+      assert.fail('catalog should not run after semantic failure');
+    },
+  };
+  const app = buildApp({
+    config: config(),
+    logger,
+    catalog,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog,
+        logger,
+        chainCap: 6,
+        rerankCap: 60,
+        resultLimit: 10,
+        async searchVectors(phrase) {
+          phrases.push(phrase);
+          if (phrase === 'oat milk') {
+            await primaryReady;
+          }
+          if (phrase === 'alt') {
+            throw new Error('zilliz down');
+          }
+          return [{ documentId: '42', similarity: 0.5 }];
+        },
+        async rerank() {
+          assert.fail('semantic failure reached the reranker');
+        },
+      }),
+    },
+  });
+  t.after(() => app.close());
+
+  const responsePromise = app.inject(
+    '/v1/search?country=IL&queryType=name&q=oat%20milk&alternativeQuery=alt',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // both phrases were launched in parallel; the alternative reached the vector stage
+  // while the primary embedding is still pending
+  assert.deepEqual(phrases, ['oat milk', 'alt']);
+
+  releasePrimary();
+  const response = await responsePromise;
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(response.json().error, {
+    code: 'UNAVAILABLE',
+    message: 'Search source unavailable',
+  });
+});
