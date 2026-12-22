@@ -1,15 +1,12 @@
 import { isCountryCode, type CountryCode } from '../contracts/chains.ts';
+import type { QueryEmbedder } from './query-embedder.ts';
 
-const EMBEDDING_ENDPOINT = 'https://integrate.api.nvidia.com/v1/embeddings';
-const FULL_DIMENSIONS = 2048;
+const VECTOR_FIELD = 'vector';
 
 export interface SemanticSearchConfig {
-  embeddingModel: string;
-  nvidiaApiKey: string;
   zillizUri: string;
   zillizToken: string;
   collection: string;
-  dimensions: 768 | 2048;
   topK: number;
   similarityThreshold?: number;
   timeoutMs: number;
@@ -20,7 +17,11 @@ export interface VectorHit {
   similarity: number;
 }
 
-export function createSemanticSearch(config: SemanticSearchConfig, request: typeof fetch = fetch) {
+export function createSemanticSearch(
+  config: SemanticSearchConfig,
+  embedQuery: QueryEmbedder,
+  request: typeof fetch = fetch,
+) {
   const cluster = new URL(config.zillizUri);
   if (cluster.protocol !== 'https:' || cluster.username || cluster.password || cluster.origin === 'null') {
     throw new Error('Invalid Zilliz cluster URL');
@@ -30,17 +31,10 @@ export function createSemanticSearch(config: SemanticSearchConfig, request: type
   return async (phrase: string, country: CountryCode): Promise<VectorHit[]> => {
     if (!isCountryCode(country)) throw new Error('Invalid vector search country');
     const signal = AbortSignal.timeout(config.timeoutMs);
-    const embedding = await post(EMBEDDING_ENDPOINT, config.nvidiaApiKey, {
-      model: config.embeddingModel,
-      input: [phrase],
-      input_type: 'query',
-      dimensions: FULL_DIMENSIONS,
-      encoding_format: 'float',
-    }, signal);
-    const vector = readEmbedding(await embedding.json(), config.dimensions);
+    const vector = await embedQuery(phrase, signal);
     const search = await post(searchEndpoint, config.zillizToken, {
       collectionName: config.collection,
-      annsField: `vector${config.dimensions}`,
+      annsField: VECTOR_FIELD,
       filter: `country_code == "${country}"`,
       data: [vector],
       limit: config.topK,
@@ -71,20 +65,6 @@ export function createSemanticSearch(config: SemanticSearchConfig, request: type
     }
     return response;
   }
-}
-
-function readEmbedding(result: unknown, dimensions: SemanticSearchConfig['dimensions']): number[] {
-  const data = object(result)?.data;
-  const entry = Array.isArray(data) && data.length === 1 ? object(data[0]) : undefined;
-  const vector: unknown = entry?.embedding;
-  if (entry?.index !== 0 || !Array.isArray(vector) || vector.length !== FULL_DIMENSIONS ||
-    !vector.every((value: unknown) => typeof value === 'number' && Number.isFinite(Math.fround(value)))) {
-    throw new Error('Invalid NVIDIA query embedding');
-  }
-  const selected = (vector as number[]).slice(0, dimensions);
-  const norm = Math.hypot(...selected);
-  if (norm === 0) throw new Error('Invalid NVIDIA query embedding');
-  return dimensions === FULL_DIMENSIONS ? selected : selected.map((value) => value / norm);
 }
 
 function readHits(result: unknown, topK: number, threshold?: number): VectorHit[] {

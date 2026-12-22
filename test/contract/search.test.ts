@@ -11,8 +11,10 @@ import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport, type MemoryTransport } from '../../src/logger/transports/memory.ts';
 import { matchesStoredCandidate } from '../../src/search/candidates.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
+import { createGeminiQueryEmbedder } from '../../src/search/query-embedder.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
+import { createSemanticSearch } from '../../src/search/semantic-search.ts';
 
 const NOW = new Date('2026-10-31T12:00:00.000Z');
 
@@ -216,6 +218,57 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   assert.deepEqual(wrongSku.json(), []);
   assert.deepEqual(calls, ['live:US:name:oat milk', 'rerank', 'live:US:sku:123']);
   assert.equal(snapshots, 2);
+});
+
+test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  let embeddingCalls = 0;
+  let zillizCalls = 0;
+  const embedQuery = createGeminiQueryEmbedder({
+    model: 'gemini-embedding-2',
+    apiKey: 'test-gemini-key',
+    dimensions: 4,
+    timeoutMs: 500,
+  }, async () => {
+    embeddingCalls++;
+    return new Response(null, { status: 503 });
+  });
+  const searchVectors = createSemanticSearch({
+    zillizUri: 'https://cluster.example',
+    zillizToken: 'test-zilliz-token',
+    collection: 'products',
+    topK: 10,
+    timeoutMs: 500,
+  }, embedQuery, async () => {
+    zillizCalls++;
+    return Response.json({ code: 0, data: [] });
+  });
+  const catalog = {
+    async withSnapshot(): Promise<never> {
+      assert.fail('semantic failure opened a catalog snapshot');
+    },
+  };
+  const app = buildApp({
+    config: config(), logger, catalog,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog, logger, chainCap: 6, rerankCap: 60, resultLimit: 10,
+        searchVectors,
+        async rerank() { assert.fail('semantic failure reached the reranker'); },
+      }),
+    },
+  });
+  t.after(() => app.close());
+
+  const response = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(response.json().error, {
+    code: 'UNAVAILABLE',
+    message: 'Search source unavailable',
+  });
+  assert.equal(embeddingCalls, 1);
+  assert.equal(zillizCalls, 0);
 });
 
 test('a live source deadline returns 503 and keeps the market supported', async (t) => {

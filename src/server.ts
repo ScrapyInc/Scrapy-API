@@ -12,6 +12,7 @@ import { PgRefreshStore } from './refresh/store.ts';
 import { PgServiceStore } from './db/service/store.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createHybridSearch } from './search/hybrid-search.ts';
+import { createGeminiQueryEmbedder } from './search/query-embedder.ts';
 import { createNvidiaReranker } from './search/rerank.ts';
 import { createSemanticSearch } from './search/semantic-search.ts';
 import { createPgSearchTraceSink } from './search/trace-sink.ts';
@@ -58,11 +59,23 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     logger,
   };
   const catalog = new PgCatalog(catalogPool, logger);
+  const semanticSearch = config.semanticSearch;
+  const embedQuery = semanticSearch
+    ? createGeminiQueryEmbedder({
+        model: semanticSearch.embeddingModel,
+        apiKey: semanticSearch.embeddingApiKey,
+        baseUrl: semanticSearch.embeddingBaseUrl,
+        dimensions: semanticSearch.dimensions,
+        timeoutMs: semanticSearch.timeoutMs,
+      })
+    : undefined;
   const hybridSearch = config.reranker ? createHybridSearch({
     catalog, logger, chainCap: config.chainShortlistCap, rerankCap: config.rerankLenCap,
     resultLimit: config.rerankResultLimit,
     rerank: createNvidiaReranker(config.reranker),
-    searchVectors: config.semanticSearch ? createSemanticSearch(config.semanticSearch) : undefined,
+    searchVectors: semanticSearch && embedQuery
+      ? createSemanticSearch(semanticSearch, embedQuery)
+      : undefined,
   }) : undefined;
 
   const app = buildApp({
