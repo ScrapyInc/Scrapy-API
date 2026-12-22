@@ -75,6 +75,7 @@ export function createSearchRunner(
         country,
         resultCount: result.items.length,
         candidatesScored: result.candidatesScored,
+        ...(result.rerankFallback ? { rerankFallback: true } : {}),
         [hybridSearch ? 'searchMs' : 'databaseMs']: Date.now() - started,
       });
 
@@ -280,7 +281,7 @@ async function guardDatabase<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    const wrapped = new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+    const wrapped = new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5, error);
     const attached = readSearchErrorTrace(error);
     if (attached) {
       attachSearchErrorTrace(wrapped, attached);

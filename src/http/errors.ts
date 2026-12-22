@@ -27,8 +27,9 @@ export class HttpError extends Error {
     message: string,
     details?: FieldDetail[],
     retryAfterSeconds?: number,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'HttpError';
     this.statusCode = statusCode;
     this.code = code;

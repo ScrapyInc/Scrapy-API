@@ -27,7 +27,7 @@ import { registerRefresh } from './routes/refreshes.ts';
 import { registerReady } from './routes/health.ts';
 import { registerPlayground } from './routes/playground.ts';
 import { registerSearch, type SearchConfig } from './routes/search.ts';
-import type { SearchTraceConfigSnapshot, SearchTraceSink } from './search/trace-types.ts';
+import { readSearchErrorTrace, type SearchTraceConfigSnapshot, type SearchTraceSink } from './search/trace-types.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
@@ -183,7 +183,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   app.setErrorHandler((error, request, reply) => {
     const mapped = mapError(error);
     const logged = error instanceof Error ? error : new Error('Unexpected failure');
-    logger.error(logged, { requestId: request.id, status: mapped.statusCode, code: mapped.code });
+    const searchError = readSearchErrorTrace(error);
+    logger.error(logged, {
+      requestId: request.id,
+      status: mapped.statusCode,
+      code: mapped.code,
+      ...(searchError ? { stage: searchError.errorStage } : {}),
+    });
     if (mapped.retryAfterSeconds !== undefined) {
       reply.header('retry-after', String(mapped.retryAfterSeconds));
     }

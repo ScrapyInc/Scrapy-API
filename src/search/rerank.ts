@@ -25,7 +25,7 @@ export function createNvidiaReranker(
       });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`NVIDIA reranker returned HTTP ${response.status}`);
+        throw new Error(`Reranker failed (${config.model}): HTTP ${response.status}`);
       }
       scores.push(...readScores(await response.json(), batch.length));
     }

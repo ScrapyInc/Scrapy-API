@@ -194,7 +194,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     },
   };
 
-  let failRerank = false;
+  let failSemantic = false;
   const rerankPassagesSeen: string[] = [];
   const hybridSearch = createHybridSearch({
     catalog,
@@ -203,6 +203,9 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     rerankCap: startupConfig.rerankLenCap,
     resultLimit: startupConfig.rerankResultLimit,
     async searchVectors(phrase) {
+      if (failSemantic) {
+        throw new Error(`upstream semantic timeout: ${UPSTREAM_RESPONSE_BODY}`);
+      }
       if (phrase.includes('שיבולת')) {
         return [{ documentId: '100234', similarity: 0.8231 }];
       }
@@ -210,9 +213,6 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     },
     async rerank(_query, passages) {
       rerankPassagesSeen.push(...passages);
-      if (failRerank) {
-        throw new Error(`upstream reranker timeout: ${UPSTREAM_RESPONSE_BODY}`);
-      }
       return passages.map((passage) => (passage.includes('משקה שיבולת שועל') ? 8.42 : 3.1));
     },
   });
@@ -357,12 +357,12 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     assert.equal(zeroRes.statusCode, 200);
     assert.deepEqual(zeroRes.json(), []);
 
-    // 3. Upstream 503 rerank failure
-    failRerank = true;
+    // 3. Upstream 503 semantic failure
+    failSemantic = true;
     const errorRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
     assert.equal(errorRes.statusCode, 503);
     assertTraceRedacted('503 error response body', errorRes.body);
-    failRerank = false;
+    failSemantic = false;
 
     // 4. Playground search
     const playRes = await app.inject({
@@ -404,13 +404,12 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     const errorRow = await fetchRow(String(errorRes.headers['x-request-id']));
     assert.ok(errorRow);
     assert.equal(errorRow.status, 'error');
-    assert.equal(errorRow.error_stage, 'rerank');
+    assert.equal(errorRow.error_stage, 'semantic');
     assert.equal(errorRow.error_code, 'UNAVAILABLE');
     assert.equal(errorRow.config_snapshot.vectorDimensions, 1536);
     assert.equal(typeof errorRow.config_snapshot.vectorDimensions, 'number');
     assert.equal(errorRow.result_count, 0);
-    assert.equal(errorRow.shortlist_count, 1);
-    assert.equal(errorRow.stage_outputs.rerankShortlist.length, 1);
+    assert.equal(errorRow.shortlist_count, 0);
     assert.deepEqual(errorRow.stage_outputs.finalResults, []);
     assertTraceRedacted('error trace row', errorRow);
 

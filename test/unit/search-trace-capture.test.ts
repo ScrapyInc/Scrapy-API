@@ -390,11 +390,11 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     },
   );
 
-  const rerankFail = createHybridSearch({
+  const rerankFallback = createHybridSearch({
     logger: makeLogger(),
     chainCap: 6,
     rerankCap: 60,
-    resultLimit: 10,
+    resultLimit: 1,
     catalog: {
       async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
         return fn({
@@ -402,7 +402,7 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
             return [];
           },
           async findNameCandidates() {
-            return [kwProduct];
+            return [kwProduct, product('shufersal', '200', 'oat milk barista')];
           },
           async findByDocumentIds() {
             return [];
@@ -414,30 +414,17 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
       return [{ documentId: 'doc-1', similarity: 0.77 }];
     },
     async rerank() {
-      throw new Error('nvidia 500');
+      throw new Error('NVIDIA reranker (nvidia/test) returned HTTP 404');
     },
   });
 
-  await assert.rejects(
-    rerankFail({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly),
-    (error: unknown) => {
-      assert.ok(error instanceof HttpError);
-      assert.equal(error.statusCode, 503);
-      const attached = readSearchErrorTrace(error);
-      assert.ok(attached);
-      assert.equal(attached.errorStage, 'rerank');
-      assert.equal(attached.errorCode, 'UNAVAILABLE');
-      assert.equal(attached.candidatesScored, 1);
-      assert.equal(attached.shortlistCount, 1);
-      assert.equal(attached.stageOutputs.vectorRawHits.length, 1);
-      assert.equal(attached.stageOutputs.keywordHits.length, 1);
-      assert.equal(attached.stageOutputs.fusedResults.length, 1);
-      assert.equal(attached.stageOutputs.rerankShortlist.length, 1);
-      assert.equal(attached.stageOutputs.rerankShortlist[0]?.passage, buildRerankPassage(kwProduct));
-      assert.deepEqual(attached.stageOutputs.finalResults, []);
-      return true;
-    },
-  );
+  const fallbackOutcome = await rerankFallback({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly);
+  assert.equal(fallbackOutcome.rerankFallback, true);
+  assert.equal(fallbackOutcome.items.length, 1);
+  assert.equal(fallbackOutcome.items[0]?.itemCode, '100');
+  assert.equal(fallbackOutcome.trace?.stageOutputs.rerankShortlist.length, 2);
+  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults.length, 1);
+  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults[0]?.sku, '100');
 });
 
 const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
@@ -546,7 +533,7 @@ test('configured semantic traces capture numeric vectorDimensions without creden
   const rows = [product('shufersal', '100', 'oat milk')];
   const catalog = makeCatalog(rows);
   const logger = makeLogger();
-  let failRerank = false;
+  let failSemantic = false;
   const { sink, traces } = makeRecordingSink();
   const hybridSearch = createHybridSearch({
     catalog,
@@ -554,10 +541,13 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     chainCap: config.chainShortlistCap,
     rerankCap: config.rerankLenCap,
     resultLimit: config.rerankResultLimit,
-    async rerank(_query, passages) {
-      if (failRerank) {
-        throw new Error(`upstream reranker failed with body ${UPSTREAM_RESPONSE_BODY}`);
+    async searchVectors() {
+      if (failSemantic) {
+        throw new Error(`upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`);
       }
+      return [];
+    },
+    async rerank(_query, passages) {
       return passages.map(() => 1);
     },
   });
@@ -578,7 +568,7 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     const okRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
     assert.equal(okRes.statusCode, 200);
 
-    failRerank = true;
+    failSemantic = true;
     const failedRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
     assert.equal(failedRes.statusCode, 503);
 
@@ -593,7 +583,7 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     const errorTrace = traces[1];
     assert.ok(errorTrace);
     assert.equal(errorTrace.status, 'error');
-    assert.equal(errorTrace.errorStage, 'rerank');
+    assert.equal(errorTrace.errorStage, 'semantic');
     assert.equal(errorTrace.errorCode, 'UNAVAILABLE');
     assert.deepEqual(errorTrace.configSnapshot, snapshot);
 
@@ -749,8 +739,11 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
         chainCap: 6,
         rerankCap: 60,
         resultLimit: 10,
+        async searchVectors() {
+          throw new Error('semantic down');
+        },
         async rerank() {
-          throw new Error('reranker down');
+          return [];
         },
       }),
     },
@@ -792,9 +785,9 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
     assert.equal(traces[1]?.queryType, 'sku');
     assert.equal(traces[2]?.status, 'error');
     assert.equal(traces[2]?.searchMode, 'hybrid');
-    assert.equal(traces[2]?.errorStage, 'rerank');
+    assert.equal(traces[2]?.errorStage, 'semantic');
     assert.equal(traces[2]?.errorCode, 'UNAVAILABLE');
-    assert.equal(traces[2]?.shortlistCount, 1);
+    assert.equal(traces[2]?.shortlistCount, 0);
     assert.equal(traces[3]?.status, 'error');
     assert.equal(traces[3]?.searchMode, 'keyword_only');
     assert.equal(traces[3]?.errorStage, 'local_db');
