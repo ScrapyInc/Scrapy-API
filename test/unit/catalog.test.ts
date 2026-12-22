@@ -215,4 +215,3 @@ test('sku path uses findBySku and does not call the name candidate reader', asyn
   assert.deepEqual(result.items, []);
   assert.equal(result.candidatesScored, 0);
 });
-

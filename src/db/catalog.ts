@@ -108,19 +108,12 @@ class PgReader implements VectorCatalogReader {
       values.push(trimmed, normalizeQuery(trimmed), tokenize(trimmed));
     }
     const result = await this.client.query(sql, values);
-    const byPhrase = new Map<string, StoredProduct[]>();
-    for (const phrase of phrases) byPhrase.set(phrase, []);
+    const groups = phrases.map((phrase) => ({ phrase, products: [] as StoredProduct[] }));
     for (const row of result.rows) {
-      // `phrase_idx` is an internal ordinal; strip it so it never leaks into
-      // product data or downstream responses.
       const { phrase_idx, ...productRow } = row;
-      const phraseIndex = Number(phrase_idx);
-      const phrase = phrases[phraseIndex];
-      if (phrase === undefined) continue;
-      const product = asStoredProduct(productRow);
-      byPhrase.get(phrase)?.push(product);
+      groups[Number(phrase_idx)]?.products.push(asStoredProduct(productRow));
     }
-    return phrases.map((phrase) => ({ phrase, products: byPhrase.get(phrase) ?? [] }));
+    return groups;
   }
 
   async findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]> {
@@ -170,16 +163,9 @@ async function readKeywordLists(
   scope: CatalogScope,
 ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
   const phrases = searchPhrases(query);
-  if (phrases.length === 0) return [];
-  if (phrases.length === 1) {
-    // Missing or identical alternatives run a single lookup.
-    const products = await reader.findNameCandidates(phrases[0]!, scope);
-    return [{ phrase: phrases[0]!, products }];
+  if (phrases.length > 1 && reader.findNameCandidatesBatch) {
+    return reader.findNameCandidatesBatch(phrases, scope);
   }
-  // Distinct phrases go through one parameterized statement when the reader
-  // supports batching; readers without it fall back to per-phrase lookups.
-  const batched = await reader.findNameCandidatesBatch?.(phrases, scope);
-  if (batched) return batched;
   const lists: { phrase: string; products: StoredProduct[] }[] = [];
   for (const phrase of phrases) {
     lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
