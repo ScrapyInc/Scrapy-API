@@ -7,14 +7,14 @@ import { buildApp } from '../../src/app.ts';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { sessionCookieName } from '../../src/auth/session-http.ts';
 import type { PlaygroundConfig } from '../../src/config.ts';
-import type { CatalogStore } from '../../src/db/catalog.ts';
+import type { CatalogSnapshotStore, CatalogStore } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { TurnstileVerifier } from '../../src/playground/turnstile.ts';
-import type { HybridSearch } from '../../src/search/hybrid-search.ts';
+import { createHybridSearch, type HybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { createTestConfig, createTestPlaygroundConfig } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
@@ -210,6 +210,78 @@ test('uses the same hybrid search configuration and records searchMs', async (t)
   assert.equal(log?.meta.candidatesScored, 2);
   assert.equal(typeof log?.meta.searchMs, 'number');
   assert.deepEqual(events, ['reserve', 'verify']);
+});
+
+test('playground and customer hybrid search keep the same shortlist, candidate count and RRF fallback', async (t) => {
+  const vectorProduct: StoredProduct = { ...PRODUCT, itemCode: '00456', itemName: 'Barista drink' };
+  let keywordReads = 0;
+  let snapshots = 0;
+  const phrases: string[] = [];
+  const passages: string[][] = [];
+  const catalog: CatalogSnapshotStore = {
+    async withSnapshot(run) {
+      snapshots++;
+      return run({
+        async readSnapshotIdentity() { return '10:20:'; },
+        async findBySku() { return [PRODUCT]; },
+        async findNameCandidates() { assert.fail('expected a batched keyword read'); },
+        async findNameCandidatesBatch(input) {
+          keywordReads++;
+          return input.map((phrase) => ({ phrase, products: [PRODUCT] }));
+        },
+        async findByDocumentIds() { assert.fail('expected batched hydration'); },
+        async findByDocumentIdsBatch(requests) {
+          assert.deepEqual(requests, [
+            { phrase: 'oat milk', documentIds: ['1'] },
+            { phrase: 'milk', documentIds: ['2', '1'] },
+          ]);
+          return [
+            { phrase: 'oat milk', products: [vectorProduct] },
+            { phrase: 'milk', products: [PRODUCT, vectorProduct] },
+          ];
+        },
+      });
+    },
+  };
+  const logger = createLoggerFactory({ level: 'warn', environment: 'test', version: 'test', transports: [] }).create();
+  const hybridSearch = createHybridSearch({
+    catalog, logger, chainCap: 6, rerankCap: 2, resultLimit: 2,
+    async searchVectors(phrase) {
+      phrases.push(phrase);
+      const hits = [{ documentId: '1', similarity: 0.8 }];
+      if (phrase === 'milk') hits.unshift({ documentId: '2', similarity: 0.9 });
+      return hits;
+    },
+    async rerank(_query, input) {
+      passages.push([...input]);
+      throw new Error('fixture reranker unavailable');
+    },
+  });
+  const { app, records } = harness(t, { hybridSearch });
+  const query = 'country=IL&queryType=name&q=oat%20milk&alternativeQuery=milk';
+  const customer = await app.inject(`/v1/search?${query}`);
+  const response = await playground(app, query);
+  assertResponse(response, 200);
+  assert.equal(customer.statusCode, 200);
+  assert.deepEqual(response.json(), customer.json());
+  assert.deepEqual(response.json().map(({ itemCode }: { itemCode: string }) => itemCode), ['00123', '00456']);
+  assert.deepEqual(passages, [['Oat milk', 'Barista drink'], ['Oat milk', 'Barista drink']]);
+  assert.deepEqual(phrases, ['oat milk', 'milk', 'oat milk', 'milk']);
+  assert.equal(keywordReads, 2, 'matching proof reuses keywords on each request');
+  assert.equal(snapshots, 4);
+  for (const result of [customer, response]) {
+    const log = records.find((record) => record.meta.requestId === result.headers['x-request-id']
+      && (record.message === 'search' || record.message === 'playground_search'));
+    assert.equal(log?.meta.candidatesScored, 5);
+  }
+
+  const sku = await playground(app);
+  assertResponse(sku, 200);
+  assert.equal(sku.json()[0]?.score, 10000);
+  assertResponse(await playground(app, 'country=IL&queryType=name&q=%20'), 400, 'VALIDATION_ERROR');
+  assert.deepEqual(phrases, ['oat milk', 'milk', 'oat milk', 'milk']);
+  assert.equal(snapshots, 5);
+  assert.equal(passages.length, 2);
 });
 
 test('availability precedes browser, token, and query validation', async (t) => {
