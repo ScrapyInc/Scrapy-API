@@ -36,13 +36,13 @@ Route local name lookup through one parameterized candidate query for the ordere
 
 **Acceptance criteria**
 
-- [ ] A distinct alternative uses one candidate statement. Missing or identical alternatives run a single lookup. Preserve country and chain filters on every selection.
-- [ ] Compare both ranked lists with individual lookups for empty groups, overlaps, exact codes, normalized names and token matches. Keep internal ordinals out of product data.
-- [ ] Retain keyword-only, rerank-only and SKU behavior. Check the query plan for broad and narrow searches with no early cutoff.
+- [x] A distinct alternative uses one candidate statement. Missing or identical alternatives run a single lookup. Preserve country and chain filters on every selection.
+- [x] Compare both ranked lists with individual lookups for empty groups, overlaps, exact codes, normalized names and token matches. Keep internal ordinals out of product data.
+- [x] Retain keyword-only, rerank-only and SKU behavior. Check the query plan for broad and narrow searches with no early cutoff.
 
 **Verification**
 
-- [ ] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts test/contract/search.test.ts`. Inspect statement counts and EXPLAIN output.
+- [x] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts test/contract/search.test.ts`. Inspect statement counts and EXPLAIN output.
 
 ## Task 3 — Overlap semantic requests for both phrases
 
@@ -57,18 +57,18 @@ Invoke searchVectors concurrently per phrase. Keep each embedding and its own si
 
 **Acceptance criteria**
 
-- [ ] With deferred embeddings, prove both start before either resolves. Release the alternative first and verify its Zilliz call starts while q is blocked.
-- [ ] Preserve phrase order, vector rank, per-phrase timeout and cumulative semantic duration under reverse completion.
-- [ ] Verify one request per distinct phrase, zero calls on ineligible paths and a semantic 503 on failure. A failed embedding never starts its own vector lookup.
+- [x] With deferred embeddings, prove both start before either resolves. Release the alternative first and verify its Zilliz call starts while q is blocked.
+- [x] Preserve phrase order, vector rank, per-phrase timeout and cumulative semantic duration under reverse completion.
+- [x] Verify one request per distinct phrase, zero calls on ineligible paths and a semantic 503 on failure. A failed embedding never starts its own vector lookup.
 
 **Verification**
 
-- [ ] Run `node --experimental-strip-types --test test/unit/semantic-search.test.ts test/unit/search-trace-capture.test.ts test/contract/search.test.ts`. Check the event sequence without elapsed-time assertions.
+- [x] Run `node --experimental-strip-types --test test/unit/semantic-search.test.ts test/unit/search-trace-capture.test.ts test/contract/search.test.ts`. Check the event sequence without elapsed-time assertions.
 
 ## Checkpoint A — Retrieval parity
 
-- [ ] Run `npm test` and `npm run build`. Compare both phrase lists to the baseline.
-- [ ] Review snapshot safety and cost against the country-search spec. Resolve any discrepancy before relying on cross-transaction reuse.
+- [x] Run `npm test` and `npm run build`. Compare both phrase lists to the baseline.
+- [x] Review snapshot safety and cost against the country-search spec. Resolve any discrepancy before relying on cross-transaction reuse.
 
 ## Task 4 — Resolve vector hits in one consistent catalog read
 
