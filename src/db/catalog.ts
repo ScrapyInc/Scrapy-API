@@ -238,12 +238,14 @@ class PgReader implements VectorCatalogReader {
  */
 export async function readLocalKeywordPhase(
   catalog: CatalogSnapshotStore,
-  query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
+  queryOrPhrases: Pick<SearchQuery, 'q' | 'alternativeQuery'> | readonly string[],
   scope: CatalogScope,
+  captureSnapshot = true,
 ): Promise<LocalKeywordPhase> {
+  const phrases = 'q' in queryOrPhrases ? searchPhrases(queryOrPhrases) : queryOrPhrases;
   return catalog.withSnapshot(async (reader) => {
-    const snapshot = await readSnapshotIdentity(reader);
-    const lists = await readRankedKeywordLists(reader, query, scope);
+    const snapshot = captureSnapshot ? await readSnapshotIdentity(reader) : null;
+    const lists = await readRankedKeywordListsForPhrases(reader, phrases, scope);
     return { lists, snapshot };
   });
 }
