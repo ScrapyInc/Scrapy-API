@@ -86,25 +86,40 @@ export function createHybridSearch(options: HybridOptions) {
     const searchVectors = options.searchVectors;
     if (searchVectors && chainIds.size > 0) {
       const phrases = query.queryType === 'name' ? searchPhrases(query) : [];
-      for (const phrase of phrases) {
-        const stageStart = performance.now();
-        let hits: VectorHit[];
-        try {
-          hits = await upstream('semantic', scope, () => searchVectors(phrase, scope.country));
-          timingsMs.semanticMs += elapsedMs(stageStart);
-        } catch (error) {
-          timingsMs.semanticMs += elapsedMs(stageStart);
-          throw attachError(error, 'semantic');
+      const distinctPhrases = [...new Set(phrases)];
+      const settled = await Promise.allSettled(
+        distinctPhrases.map(async (phrase) => {
+          const stageStart = performance.now();
+          try {
+            const hits = await upstream('semantic', scope, () => searchVectors(phrase, scope.country));
+            timingsMs.semanticMs += elapsedMs(stageStart);
+            return hits;
+          } catch (error) {
+            timingsMs.semanticMs += elapsedMs(stageStart);
+            throw error;
+          }
+        }),
+      );
+      let firstSemanticError: unknown = undefined;
+      for (const [index, result] of settled.entries()) {
+        const phrase = distinctPhrases[index]!;
+        if (result.status === 'rejected') {
+          firstSemanticError ??= result.reason;
+          continue;
         }
+        const hits = result.value;
         vectorLists.set(phrase, hits);
-        for (const [index, hit] of hits.entries()) {
+        for (const [hitIndex, hit] of hits.entries()) {
           stageOutputs.vectorRawHits.push({
             phrase,
-            rank: index + 1,
+            rank: hitIndex + 1,
             documentId: hit.documentId,
             similarity: hit.similarity,
           });
         }
+      }
+      if (firstSemanticError !== undefined) {
+        throw attachError(firstSemanticError, 'semantic');
       }
     }
 

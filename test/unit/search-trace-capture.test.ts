@@ -837,3 +837,127 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
     await sink.drain(20);
   }
 });
+
+const LOCAL_ONLY: readonly SourceBinding[] = [
+  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+];
+
+function emptyCatalog() {
+  return {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      return fn({
+        async findBySku() {
+          return [];
+        },
+        async findNameCandidates() {
+          return [];
+        },
+        async findByDocumentIds() {
+          return [];
+        },
+      });
+    },
+  };
+}
+
+test('parallel semantic pipelines run one pipeline per phrase; alternative completes while primary embedding is pending and output stays phrase-ordered', async () => {
+  const zillizPhrases: string[] = [];
+  let releasePrimary!: () => void;
+  const primaryReady = new Promise<void>((resolve) => {
+    releasePrimary = resolve;
+  });
+
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: emptyCatalog(),
+    async searchVectors(phrase) {
+      if (phrase === 'oat milk') {
+        await primaryReady;
+      }
+      zillizPhrases.push(phrase);
+      return [{ documentId: `doc-${phrase}`, similarity: 0.9 }];
+    },
+    async rerank() {
+      return [];
+    },
+  });
+
+  const promise = search(
+    { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+    'IL',
+    LOCAL_ONLY,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // the alternative pipeline proceeded while the primary embedding is pending
+  assert.deepEqual(zillizPhrases, ['milk']);
+
+  releasePrimary();
+  const outcome = await promise;
+  assert.deepEqual(zillizPhrases, ['milk', 'oat milk']);
+  assert.ok(outcome.trace);
+  assert.deepEqual(outcome.trace!.stageOutputs.vectorRawHits, [
+    { phrase: 'oat milk', rank: 1, documentId: 'doc-oat milk', similarity: 0.9 },
+    { phrase: 'milk', rank: 1, documentId: 'doc-milk', similarity: 0.9 },
+  ]);
+  for (const duration of Object.values(outcome.trace!.timingsMs)) {
+    assert.equal(Number.isInteger(duration) && duration >= 0, true);
+  }
+});
+
+test('a late phrase failure is observed with a stable partial trace and cumulative timing', async () => {
+  const zillizPhrases: string[] = [];
+  let releasePrimary!: () => void;
+  const primaryReady = new Promise<void>((resolve) => {
+    releasePrimary = resolve;
+  });
+
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: emptyCatalog(),
+    async searchVectors(phrase) {
+      zillizPhrases.push(phrase);
+      if (phrase === 'oat milk') {
+        await primaryReady;
+      }
+      if (phrase === 'alt') {
+        throw new Error('zilliz late failure');
+      }
+      return [{ documentId: 'doc-1', similarity: 0.8 }];
+    },
+    async rerank() {
+      return [];
+    },
+  });
+
+  const promise = search(
+    { queryType: 'name', q: 'oat milk', alternativeQuery: 'alt' },
+    'IL',
+    LOCAL_ONLY,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // the alternative reached the vector stage while the primary is still pending
+  assert.deepEqual(zillizPhrases, ['oat milk', 'alt']);
+
+  releasePrimary();
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof HttpError);
+    assert.equal(error.statusCode, 503);
+    assert.equal(error.code, 'UNAVAILABLE');
+    const attached = readSearchErrorTrace(error);
+    assert.ok(attached);
+    assert.equal(attached.errorStage, 'semantic');
+    assert.equal(attached.errorCode, 'UNAVAILABLE');
+    // stable trace: the successful primary phrase's hit is still recorded
+    assert.deepEqual(attached.stageOutputs.vectorRawHits, [
+      { phrase: 'oat milk', rank: 1, documentId: 'doc-1', similarity: 0.8 },
+    ]);
+    assert.equal(attached.candidatesScored, 0);
+    return true;
+  });
+});
