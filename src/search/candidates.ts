@@ -78,3 +78,20 @@ JOIN public.products AS product ON product.chain_id = ready.chain_id AND product
 WHERE ready.country_code = $2 AND product.country_code = $2 AND product.chain_id = ANY($3::text[])
 ORDER BY hit.position
 `;
+
+/**
+ * Resolves ready vector hits for every phrase in one parameterized statement.
+ * Parallel arrays carry document IDs as bigint-compatible strings plus their
+ * zero-based phrase and hit ordinals, so repeated IDs, shared products,
+ * missing products and empty phrase lists reconstruct each phrase's
+ * hit-ordered list. Ordinals stay out of product rows. The ready join, country
+ * predicate and chain filter match READY_VECTOR_PRODUCTS_SQL.
+ */
+export const READY_VECTOR_PRODUCTS_BATCH_SQL = `
+SELECT hit.phrase_idx, hit.hit_idx, product.*
+FROM unnest($1::bigint[], $2::int[], $3::int[]) AS hit(document_id, phrase_idx, hit_idx)
+JOIN public.ready_product_embeddings AS ready ON ready.document_id = hit.document_id
+JOIN public.products AS product ON product.chain_id = ready.chain_id AND product.item_code = ready.item_code
+WHERE ready.country_code = $4 AND product.country_code = $4 AND product.chain_id = ANY($5::text[])
+ORDER BY hit.phrase_idx, hit.hit_idx
+`;

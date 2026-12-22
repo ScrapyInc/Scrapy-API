@@ -5,6 +5,7 @@ import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
   NAME_CANDIDATE_SQL,
+  READY_VECTOR_PRODUCTS_BATCH_SQL,
   READY_VECTOR_PRODUCTS_SQL,
   SKU_SQL,
   nameCandidatesBatchSql,
@@ -28,10 +29,37 @@ export interface CatalogReader {
     phrases: readonly string[],
     scope: CatalogScope,
   ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
+  /**
+   * Optional repeatable-read snapshot proof as `pg_current_snapshot()::text`,
+   * read on the same client as the catalog queries. Readers without this method
+   * (such as simple test doubles) yield unavailable proof, so cross-transaction
+   * keyword reuse conservatively falls back to a same-transaction reread.
+   */
+  readSnapshotIdentity?(): Promise<string | null>;
+}
+
+export interface VectorDocumentRequest {
+  readonly phrase: string;
+  readonly documentIds: readonly string[];
 }
 
 export interface VectorCatalogReader extends CatalogReader {
   findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]>;
+  /**
+   * Optional batched hydration for ordered phrase hit lists. Receives one
+   * request per phrase (document IDs may be empty, repeated, shared between
+   * phrases or unresolved) and returns one entry per request in input order
+   * with products in that phrase's hit order. Readers without this method fall
+   * back to one `findByDocumentIds` call per nonempty phrase.
+   */
+  findByDocumentIdsBatch?(
+    requests: readonly VectorDocumentRequest[],
+    scope: CatalogScope,
+  ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
+}
+
+export interface CatalogSnapshotStore {
+  withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T>;
 }
 
 export interface CatalogScope {
@@ -43,7 +71,38 @@ export interface CatalogStore {
   withSnapshot<T>(fn: (reader: CatalogReader) => Promise<T>): Promise<T>;
 }
 
-export class PgCatalog implements CatalogStore {
+export interface RankedKeywordList {
+  readonly phrase: string;
+  readonly hits: Scored[];
+}
+
+export interface LocalKeywordPhase {
+  /** Ranked keyword lists in query phrase order. */
+  readonly lists: RankedKeywordList[];
+  /** Snapshot proof captured in the keyword transaction; null when unavailable. */
+  readonly snapshot: string | null;
+}
+
+export interface VectorProductList {
+  readonly phrase: string;
+  /** Ready products in hit order; unresolved hits are omitted and repeated IDs repeat. */
+  readonly products: StoredProduct[];
+}
+
+export interface LocalVectorResolution {
+  /** Authoritative keyword lists from the resolution snapshot. */
+  readonly keywordLists: RankedKeywordList[];
+  /** Resolved vector products aligned with the keyword phase phrase order. */
+  readonly vectorLists: VectorProductList[];
+  /** True when keywords were reread once inside the resolution transaction. */
+  readonly reread: boolean;
+  /** True when the second short transaction for vector hydration was opened. */
+  readonly hydrated: boolean;
+  /** Resolution transaction snapshot proof; null when unavailable or skipped. */
+  readonly snapshot: string | null;
+}
+
+export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
   private readonly pool: pg.Pool;
   private readonly logger: Logger;
 
@@ -121,6 +180,118 @@ class PgReader implements VectorCatalogReader {
     const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [documentIds, scope.country, scope.chainIds]);
     return result.rows.map(asStoredProduct);
   }
+
+  async findByDocumentIdsBatch(
+    requests: readonly VectorDocumentRequest[],
+    scope: CatalogScope,
+  ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
+    const documentIds: string[] = [];
+    const phraseIndexes: number[] = [];
+    const hitIndexes: number[] = [];
+    for (const [phraseIndex, request] of requests.entries()) {
+      for (const [hitIndex, documentId] of request.documentIds.entries()) {
+        documentIds.push(documentId);
+        phraseIndexes.push(phraseIndex);
+        hitIndexes.push(hitIndex);
+      }
+    }
+    const slots = requests.map((request) => new Array<StoredProduct | undefined>(request.documentIds.length));
+    if (documentIds.length === 0) {
+      return requests.map(({ phrase }) => ({ phrase, products: [] }));
+    }
+    const result = await this.client.query(READY_VECTOR_PRODUCTS_BATCH_SQL, [
+      documentIds,
+      phraseIndexes,
+      hitIndexes,
+      scope.country,
+      scope.chainIds,
+    ]);
+    for (const row of result.rows) {
+      const { phrase_idx, hit_idx, ...productRow } = row;
+      const phraseIndex = Number(phrase_idx);
+      const hitIndex = Number(hit_idx);
+      if (!Number.isInteger(phraseIndex) || !Number.isInteger(hitIndex)) continue;
+      const phraseSlots = slots[phraseIndex];
+      if (!phraseSlots || hitIndex < 0 || hitIndex >= phraseSlots.length) continue;
+      phraseSlots[hitIndex] = asStoredProduct(productRow);
+    }
+    return requests.map(({ phrase }, index) => ({
+      phrase,
+      products: slots[index]!.filter((product): product is StoredProduct => product !== undefined),
+    }));
+  }
+
+  async readSnapshotIdentity(): Promise<string | null> {
+    const result = await this.client.query<{ snapshot: string | null }>(
+      'SELECT pg_current_snapshot()::text AS snapshot',
+    );
+    const snapshot = result.rows[0]?.snapshot;
+    return typeof snapshot === 'string' && snapshot.trim().length > 0 ? snapshot : null;
+  }
+}
+
+/**
+ * First local catalog phase: read ranked keyword candidates and capture the
+ * repeatable-read snapshot identity in one short transaction. The transaction
+ * commits and its client is released before this resolves, so callers can do
+ * remote semantic work before calling resolveLocalVectorPhase.
+ */
+export async function readLocalKeywordPhase(
+  catalog: CatalogSnapshotStore,
+  query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
+  scope: CatalogScope,
+): Promise<LocalKeywordPhase> {
+  return catalog.withSnapshot(async (reader) => {
+    const snapshot = await readSnapshotIdentity(reader);
+    const lists = await readRankedKeywordLists(reader, query, scope);
+    return { lists, snapshot };
+  });
+}
+
+/**
+ * Second local catalog phase: hydrate ready vector hits for every phrase in
+ * one batched statement inside one short repeatable-read transaction. The
+ * phase-1 keyword lists are reused only when both transactions expose the same
+ * snapshot proof; a changed or unavailable proof conservatively rereads
+ * keyword candidates once in this same transaction and returns only those
+ * authoritative rows. Zero-hit input skips this transaction entirely.
+ */
+export async function resolveLocalVectorPhase(
+  catalog: CatalogSnapshotStore,
+  keywordPhase: LocalKeywordPhase,
+  vectorDocumentIds: ReadonlyMap<string, readonly string[]>,
+  scope: CatalogScope,
+): Promise<LocalVectorResolution> {
+  const phrases = keywordPhase.lists.map(({ phrase }) => phrase);
+  const requests: VectorDocumentRequest[] = phrases.map((phrase) => ({
+    phrase,
+    documentIds: vectorDocumentIds.get(phrase) ?? [],
+  }));
+  if (!requests.some(({ documentIds }) => documentIds.length > 0)) {
+    return {
+      keywordLists: keywordPhase.lists,
+      vectorLists: requests.map(({ phrase }) => ({ phrase, products: [] })),
+      reread: false,
+      hydrated: false,
+      snapshot: null,
+    };
+  }
+
+  return catalog.withSnapshot(async (reader) => {
+    const snapshot = await readSnapshotIdentity(reader);
+    const vectorLists = await resolveVectorLists(reader, requests, scope);
+    const reusable = keywordPhase.snapshot !== null && snapshot !== null && snapshot === keywordPhase.snapshot;
+    const keywordLists = reusable
+      ? keywordPhase.lists
+      : await readRankedKeywordListsForPhrases(reader, phrases, scope);
+    return {
+      keywordLists,
+      vectorLists,
+      reread: !reusable,
+      hydrated: true,
+      snapshot,
+    };
+  });
 }
 
 export async function runSearch(
@@ -152,9 +323,17 @@ export async function readRankedKeywordLists(
   reader: CatalogReader,
   query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
   scope: CatalogScope,
-): Promise<{ phrase: string; hits: Scored[] }[]> {
+): Promise<RankedKeywordList[]> {
   const lists = await readKeywordLists(reader, query, scope);
-  return lists.map(({ phrase, products }) => ({ phrase, hits: rankKeywordCandidates(products, phrase) }));
+  return rankKeywordLists(lists);
+}
+
+async function readRankedKeywordListsForPhrases(
+  reader: CatalogReader,
+  phrases: readonly string[],
+  scope: CatalogScope,
+): Promise<RankedKeywordList[]> {
+  return rankKeywordLists(await readKeywordListsForPhrases(reader, phrases, scope));
 }
 
 async function readKeywordLists(
@@ -162,7 +341,15 @@ async function readKeywordLists(
   query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
   scope: CatalogScope,
 ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
-  const phrases = searchPhrases(query);
+  return readKeywordListsForPhrases(reader, searchPhrases(query), scope);
+}
+
+async function readKeywordListsForPhrases(
+  reader: CatalogReader,
+  phrases: readonly string[],
+  scope: CatalogScope,
+): Promise<{ phrase: string; products: StoredProduct[] }[]> {
+  if (phrases.length === 0) return [];
   if (phrases.length > 1 && reader.findNameCandidatesBatch) {
     return reader.findNameCandidatesBatch(phrases, scope);
   }
@@ -171,6 +358,38 @@ async function readKeywordLists(
     lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
   }
   return lists;
+}
+
+function rankKeywordLists(
+  lists: readonly { phrase: string; products: StoredProduct[] }[],
+): RankedKeywordList[] {
+  return lists.map(({ phrase, products }) => ({ phrase, hits: rankKeywordCandidates(products, phrase) }));
+}
+
+async function resolveVectorLists(
+  reader: VectorCatalogReader,
+  requests: readonly VectorDocumentRequest[],
+  scope: CatalogScope,
+): Promise<VectorProductList[]> {
+  if (reader.findByDocumentIdsBatch) {
+    const groups = await reader.findByDocumentIdsBatch(requests, scope);
+    return requests.map(({ phrase }, index) => ({
+      phrase,
+      products: groups[index]?.products ?? [],
+    }));
+  }
+  const lists: VectorProductList[] = [];
+  for (const { phrase, documentIds } of requests) {
+    const products = documentIds.length === 0 ? [] : await reader.findByDocumentIds(documentIds, scope);
+    lists.push({ phrase, products });
+  }
+  return lists;
+}
+
+async function readSnapshotIdentity(reader: CatalogReader): Promise<string | null> {
+  if (!reader.readSnapshotIdentity) return null;
+  const snapshot = await reader.readSnapshotIdentity();
+  return typeof snapshot === 'string' && snapshot.trim().length > 0 ? snapshot : null;
 }
 
 function productKey(product: StoredProduct): string {
