@@ -30,7 +30,7 @@ This is a conservative optimization. Unrelated commits can force a reread. Verif
 
 ## Task list
 
-- [ ] 1. Validate snapshot reuse and record baseline costs.
+- [x] 1. Validate snapshot reuse and record baseline costs.
 - [ ] 2. Batch keyword retrieval by phrase.
 - [ ] 3. Run independent semantic pipelines concurrently.
 - [ ] Checkpoint A — Verify retrieval parity and review the snapshot experiment.

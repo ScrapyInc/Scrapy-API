@@ -15,13 +15,13 @@ Establish the sequential baseline and test the proposed snapshot guard on the di
 
 **Acceptance criteria**
 
-- [ ] Record baseline product order, RRF scores, request p50/p95 and pool waits for one and two phrases with fixed remote delays.
-- [ ] Use two clients to test stable data, unrelated commits, an in-flight writer and the actual catalog replacement operation between reads. Verify the guard never reuses stale rows. Document any unsupported write patterns.
-- [ ] Measure snapshot query cost and false mismatches. Record the consistency decision and fallback from the plan before Task 4.
+- [x] Record baseline product order, RRF scores, request p50/p95 and pool waits for one and two phrases with fixed remote delays.
+- [x] Use two clients to test stable data, unrelated commits, an in-flight writer and the actual catalog replacement operation between reads. Verify the guard never reuses stale rows. Document any unsupported write patterns.
+- [x] Measure snapshot query cost and false mismatches. Record the consistency decision and fallback from the plan before Task 4.
 
 **Verification**
 
-- [ ] Run `node --experimental-strip-types --test test/integration/catalog.test.ts`. Inspect returned prices and compare both reads with a single-transaction reference.
+- [x] Run `node --experimental-strip-types --test test/integration/catalog.test.ts`. Inspect returned prices and compare both reads with a single-transaction reference.
 
 ## Task 2 — Batch the keyword phrases
 
