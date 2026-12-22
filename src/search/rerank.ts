@@ -6,7 +6,7 @@ const MAX_PASSAGES = 512;
 export type Reranker = (query: string, passages: readonly string[]) => Promise<readonly number[]>;
 
 export function createNvidiaReranker(
-  config: { model: string; nvidiaApiKey: string; timeoutMs: number },
+  config: { model: string; apiKey: string; timeoutMs: number },
   request: typeof fetch = fetch,
 ): Reranker {
   if (!/^nvidia\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.model)) throw new Error('Invalid NVIDIA reranker model');
@@ -18,14 +18,14 @@ export function createNvidiaReranker(
       const batch = passages.slice(offset, offset + MAX_PASSAGES);
       const response = await request(endpoint, {
         method: 'POST',
-        headers: { authorization: `Bearer ${config.nvidiaApiKey}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${config.apiKey}`, 'content-type': 'application/json' },
         body: JSON.stringify({ model: config.model, query: { text: query }, passages: batch.map((text) => ({ text })) }),
         redirect: 'error',
         signal,
       });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`NVIDIA reranker returned HTTP ${response.status}`);
+        throw new Error(`Reranker failed (${config.model}): HTTP ${response.status}`);
       }
       scores.push(...readScores(await response.json(), batch.length));
     }

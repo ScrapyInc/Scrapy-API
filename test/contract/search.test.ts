@@ -11,8 +11,10 @@ import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport, type MemoryTransport } from '../../src/logger/transports/memory.ts';
 import { matchesStoredCandidate } from '../../src/search/candidates.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
+import { createGeminiQueryEmbedder } from '../../src/search/query-embedder.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
+import { createSemanticSearch } from '../../src/search/semantic-search.ts';
 
 const NOW = new Date('2026-10-31T12:00:00.000Z');
 
@@ -216,6 +218,148 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   assert.deepEqual(wrongSku.json(), []);
   assert.deepEqual(calls, ['live:US:name:oat milk', 'rerank', 'live:US:sku:123']);
   assert.equal(snapshots, 2);
+});
+
+test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503', async (t) => {
+  const logger = createLoggerFactory({ level: 'error', environment: 'test', version: 'test', transports: [] }).create();
+  let embeddingCalls = 0;
+  let zillizCalls = 0;
+  const embedQuery = createGeminiQueryEmbedder({
+    model: 'gemini-embedding-2',
+    apiKey: 'test-gemini-key',
+    dimensions: 4,
+    timeoutMs: 500,
+  }, async () => {
+    embeddingCalls++;
+    return new Response(null, { status: 503 });
+  });
+  const searchVectors = createSemanticSearch({
+    zillizUri: 'https://cluster.example',
+    zillizToken: 'test-zilliz-token',
+    collection: 'products',
+    topK: 10,
+    timeoutMs: 500,
+  }, embedQuery, async () => {
+    zillizCalls++;
+    return Response.json({ code: 0, data: [] });
+  });
+  const catalog = {
+    async withSnapshot(): Promise<never> {
+      assert.fail('semantic failure opened a catalog snapshot');
+    },
+  };
+  const app = buildApp({
+    config: config(), logger, catalog,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog, logger, chainCap: 6, rerankCap: 60, resultLimit: 10,
+        searchVectors,
+        async rerank() { assert.fail('semantic failure reached the reranker'); },
+      }),
+    },
+  });
+  t.after(() => app.close());
+
+  const response = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(response.json().error, {
+    code: 'UNAVAILABLE',
+    message: 'Search source unavailable',
+  });
+  assert.equal(embeddingCalls, 1);
+  assert.equal(zillizCalls, 0);
+});
+
+test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT products from RRF', async (t) => {
+  const memory = createMemoryTransport();
+  const logger = createLoggerFactory({ level: 'debug', environment: 'test', version: 'test', transports: [memory] }).create();
+  const rows = [
+    product('shufersal', '1', 'oat milk original'),
+    product('shufersal', '2', 'oat milk barista'),
+    product('shufersal', '3', 'oat milk unsweetened'),
+  ];
+  const catalog = {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      return fn({
+        async findBySku() { return []; },
+        async findNameCandidates() { return rows; },
+        async findByDocumentIds() { return [rows[1]!]; },
+      });
+    },
+  };
+  const app = buildApp({
+    config: config(), logger, catalog,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog, logger, chainCap: 6, rerankCap: 60, resultLimit: 2,
+        async searchVectors() { return [{ documentId: '2', similarity: 0.91 }]; },
+        async rerank() { throw new Error('Reranker failed (nvidia/nemotron-3.5-rerank-1b): HTTP 404'); },
+      }),
+    },
+  });
+  t.after(() => app.close());
+
+  const response = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+  assert.equal(response.statusCode, 200);
+  const body = response.json() as Array<{ itemCode: string; score: number }>;
+  assert.equal(body.length, 2);
+  // Item 2 appeared in both keyword (rank 2) and vector (rank 1), so RRF ranks it first.
+  assert.equal(body[0]?.itemCode, '2');
+  assert.equal(body[1]?.itemCode, '1');
+  assert.ok((body[0]?.score ?? 0) > (body[1]?.score ?? 0));
+
+  const fallbackWarn = memory.records.find((record) => record.message === 'rerank failed; falling back to RRF ranking');
+  assert.ok(fallbackWarn);
+  assert.equal(fallbackWarn.level, 'warn');
+  assert.equal(fallbackWarn.meta.stage, 'rerank');
+  assert.equal(fallbackWarn.meta.fallback, 'rrf');
+  assert.equal(fallbackWarn.meta.fallbackResultCount, 2);
+  assert.deepEqual(fallbackWarn.meta.err, {
+    name: 'Error',
+    message: 'Reranker failed (nvidia/nemotron-3.5-rerank-1b): HTTP 404',
+  });
+
+  const searchLog = memory.records.find((record) => record.message === 'search');
+  assert.equal(searchLog?.meta.rerankFallback, true);
+});
+
+test('upstream stage failure logs the failing stage and underlying error cause', async (t) => {
+  const memory = createMemoryTransport();
+  const logger = createLoggerFactory({ level: 'warn', environment: 'test', version: 'test', transports: [memory] }).create();
+  const catalog = {
+    async withSnapshot(): Promise<never> {
+      assert.fail('semantic failure opened a catalog snapshot');
+    },
+  };
+  const app = buildApp({
+    config: config(), logger, catalog,
+    searchConfig: {
+      ...searchConfig,
+      hybridSearch: createHybridSearch({
+        catalog, logger, chainCap: 6, rerankCap: 60, resultLimit: 10,
+        async searchVectors() { throw new Error('Query embedder returned HTTP 404'); },
+        async rerank() { assert.fail('semantic failure reached reranker'); },
+      }),
+    },
+  });
+  t.after(() => app.close());
+
+  const response = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+  assert.equal(response.statusCode, 503);
+  const stageWarn = memory.records.find((record) => record.message === 'search stage failed');
+  assert.equal(stageWarn?.meta.stage, 'semantic');
+  assert.deepEqual(stageWarn?.meta.err, { name: 'Error', message: 'Query embedder returned HTTP 404' });
+
+  const errorLog = memory.records.find((record) => record.level === 'error');
+  assert.equal(errorLog?.meta.stage, 'semantic');
+  assert.deepEqual(errorLog?.meta.err, {
+    name: 'HttpError',
+    message: 'Search source unavailable',
+    code: 'UNAVAILABLE',
+    cause: { name: 'Error', message: 'Query embedder returned HTTP 404' },
+  });
 });
 
 test('a live source deadline returns 503 and keeps the market supported', async (t) => {

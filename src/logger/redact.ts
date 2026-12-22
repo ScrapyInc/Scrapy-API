@@ -17,7 +17,13 @@ export function scrubText(value: string): string {
 function redactValue(value: unknown, depth: number): unknown {
   if (depth > 12) return '[truncated]';
   if (value instanceof Error) {
-    return { name: value.name, message: scrubText(value.message) };
+    const code = (value as { code?: unknown }).code;
+    return {
+      name: value.name,
+      message: scrubText(value.message),
+      ...(typeof code === 'string' ? { code } : {}),
+      ...(value.cause !== undefined ? { cause: redactValue(value.cause, depth + 1) } : {}),
+    };
   }
   if (Array.isArray(value)) {
     return value.map((entry) => redactValue(entry, depth + 1));

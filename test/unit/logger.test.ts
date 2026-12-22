@@ -31,6 +31,27 @@ test('accepts message-first, meta-first, and error-first calls', () => {
   assert.equal(JSON.stringify(memory.records[2]?.meta).includes('stack'), false);
 });
 
+test('serializes error code and cause recursively while scrubbing credentials', () => {
+  const { memory, logger } = factory();
+  const rootCause = Object.assign(
+    new Error('connect failed postgresql://user:secret@db.example/postgres'),
+    { code: 'ECONNREFUSED' },
+  );
+  const outer = new Error('Search source unavailable', { cause: rootCause });
+  logger.error(outer, { requestId: '4', stage: 'semantic' });
+
+  assert.deepEqual(memory.records[0]?.meta.err, {
+    name: 'Error',
+    message: 'Search source unavailable',
+    cause: {
+      name: 'Error',
+      message: 'connect failed postgresql://[redacted]@db.example/postgres',
+      code: 'ECONNREFUSED',
+    },
+  });
+  assert.equal(JSON.stringify(memory.records[0]?.meta).includes('stack'), false);
+});
+
 test('stamps service identity and merges child context', () => {
   const { memory, logger } = factory();
   logger.child({ requestId: 'req-1', service: 'worker' }).info('child');

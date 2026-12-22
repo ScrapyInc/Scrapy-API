@@ -2,7 +2,7 @@ import { LOCAL_CATALOG_ADAPTER, type SourceBinding } from '../contracts/markets.
 import { readRankedKeywordLists, type CatalogScope, type VectorCatalogReader } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import { fuseRankedLists, selectRerankRows, type CandidateRow } from './fusion.ts';
+import { fuseRankedLists, selectRerankRows, type CandidateRow, type FusedProduct } from './fusion.ts';
 import { readLiveCandidates, type LiveSearchAdapter } from './live-search.ts';
 import { searchPhrases, type SearchQuery, type StoredProduct } from './rank.ts';
 import { buildRerankPassage, rerankProducts, type Reranker } from './rerank.ts';
@@ -34,6 +34,7 @@ interface HybridOptions {
 export interface SearchOutcome {
   items: SearchResult[];
   candidatesScored: number;
+  rerankFallback?: boolean;
   trace?: HybridSearchTrace;
 }
 
@@ -218,18 +219,40 @@ export function createHybridSearch(options: HybridOptions) {
     }));
 
     const rerankStart = performance.now();
-    let items: SearchResult[];
+    let finalItems: SearchResult[];
+    let rerankFallback = false;
     try {
-      items = await upstream('rerank', scope, () => rerankProducts(shortlist, query, options.rerank));
+      const items = await rerankProducts(shortlist, query, options.rerank);
       timingsMs.rerankMs = shortlist.length === 0 ? 0 : elapsedMs(rerankStart);
+      options.logger.debug('search stage complete', {
+        stage: 'rerank',
+        country: scope.country,
+        durationMs: timingsMs.rerankMs,
+        resultCount: items.length,
+      });
+      finalItems = items.slice(0, options.resultLimit);
     } catch (error) {
       timingsMs.rerankMs = elapsedMs(rerankStart);
-      throw attachError(error, 'rerank');
+      rerankFallback = true;
+      finalItems = rrfFallbackResults(fused, options.resultLimit);
+      options.logger.warn('rerank failed; falling back to RRF ranking', {
+        stage: 'rerank',
+        fallback: 'rrf',
+        country: scope.country,
+        durationMs: timingsMs.rerankMs,
+        shortlistCount,
+        fallbackResultCount: finalItems.length,
+        err: error,
+      });
     }
 
-    const finalItems = items.slice(0, options.resultLimit);
     stageOutputs.finalResults = buildTraceFinalResults(finalItems);
-    return { items: finalItems, candidatesScored, trace: { timingsMs, stageOutputs, shortlistCount } };
+    return {
+      items: finalItems,
+      candidatesScored,
+      ...(rerankFallback ? { rerankFallback: true } : {}),
+      trace: { timingsMs, stageOutputs, shortlistCount },
+    };
   };
 
   async function upstream<T extends readonly unknown[]>(
@@ -244,17 +267,33 @@ export function createHybridSearch(options: HybridOptions) {
         stage, country: scope.country, durationMs: Date.now() - started, resultCount: result.length,
       });
       return result;
-    } catch {
-      options.logger.warn('search stage failed', { stage, country: scope.country, durationMs: Date.now() - started });
-      throw unavailable();
+    } catch (error) {
+      options.logger.warn('search stage failed', {
+        stage,
+        country: scope.country,
+        durationMs: Date.now() - started,
+        err: error,
+      });
+      throw unavailable(error);
     }
   }
 }
 
 export type HybridSearch = ReturnType<typeof createHybridSearch>;
 
-function unavailable(): HttpError {
-  return new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5);
+function unavailable(cause?: unknown): HttpError {
+  return new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5, cause);
+}
+
+function rrfFallbackResults(fused: readonly FusedProduct[], resultLimit: number): SearchResult[] {
+  const results: SearchResult[] = [];
+  for (const group of fused) {
+    const primary = group.rows[0];
+    if (!primary) continue;
+    results.push(toSearchResult(primary.data, group.score));
+    if (results.length >= resultLimit) break;
+  }
+  return results;
 }
 
 function readErrorCode(error: unknown): string {

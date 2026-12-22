@@ -7,7 +7,7 @@ export interface CandidateRow {
   data: Record<string, unknown>;
 }
 
-interface FusedProduct {
+export interface FusedProduct {
   key: string;
   chainId: string;
   score: number;

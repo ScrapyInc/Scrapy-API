@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
+import { buildSearchTraceConfigSnapshot, loadConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import type { VectorCatalogReader } from '../../src/db/catalog.ts';
@@ -389,11 +390,11 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     },
   );
 
-  const rerankFail = createHybridSearch({
+  const rerankFallback = createHybridSearch({
     logger: makeLogger(),
     chainCap: 6,
     rerankCap: 60,
-    resultLimit: 10,
+    resultLimit: 1,
     catalog: {
       async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
         return fn({
@@ -401,7 +402,7 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
             return [];
           },
           async findNameCandidates() {
-            return [kwProduct];
+            return [kwProduct, product('shufersal', '200', 'oat milk barista')];
           },
           async findByDocumentIds() {
             return [];
@@ -413,30 +414,17 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
       return [{ documentId: 'doc-1', similarity: 0.77 }];
     },
     async rerank() {
-      throw new Error('nvidia 500');
+      throw new Error('NVIDIA reranker (nvidia/test) returned HTTP 404');
     },
   });
 
-  await assert.rejects(
-    rerankFail({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly),
-    (error: unknown) => {
-      assert.ok(error instanceof HttpError);
-      assert.equal(error.statusCode, 503);
-      const attached = readSearchErrorTrace(error);
-      assert.ok(attached);
-      assert.equal(attached.errorStage, 'rerank');
-      assert.equal(attached.errorCode, 'UNAVAILABLE');
-      assert.equal(attached.candidatesScored, 1);
-      assert.equal(attached.shortlistCount, 1);
-      assert.equal(attached.stageOutputs.vectorRawHits.length, 1);
-      assert.equal(attached.stageOutputs.keywordHits.length, 1);
-      assert.equal(attached.stageOutputs.fusedResults.length, 1);
-      assert.equal(attached.stageOutputs.rerankShortlist.length, 1);
-      assert.equal(attached.stageOutputs.rerankShortlist[0]?.passage, buildRerankPassage(kwProduct));
-      assert.deepEqual(attached.stageOutputs.finalResults, []);
-      return true;
-    },
-  );
+  const fallbackOutcome = await rerankFallback({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly);
+  assert.equal(fallbackOutcome.rerankFallback, true);
+  assert.equal(fallbackOutcome.items.length, 1);
+  assert.equal(fallbackOutcome.items[0]?.itemCode, '100');
+  assert.equal(fallbackOutcome.trace?.stageOutputs.rerankShortlist.length, 2);
+  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults.length, 1);
+  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults[0]?.sku, '100');
 });
 
 const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
@@ -445,8 +433,8 @@ const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
   rerankLenCap: 60,
   rerankResultLimit: 10,
   rrfK: 60,
-  embeddingModel: 'nvidia/nemotron-3.5-embed-8b',
-  vectorDimensions: 768,
+  embeddingModel: 'gemini-embedding-2',
+  vectorDimensions: 1536,
   vectorTopK: 100,
   similarityThreshold: 0.45,
   zillizCollection: 'products_v1',
@@ -484,6 +472,168 @@ function makeRecordingSink() {
   };
   return { sink, traces };
 }
+
+const TRACE_SECRETS = {
+  embeddingApiKey: 'fixture-embedding-key-not-for-traces',
+  rerankApiKey: 'fixture-rerank-key-not-for-traces',
+  zillizToken: 'fixture-zilliz-token-not-for-traces',
+} as const;
+const UPSTREAM_RESPONSE_BODY = 'fixture-upstream-body-not-for-traces';
+
+function traceConfigBaseEnv(): Record<string, string> {
+  return {
+    DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
+    SERVICE_DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
+    REDIS_URL: 'redis://localhost:6379',
+    API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
+    AUTH_RATE_LIMIT_KEY_SECRET: 'test-rate-limit-key-32-characters-minimum',
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
+    APP_VERSION: 'test',
+  };
+}
+
+function assertTraceRedacted(label: string, value: unknown): void {
+  const serialized = JSON.stringify(value);
+  const forbidden = [
+    ['embeddingApiKey', TRACE_SECRETS.embeddingApiKey],
+    ['rerankApiKey', TRACE_SECRETS.rerankApiKey],
+    ['zillizToken', TRACE_SECRETS.zillizToken],
+    ['upstreamResponseBody', UPSTREAM_RESPONSE_BODY],
+  ] as const;
+  for (const [name, secret] of forbidden) {
+    assert.equal(serialized.includes(secret), false, `${label} leaked ${name}`);
+  }
+}
+
+test('configured semantic traces capture numeric vectorDimensions without credentials or upstream bodies', async () => {
+  const config = loadConfig({
+    ...traceConfigBaseEnv(),
+    EMBEDDING_API_KEY: TRACE_SECRETS.embeddingApiKey,
+    RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
+    EMBEDDING_MODEL: 'gemini-embedding-2',
+    EMBEDDING_DIMENSIONS: '1536',
+    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: TRACE_SECRETS.zillizToken,
+    ZILLIZ_COLLECTION: 'products_v1',
+    VECTOR_SEARCH_TOP_K: '100',
+    VECTOR_SIMILARITY_THRESHOLD: '0.45',
+  });
+  const snapshot = buildSearchTraceConfigSnapshot(config);
+  assert.equal(snapshot.embeddingModel, 'gemini-embedding-2');
+  assert.equal(snapshot.vectorDimensions, 1536);
+  assert.equal(typeof snapshot.vectorDimensions, 'number');
+  assertTraceRedacted('config snapshot', snapshot);
+
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const rows = [product('shufersal', '100', 'oat milk')];
+  const catalog = makeCatalog(rows);
+  const logger = makeLogger();
+  let failSemantic = false;
+  const { sink, traces } = makeRecordingSink();
+  const hybridSearch = createHybridSearch({
+    catalog,
+    logger,
+    chainCap: config.chainShortlistCap,
+    rerankCap: config.rerankLenCap,
+    resultLimit: config.rerankResultLimit,
+    async searchVectors() {
+      if (failSemantic) {
+        throw new Error(`upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`);
+      }
+      return [];
+    },
+    async rerank(_query, passages) {
+      return passages.map(() => 1);
+    },
+  });
+  const app = buildApp({
+    config,
+    logger,
+    catalog,
+    searchConfig: {
+      markets,
+      chainShortlistCap: config.chainShortlistCap,
+      hybridSearch,
+      traceSink: sink,
+      traceConfigSnapshot: snapshot,
+    },
+  });
+
+  try {
+    const okRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(okRes.statusCode, 200);
+
+    failSemantic = true;
+    const failedRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(failedRes.statusCode, 503);
+
+    assert.equal(traces.length, 2);
+    const okTrace = traces[0];
+    assert.ok(okTrace);
+    assert.equal(okTrace.status, 'ok');
+    assert.equal(okTrace.configSnapshot.vectorDimensions, 1536);
+    assert.equal(typeof okTrace.configSnapshot.vectorDimensions, 'number');
+    assert.deepEqual(okTrace.configSnapshot, snapshot);
+
+    const errorTrace = traces[1];
+    assert.ok(errorTrace);
+    assert.equal(errorTrace.status, 'error');
+    assert.equal(errorTrace.errorStage, 'semantic');
+    assert.equal(errorTrace.errorCode, 'UNAVAILABLE');
+    assert.deepEqual(errorTrace.configSnapshot, snapshot);
+
+    assertTraceRedacted('captured traces', traces);
+    assertTraceRedacted('503 response body', failedRes.body);
+  } finally {
+    await app.close();
+  }
+});
+
+test('disabled semantic traces capture null vectorDimensions', async () => {
+  const config = loadConfig({
+    ...traceConfigBaseEnv(),
+    RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
+    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+  });
+  assert.equal(config.semanticSearch, undefined);
+  const snapshot = buildSearchTraceConfigSnapshot(config);
+  assert.equal(snapshot.embeddingModel, null);
+  assert.equal(snapshot.vectorDimensions, null);
+  assert.equal(snapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const { sink, traces } = makeRecordingSink();
+  const app = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: {
+      markets,
+      chainShortlistCap: config.chainShortlistCap,
+      traceSink: sink,
+      traceConfigSnapshot: snapshot,
+    },
+  });
+
+  try {
+    const res = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(res.statusCode, 200);
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.configSnapshot.embeddingModel, null);
+    assert.equal(traces[0]?.configSnapshot.vectorDimensions, null);
+    assertTraceRedacted('disabled semantic trace', traces);
+  } finally {
+    await app.close();
+  }
+});
 
 test('GET /v1/search and GET /v1/playground/search emit traces without changing HTTP responses', async () => {
   const rows = [product('shufersal', '100', 'oat milk')];
@@ -589,8 +739,11 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
         chainCap: 6,
         rerankCap: 60,
         resultLimit: 10,
+        async searchVectors() {
+          throw new Error('semantic down');
+        },
         async rerank() {
-          throw new Error('reranker down');
+          return [];
         },
       }),
     },
@@ -632,9 +785,9 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
     assert.equal(traces[1]?.queryType, 'sku');
     assert.equal(traces[2]?.status, 'error');
     assert.equal(traces[2]?.searchMode, 'hybrid');
-    assert.equal(traces[2]?.errorStage, 'rerank');
+    assert.equal(traces[2]?.errorStage, 'semantic');
     assert.equal(traces[2]?.errorCode, 'UNAVAILABLE');
-    assert.equal(traces[2]?.shortlistCount, 1);
+    assert.equal(traces[2]?.shortlistCount, 0);
     assert.equal(traces[3]?.status, 'error');
     assert.equal(traces[3]?.searchMode, 'keyword_only');
     assert.equal(traces[3]?.errorStage, 'local_db');

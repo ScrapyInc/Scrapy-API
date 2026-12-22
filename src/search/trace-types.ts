@@ -18,7 +18,7 @@ export interface SearchTraceConfigSnapshot {
   rerankResultLimit: number;
   rrfK: number;
   embeddingModel: string | null;
-  vectorDimensions: 768 | 2048 | null;
+  vectorDimensions: number | null;
   vectorTopK: number | null;
   similarityThreshold: number | null;
   zillizCollection: string | null;

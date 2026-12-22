@@ -103,7 +103,8 @@ test('startup rejects a manifest without a supported schema and a cap that is no
 test('hybrid settings use the selected models and default retrieval budgets', () => {
   const cfg = loadConfig({
     ...baseEnv(),
-    NVIDIA_API_KEY: 'fixture-key',
+    EMBEDDING_API_KEY: 'fixture-embedding-key',
+    RERANK_API_KEY: 'fixture-rerank-key',
     RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
     ZILLIZ_URI: 'https://cluster.example',
     ZILLIZ_TOKEN: 'fixture-token',
@@ -112,10 +113,274 @@ test('hybrid settings use the selected models and default retrieval budgets', ()
   assert.equal(cfg.rerankLenCap, 60);
   assert.equal(cfg.rerankResultLimit, 10);
   assert.equal(cfg.reranker?.model, 'nvidia/nemotron-3.5-rerank-1b');
-  assert.equal(cfg.semanticSearch?.embeddingModel, 'nvidia/nemotron-3.5-embed-8b');
+  assert.equal(cfg.reranker?.apiKey, 'fixture-rerank-key');
+  assert.equal(cfg.semanticSearch?.embeddingModel, 'gemini-embedding-2');
+  assert.equal(cfg.semanticSearch?.embeddingApiKey, 'fixture-embedding-key');
+  assert.equal(cfg.semanticSearch?.embeddingBaseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+  assert.equal(cfg.semanticSearch?.dimensions, 768);
   assert.equal(cfg.semanticSearch?.topK, 100);
   assert.equal(cfg.semanticSearch?.similarityThreshold, undefined);
-  assert.equal(loadConfig(baseEnv()).semanticSearch, undefined);
+  const plain = loadConfig(baseEnv());
+  assert.equal(plain.semanticSearch, undefined);
+  assert.equal(plain.reranker, undefined);
+});
+
+test('keyword-only mode requires neither EMBEDDING_API_KEY nor RERANK_API_KEY', () => {
+  const config = loadConfig(baseEnv());
+  assert.equal(config.semanticSearch, undefined);
+  assert.equal(config.reranker, undefined);
+});
+
+test('keyword-only mode ignores legacy NVIDIA_API_KEY and VECTOR_SEARCH_DIMENSIONS', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    NVIDIA_API_KEY: 'legacy-nvidia-key',
+    VECTOR_SEARCH_DIMENSIONS: '2048',
+  });
+  assert.equal(config.semanticSearch, undefined);
+  assert.equal(config.reranker, undefined);
+  // A legacy value that is not a valid legacy dimension must not invalidate anything either.
+  const configInvalidLegacy = loadConfig({
+    ...baseEnv(),
+    NVIDIA_API_KEY: 'legacy-nvidia-key',
+    VECTOR_SEARCH_DIMENSIONS: 'not-a-number',
+  });
+  assert.equal(configInvalidLegacy.semanticSearch, undefined);
+});
+
+test('rerank-only mode requires RERANK_API_KEY but not EMBEDDING_API_KEY', () => {
+  const config = loadConfig({
+    ...baseEnv(),
+    RERANK_API_KEY: 'fixture-rerank-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+  });
+  assert.equal(config.reranker?.model, 'nvidia/nemotron-3.5-rerank-1b');
+  assert.equal(config.reranker?.apiKey, 'fixture-rerank-key');
+  assert.equal(config.semanticSearch, undefined);
+
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('RERANK_API_KEY'));
+      assert.equal(error.missing.includes('EMBEDDING_API_KEY'), false);
+      return true;
+    },
+  );
+});
+
+test('legacy NVIDIA_API_KEY does not satisfy RERANK_API_KEY', () => {
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv(),
+      NVIDIA_API_KEY: 'legacy-nvidia-key',
+      RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+    }),
+    (error: unknown) => error instanceof ConfigError && error.missing.includes('RERANK_API_KEY'),
+  );
+});
+
+test('RERANK_MODEL must be an nvidia/ slug and legacy dims are ignored for EMBEDDING_DIMENSIONS', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), RERANK_MODEL: 'gemini-embedding-2', RERANK_API_KEY: 'fixture-rerank-key' }),
+    (error: unknown) => error instanceof ConfigError && error.invalid.includes('RERANK_MODEL'),
+  );
+
+  const config = loadConfig({
+    ...baseEnv(),
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: 'fixture-token',
+    ZILLIZ_COLLECTION: 'products',
+    EMBEDDING_API_KEY: 'fixture-embedding-key',
+    RERANK_API_KEY: 'fixture-rerank-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+    VECTOR_SEARCH_DIMENSIONS: '2048',
+  });
+  assert.equal(config.semanticSearch?.dimensions, 768);
+
+  const explicit = loadConfig({
+    ...baseEnv(),
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: 'fixture-token',
+    ZILLIZ_COLLECTION: 'products',
+    EMBEDDING_API_KEY: 'fixture-embedding-key',
+    RERANK_API_KEY: 'fixture-rerank-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+    VECTOR_SEARCH_DIMENSIONS: 'not-a-number',
+    EMBEDDING_DIMENSIONS: '1536',
+  });
+  assert.equal(explicit.semanticSearch?.dimensions, 1536);
+});
+
+test('an empty ZILLIZ_* value still activates vector mode', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), ZILLIZ_URI: '' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('ZILLIZ_URI'));
+      assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
+      assert.ok(error.missing.includes('ZILLIZ_COLLECTION'));
+      assert.ok(error.missing.includes('EMBEDDING_API_KEY'));
+      assert.ok(error.missing.includes('RERANK_MODEL'));
+      assert.ok(error.missing.includes('RERANK_API_KEY'));
+      return true;
+    },
+  );
+});
+
+test('vector mode requires all ZILLIZ vars, EMBEDDING_API_KEY, RERANK_MODEL, and RERANK_API_KEY', () => {
+  assert.throws(
+    () => loadConfig({ ...baseEnv(), ZILLIZ_URI: 'https://cluster.example' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      for (const name of ['ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION', 'EMBEDDING_API_KEY', 'RERANK_MODEL', 'RERANK_API_KEY']) {
+        assert.ok(error.missing.includes(name), `expected missing ${name}`);
+      }
+      return true;
+    },
+  );
+
+  for (const missingName of ['ZILLIZ_URI', 'ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION', 'EMBEDDING_API_KEY', 'RERANK_API_KEY'] as const) {
+    const env: Record<string, string> = {
+      ...baseEnv(),
+      ZILLIZ_URI: 'https://cluster.example',
+      ZILLIZ_TOKEN: 'fixture-token',
+      ZILLIZ_COLLECTION: 'products',
+      EMBEDDING_API_KEY: 'fixture-embedding-key',
+      RERANK_API_KEY: 'fixture-rerank-key',
+      RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+    };
+    delete env[missingName];
+    assert.throws(
+      () => loadConfig(env),
+      (error: unknown) => error instanceof ConfigError && error.missing.includes(missingName),
+      `expected missing ${missingName}`,
+    );
+  }
+
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv(),
+      ZILLIZ_URI: 'https://cluster.example',
+      ZILLIZ_TOKEN: 'fixture-token',
+      ZILLIZ_COLLECTION: 'products',
+      EMBEDDING_API_KEY: 'fixture-embedding-key',
+      RERANK_API_KEY: 'fixture-rerank-key',
+    }),
+    (error: unknown) => error instanceof ConfigError && error.missing.includes('RERANK_MODEL'),
+  );
+});
+
+test('EMBEDDING_DIMENSIONS accepts the 128..3072 range and rejects out-of-range and non-integers', () => {
+  for (const value of ['128', '768', '1536', '3072']) {
+    const cfg = loadConfig({
+      ...baseEnv(),
+      ZILLIZ_URI: 'https://cluster.example',
+      ZILLIZ_TOKEN: 'fixture-token',
+      ZILLIZ_COLLECTION: 'products',
+      EMBEDDING_API_KEY: 'fixture-embedding-key',
+      RERANK_API_KEY: 'fixture-rerank-key',
+      RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+      EMBEDDING_DIMENSIONS: value,
+    });
+    assert.equal(cfg.semanticSearch?.dimensions, Number(value));
+  }
+  for (const value of ['0', '127', '3073', '1.5', 'abc', '', '-128']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), EMBEDDING_DIMENSIONS: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_DIMENSIONS'),
+      value,
+    );
+  }
+});
+
+test('EMBEDDING_MODEL defaults to gemini-embedding-2 and requires a bare slug', () => {
+  const withVector = {
+    ...baseEnv(),
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: 'fixture-token',
+    ZILLIZ_COLLECTION: 'products',
+    EMBEDDING_API_KEY: 'fixture-embedding-key',
+    RERANK_API_KEY: 'fixture-rerank-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+  };
+  assert.equal(loadConfig(withVector).semanticSearch?.embeddingModel, 'gemini-embedding-2');
+  assert.equal(
+    loadConfig({ ...withVector, EMBEDDING_MODEL: 'gemini-embedding-001' }).semanticSearch?.embeddingModel,
+    'gemini-embedding-001',
+  );
+  for (const value of ['nvidia/nemotron-3.5-embed-8b', 'models/gemini-embedding-2', '/leading', '-leading', 'white space', '']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), EMBEDDING_MODEL: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_MODEL'),
+      value,
+    );
+  }
+});
+
+test('EMBEDDING_BASE_URL defaults, strips a trailing slash, and rejects unsafe URLs', () => {
+  const withVector: Record<string, string> = {
+    ...baseEnv(),
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: 'fixture-token',
+    ZILLIZ_COLLECTION: 'products',
+    EMBEDDING_API_KEY: 'fixture-embedding-key',
+    RERANK_API_KEY: 'fixture-rerank-key',
+    RERANK_MODEL: 'nvidia/nemotron-3.5-rerank-1b',
+  };
+  assert.equal(
+    loadConfig(withVector).semanticSearch?.embeddingBaseUrl,
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  assert.equal(
+    loadConfig({ ...withVector, EMBEDDING_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/' })
+      .semanticSearch?.embeddingBaseUrl,
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  assert.equal(
+    loadConfig({ ...withVector, EMBEDDING_BASE_URL: 'https://ai.example.com/custom/' }).semanticSearch?.embeddingBaseUrl,
+    'https://ai.example.com/custom',
+  );
+  for (const value of [
+    'http://generativelanguage.googleapis.com/v1beta',
+    'https://user:pass@example.com/v1beta',
+    'https://example.com/v1beta?key=secret',
+    'https://example.com/v1beta#frag',
+    'https://example.com/v1beta?',
+    'not a url',
+    '',
+  ]) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), EMBEDDING_BASE_URL: value }),
+      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_BASE_URL'),
+      value,
+    );
+  }
+});
+
+test('vectorization failures aggregate every missing and invalid variable without leaking secrets', () => {
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv(),
+      ZILLIZ_URI: 'http://cluster.example',
+      ZILLIZ_COLLECTION: 'bad-collection-name!',
+      EMBEDDING_DIMENSIONS: '9999',
+      EMBEDDING_MODEL: 'nvidia/nemotron-3.5-embed-8b',
+      EMBEDDING_API_KEY: 'super-secret-embedding-key-11111',
+      RERANK_API_KEY: 'super-secret-rerank-key-22222',
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
+      assert.ok(error.missing.includes('RERANK_MODEL'));
+      for (const name of ['ZILLIZ_URI', 'ZILLIZ_COLLECTION', 'EMBEDDING_DIMENSIONS', 'EMBEDDING_MODEL']) {
+        assert.ok(error.invalid.includes(name), `expected invalid ${name}`);
+      }
+      assert.equal(error.message.includes('super-secret-embedding-key-11111'), false);
+      assert.equal(error.message.includes('super-secret-rerank-key-22222'), false);
+      return true;
+    },
+  );
 });
 
 test('reranked result limit accepts a positive integer override', () => {
@@ -135,7 +400,10 @@ test('hybrid settings reject invalid caps or thresholds and incomplete credentia
   }), (error: unknown) => {
     assert.ok(error instanceof ConfigError);
     assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
+    assert.ok(error.missing.includes('ZILLIZ_COLLECTION'));
+    assert.ok(error.missing.includes('EMBEDDING_API_KEY'));
     assert.ok(error.missing.includes('RERANK_MODEL'));
+    assert.ok(error.missing.includes('RERANK_API_KEY'));
     for (const name of ['RERANK_LEN_CAP', 'VECTOR_SEARCH_TOP_K', 'VECTOR_SIMILARITY_THRESHOLD', 'ZILLIZ_URI']) {
       assert.ok(error.invalid.includes(name));
     }
