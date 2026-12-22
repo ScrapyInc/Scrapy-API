@@ -15,7 +15,7 @@ import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { buildRerankPassage } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
-import type { VectorHit } from '../../src/search/semantic-search.ts';
+import { createSemanticSearch, type VectorHit } from '../../src/search/semantic-search.ts';
 import { createPgSearchTraceSink } from '../../src/search/trace-sink.ts';
 import {
   emptyStageOutputs,
@@ -61,6 +61,67 @@ const MIXED_SOURCES: readonly SourceBinding[] = [
   { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
   { country: 'IL', kind: 'live', adapterId: 'adapter-x', enabled: true },
 ];
+
+test('search timing events report stages and rereads without recording phrases, vectors, credentials or upstream bodies', async () => {
+  const timingEvents: Record<string, unknown>[] = [];
+  const secretPhrase = 'private customer phrase';
+  const secretToken = 'private-zilliz-token';
+  const semanticSearch = createSemanticSearch({
+    zillizUri: 'https://cluster.example',
+    zillizToken: secretToken,
+    collection: 'products',
+    topK: 2,
+    timeoutMs: 1000,
+  }, async () => [0.25, 0.75], async () => Response.json({
+    code: 0,
+    data: [{ primary_key: '1', distance: 0.9 }],
+  }), (event) => timingEvents.push({ ...event }));
+
+  await semanticSearch(secretPhrase, 'IL', 1);
+  assert.deepEqual(timingEvents.map(({ stage }) => stage), ['embedding', 'zilliz']);
+  for (const event of timingEvents) {
+    assert.equal(event.country, 'IL');
+    assert.equal(event.phraseIndex, 1);
+    assert.equal(Number.isInteger(event.durationMs), true);
+  }
+
+  const productRow = product('shufersal', '100', 'private catalog product');
+  let snapshotRead = 0;
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 10,
+    resultLimit: 5,
+    onTiming: (event) => timingEvents.push({ ...event }),
+    catalog: {
+      async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        snapshotRead += 1;
+        return run({
+          async findBySku() { return []; },
+          async findNameCandidates() { return [productRow]; },
+          async findNameCandidatesBatch(phrases) {
+            return phrases.map((phrase) => ({ phrase, products: [productRow] }));
+          },
+          async readSnapshotIdentity() { return snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b'; },
+          async findByDocumentIds() { return [productRow]; },
+        });
+      },
+    },
+    async searchVectors() { return [{ documentId: '1', similarity: 0.9 }]; },
+    async rerank(_query, passages) { return passages.map(() => 1); },
+  });
+  await search({ queryType: 'name', q: secretPhrase }, 'IL', [MIXED_SOURCES[0]!]);
+
+  const timingJson = JSON.stringify(timingEvents);
+  assert.equal(timingJson.includes(secretPhrase), false);
+  assert.equal(timingJson.includes(secretToken), false);
+  assert.equal(timingJson.includes('private catalog product'), false);
+  assert.equal(timingJson.includes('0.25'), false);
+  assert.ok(timingEvents.some((event) => event.stage === 'keyword'));
+  assert.ok(timingEvents.some((event) => event.stage === 'semantic_branch'));
+  assert.ok(timingEvents.some((event) => event.stage === 'semantic_phrase' && event.phraseIndex === 0));
+  assert.ok(timingEvents.some((event) => event.stage === 'hydration' && event.reread === true));
+});
 
 test('hybrid name search populates all 7 stageOutputs arrays with exact rerank passages', async () => {
   const keywordProduct = product('shufersal', '100', 'oat milk unsweetened');

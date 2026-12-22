@@ -1172,6 +1172,10 @@ interface BaselineScenarioResult {
   poolAcquisitions: number;
   poolConnectErrors: number;
   poolWaitMs: ReturnType<typeof roundedSummary>;
+  hydrationReads: number;
+  authoritativeRereads: number;
+  stableRankingValidatedSamples: number;
+  stageMs: Record<string, ReturnType<typeof roundedSummary>>;
   refresh?: {
     replacementsCommitted: number;
     errors: number;
@@ -1415,6 +1419,7 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
+  const searchTimingEvents: { stage: string; reread?: boolean; durationMs?: number }[] = [];
   const resetClient = new pg.Client({ connectionString: databaseUrl });
   await resetClient.connect();
   await resetBaselineCatalog(resetClient);
@@ -1434,13 +1439,18 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     chainCap: 6,
     rerankCap: 60,
     resultLimit: 10,
+    onTiming: (event) => searchTimingEvents.push(event),
     async searchVectors(phrase) {
       const embeddingDelay = BASELINE_EMBEDDING_DELAYS_MS[phrase];
       const zillizDelay = BASELINE_ZILLIZ_DELAYS_MS[phrase];
       const hits = BASELINE_VECTOR_HITS[phrase];
       if (embeddingDelay === undefined || zillizDelay === undefined || !hits) return [];
+      const embeddingStarted = performance.now();
       await delay(embeddingDelay);
+      searchTimingEvents.push({ stage: 'embedding', durationMs: performance.now() - embeddingStarted });
+      const zillizStarted = performance.now();
       await delay(zillizDelay);
+      searchTimingEvents.push({ stage: 'zilliz', durationMs: performance.now() - zillizStarted });
       return hits.map((hit) => ({ ...hit }));
     },
     async rerank(_query, passages) {
@@ -1540,6 +1550,7 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
         validateBaselineResponse(response.json(), spec.phraseMode, false);
       }
       resetPoolMetrics();
+      searchTimingEvents.length = 0;
 
       let errors = 0;
       const measure = async (allowRefreshVersions: boolean): Promise<void> => {
@@ -1607,6 +1618,10 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
         await runWorkload(false);
       }
 
+      const timingSummary = (stage: string) => roundedSummary(searchTimingEvents
+        .filter((event) => event.stage === stage)
+        .map((event) => event.durationMs ?? 0));
+
       return {
         name: spec.name,
         phraseMode: spec.phraseMode,
@@ -1618,6 +1633,18 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
         poolAcquisitions,
         poolConnectErrors,
         poolWaitMs: roundedSummary(poolWaitSamples),
+        hydrationReads: searchTimingEvents.filter(({ stage }) => stage === 'hydration').length,
+        authoritativeRereads: searchTimingEvents.filter(({ stage, reread }) =>
+          stage === 'hydration' && reread === true).length,
+        stableRankingValidatedSamples: durations.length,
+        stageMs: {
+          embedding: timingSummary('embedding'),
+          zilliz: timingSummary('zilliz'),
+          keyword: timingSummary('keyword'),
+          semanticBranch: timingSummary('semantic_branch'),
+          semanticPhrase: timingSummary('semantic_phrase'),
+          hydration: timingSummary('hydration'),
+        },
         ...(refresh ? { refresh } : {}),
       };
     };
@@ -1731,6 +1758,8 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       assert.ok(scenario.samples > 0, `${scenario.name}: no successful samples`);
       assert.equal(scenario.poolAcquisitions, scenario.samples * 2, `${scenario.name}: expected keyword and hydration acquisitions per request`);
       assert.equal(scenario.poolWaitMs.samples, scenario.poolAcquisitions);
+      assert.equal(scenario.hydrationReads, scenario.samples);
+      assert.equal(scenario.stableRankingValidatedSamples, scenario.samples);
       if (scenario.refresh) {
         assert.equal(scenario.refresh.errors, 0, `${scenario.name}: ${scenario.refresh.errorMessages.join('; ')}`);
         assert.ok(scenario.refresh.replacementsCommitted > 0, `${scenario.name}: refresh writer made no commits`);

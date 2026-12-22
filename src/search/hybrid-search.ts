@@ -31,9 +31,18 @@ interface HybridOptions {
   chainCap: number;
   rerankCap: number;
   resultLimit: number;
-  searchVectors?: (phrase: string, country: CatalogScope['country']) => Promise<VectorHit[]>;
+  searchVectors?: (phrase: string, country: CatalogScope['country'], phraseIndex?: number) => Promise<VectorHit[]>;
+  onTiming?: (event: SearchTimingEvent) => void;
   liveAdapters?: ReadonlyMap<string, LiveSearchAdapter>;
   rerank: Reranker;
+}
+
+export interface SearchTimingEvent {
+  stage: 'keyword' | 'embedding' | 'zilliz' | 'semantic_branch' | 'semantic_phrase' | 'hydration';
+  country: CatalogScope['country'];
+  durationMs: number;
+  phraseIndex?: number;
+  reread?: boolean;
 }
 
 export interface SearchOutcome {
@@ -133,20 +142,46 @@ export function createHybridSearch(options: HybridOptions) {
         lists.push(rows.map(localRow));
       } else {
         const searchVectors = options.searchVectors;
+        const keywordStarted = performance.now();
         const keywords = retrieve(
           'local_db',
           () => readLocalKeywordPhase(options.catalog, phrases, scope, Boolean(searchVectors)),
-          ({ lists: ranked }) => { completedKeywords = ranked; },
+          ({ lists: ranked }) => {
+            completedKeywords = ranked;
+            recordTiming(options.onTiming, { stage: 'keyword', country, durationMs: elapsedMs(keywordStarted) });
+          },
         );
-        const semantic = searchVectors ? phrases.map((phrase) =>
-          retrieve(
+        const semantic = searchVectors ? phrases.map((phrase, phraseIndex) => {
+          const semanticStarted = performance.now();
+          return retrieve(
             'semantic',
-            () => upstream('semantic', scope, () => searchVectors(phrase, country)),
-            (hits) => { vectorLists.set(phrase, hits); },
-          ),
-        ) : [];
+            async () => {
+              try {
+                return await upstream('semantic', scope, () => searchVectors(phrase, country, phraseIndex));
+              } finally {
+                recordTiming(options.onTiming, {
+                  stage: 'semantic_phrase', country, phraseIndex, durationMs: elapsedMs(semanticStarted),
+                });
+              }
+            },
+            (hits) => {
+              vectorLists.set(phrase, hits);
+            },
+          );
+        }) : [];
         // All rejections are observed, including siblings that fail after the response.
-        const [keywordPhase] = await Promise.all([keywords, ...semantic]);
+        let semanticBranch: Promise<VectorHit[][]>;
+        if (semantic.length > 0) {
+          const semanticStarted = performance.now();
+          semanticBranch = Promise.all(semantic).finally(() => {
+            recordTiming(options.onTiming, {
+              stage: 'semantic_branch', country, durationMs: elapsedMs(semanticStarted),
+            });
+          });
+        } else {
+          semanticBranch = Promise.resolve([]);
+        }
+        const [keywordPhase] = await Promise.all([keywords, semanticBranch]);
         recordVectorHits();
 
         const vectorIds = new Map(
@@ -156,9 +191,13 @@ export function createHybridSearch(options: HybridOptions) {
         let keywordLists = keywordPhase.lists;
         let resolvedLists: VectorProductList[] = [];
         if (vectorIds.size > 0) {
+          const hydrationStarted = performance.now();
           const resolution = await retrieve('local_db', () =>
             resolveLocalVectorPhase(options.catalog, keywordPhase, vectorIds, scope),
           );
+          recordTiming(options.onTiming, {
+            stage: 'hydration', country, durationMs: elapsedMs(hydrationStarted), reread: resolution.reread,
+          });
           keywordLists = resolution.keywordLists;
           resolvedLists = resolution.vectorLists;
         }
@@ -319,6 +358,17 @@ function readErrorCode(error: unknown): string {
 
 function elapsedMs(started: number): number {
   return Math.max(0, Math.round(performance.now() - started));
+}
+
+function recordTiming(
+  onTiming: HybridOptions['onTiming'],
+  event: SearchTimingEvent,
+): void {
+  try {
+    onTiming?.(event);
+  } catch {
+    // Instrumentation must not change search results or error attribution.
+  }
 }
 
 function exactSkuResults(lists: readonly CandidateRow[][], sku: string): SearchResult[] {
