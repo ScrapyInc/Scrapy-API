@@ -83,13 +83,13 @@ Implement the verified consistency strategy and resolve both phrases in one orde
 
 **Acceptance criteria**
 
-- [ ] Reconstruct separate lists from phrase and hit ordinals even when products disappear, IDs repeat or one phrase has zero hits. Preserve bigint precision and ready-product scope.
-- [ ] Skip hydration for zero hits. For changed visibility, load authoritative keywords in the hydration snapshot once. Verify no mixed-version products or duplicate votes.
-- [ ] Release clients after success and rollback. Never wait on an upstream service while holding a database transaction.
+- [x] Reconstruct separate lists from phrase and hit ordinals even when products disappear, IDs repeat or one phrase has zero hits. Preserve bigint precision and ready-product scope.
+- [x] Skip hydration for zero hits. For changed visibility, load authoritative keywords in the hydration snapshot once. Verify no mixed-version products or duplicate votes.
+- [x] Release clients after success and rollback. Never wait on an upstream service while holding a database transaction.
 
 **Verification**
 
-- [ ] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts`. Repeat the writer test with the production helper and verify client release.
+- [x] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts`. Repeat the writer test with the production helper and verify client release.
 
 ## Task 5 — Join the two flows before RRF
 
