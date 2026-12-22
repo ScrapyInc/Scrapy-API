@@ -37,8 +37,8 @@ This is a conservative optimization. Unrelated commits can force a reread. Verif
 - [x] 4. Batch vector hydration with consistent keyword results.
 - [x] 5. Launch both flows and preserve failure traces.
 - [x] Checkpoint B — Verify overlap, consistency and ranking through both routes.
-- [ ] 6. Measure stage timings and validate end-to-end performance.
-- [ ] Final checkpoint — Review measured gains and regression results.
+- [x] 6. Measure stage timings and validate end-to-end performance.
+- [x] Final checkpoint — Review measured gains and regression results.
 
 Tasks 2 and 3 can proceed independently after the baseline. Task 4 depends on 1 and 2. Task 5 joins 3 and 4. Coordinate edits to hybrid-search.ts across 3 and 5. Revert the orchestration change first if pool waits, errors or latency regress.
 
@@ -94,22 +94,23 @@ Implemented in `test/integration/catalog.test.ts` against the disposable Postgre
 
 ### Task 6 timing and parallel-search measurement
 
-- The sequential reference was rerun from archived commit `a3c9b3077dd7163307d1340cdd3b462f374f1b41` in ignored `Temp/t3-add-search-timing-metrics/utils/baseline`; it printed `TASK1_BASELINE`. This is the actual pre-parallel implementation, not the current test's serial request workload. Both runs used the same disposable Postgres fixture on port 55432, fixed nominal upstream delays, `app.inject`, pool max 4, and nearest-rank percentiles.
-- Current results below are from a repeated measurement after one noisy refresh tail sample. Workload sizes are 24 serial requests or 32 concurrent requests (8 at once × 4 waves); each scenario had 3 warmups. RRF and final rankings were validated for every successful sample against the fixed fixture. All values are milliseconds; pool waits summarize each acquisition, including two acquisitions per current vector-hit request.
+- The final gate ran the sequential implementation from archived commit `a3c9b3077dd7163307d1340cdd3b462f374f1b41`, followed by the parallel implementation. Both used the same disposable PostgreSQL fixture on port 55432, fixed nominal upstream delays, `app.inject`, a four-connection pool, and nearest-rank percentiles.
+- Workload sizes were 24 serial requests or 32 concurrent requests (8 at once × 4 waves), with 3 warmups per scenario. The benchmark validated the response ranking for every measured request and compared the RRF and final rankings across both runs. Latency and pool waits are in milliseconds. Waits summarize each acquisition, including two acquisitions per parallel vector-hit request.
 
 | Scenario | Samples before/after | Before latency p50/p95 | Parallel latency p50/p95 | Pool wait before/after p50/p95/max | Acquisitions before/after | Rereads | Errors before/after | Refresh commits before/after |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| One phrase, serial requests | 24/24 | 78.166/79.617 | 78.418/79.816 | 0.062/0.093/0.321 → 0.076/0.106/0.169 | 24/48 | 0 | 0/0 | — |
-| Two phrases, serial requests | 24/24 | 125.169/126.765 | 78.365/79.972 | 0.057/0.105/0.121 → 0.077/0.149/0.174 | 24/48 | 0 | 0/0 | — |
-| One phrase, 8-request bursts | 32/32 | 78.137/80.008 | 77.557/79.769 | 1.166/5.455/5.707 → 0.710/4.207/5.565 | 32/64 | 0 | 0/0 | — |
-| Two phrases, 8-request bursts | 32/32 | 125.030/127.253 | 79.000/80.012 | 0.079/5.091/5.324 → 0.462/3.924/4.113 | 32/64 | 0 | 0/0 | — |
-| One phrase, bursts with refresh | 32/32 | 62.309/63.152 | 61.899/63.983 | 0.081/5.094/6.260 → 0.529/4.479/4.749 | 32/64 | 32 | 0/0 | 19/20 |
-| Two phrases, bursts with refresh | 32/32 | 109.091/110.627 | 77.301/79.491 | 0.061/7.424/7.714 → 0.435/5.325/6.163 | 32/64 | 32 | 0/0 | 29/22 |
+| One phrase, serial requests | 24/24 | 78.509/79.641 | 78.370/79.770 | 0.062/0.088/0.097 → 0.071/0.124/0.145 | 24/48 | 0 | 0/0 | — |
+| Two phrases, serial requests | 24/24 | 125.210/127.105 | 78.463/79.521 | 0.065/0.104/0.114 → 0.080/0.195/0.222 | 24/48 | 0 | 0/0 | — |
+| One phrase, 8-request bursts | 32/32 | 77.679/78.796 | 78.430/79.664 | 0.156/8.100/8.305 → 0.522/4.468/5.400 | 32/64 | 0 | 0/0 | — |
+| Two phrases, 8-request bursts | 32/32 | 124.823/128.017 | 79.070/93.001 | 0.097/6.710/7.043 → 0.923/5.194/7.237 | 32/64 | 0 | 0/0 | — |
+| One phrase, bursts with refresh | 32/32 | 62.068/74.428 | 62.355/65.505 | 0.041/4.252/4.590 → 0.540/7.239/7.628 | 32/64 | 32 | 0/0 | 20/19 |
+| Two phrases, bursts with refresh | 32/32 | 109.221/123.460 | 78.561/91.780 | 0.089/5.893/6.012 → 0.782/6.625/7.429 | 32/64 | 32 | 0/0 | 31/22 |
 
-- Two-phrase stable latency fell about 37% at p50 and p95 in serial runs, and 36.8%/37.1% in bursts. Two-phrase refresh latency fell 29.1% at p50 and 28.1% at p95. One-phrase stable latency stayed within 0.6 ms of baseline at p50 and 0.2 ms at p95. The first one-phrase refresh run had p95 72.614 ms; four repeats were 63.205, 64.006, 63.821 and 63.983 ms (baseline 63.152 ms), showing host/load tail variation rather than a repeatable regression. No design change was indicated.
-- Results and RRF order matched for one and two phrases. Every measured response was checked against the expected final ranking, with 24/24 or 32/32 validations per scenario. Refresh runs produced 20 one-phrase and 22 two-phrase commits in the recorded run, with zero writer errors. All 176 requests succeeded; pool connect errors were zero. Stable scenarios had no snapshot rereads; each refresh response performed one authoritative reread to honor the catalog refresh race.
-- Current stage events include keyword branch wall duration, aggregate semantic branch wall duration, per-phrase semantic duration, embedding, Zilliz, hydration, and the authoritative reread flag. Example stable serial one-phrase stage p50/p95: embedding 14.829/15.486, Zilliz 31.591/32.117, keyword 2/2, semantic branch 46/48, hydration 2/3. Two-phrase burst stage p50/p95: embedding 14.395/30.403, Zilliz 17.477/32.085, keyword 4/7, semantic branch 46/47, hydration 4/6. These overlapping durations are diagnostic and must not be summed as request latency.
-- The benchmark simulates upstreams with fixed `setTimeout` delays; it does not measure Gemini or Zilliz network latency, throttling, or provider-side tail behavior. Windows timer granularity rounds the nominal delays, as visible in the embedding/Zilliz stage summaries. DB timings and snapshot races use the real disposable local PostgreSQL fixture. No environment, dependency, migration, Redis/worker, shared database, or server changes were made.
+- Two-phrase latency dropped 37.3% at p50 and 37.4% at p95 in serial requests, 36.7% and 27.4% in stable bursts, and 28.1% and 25.7% in bursts with refresh. One-phrase stable p50 and p95 stayed within 0.9 ms of the baseline.
+- Refresh and burst tails varied across runs. Initial parallel one-phrase refresh p95 was 72.6 ms, four repeats ranged from 63.2 to 64.0 ms, and the final gate measured 65.5 ms against a paired baseline of 74.4 ms. An earlier parallel two-phrase burst measured 80.0 ms at p95, compared with 93.0 ms in the final pair. Both showed lower two-phrase latency than their sequential references. The parallel path doubled acquisitions for vector-hit requests, with lower pool p95 in stable bursts and higher pool p95 during refresh in the final pair.
+- RRF and final order matched for one and two phrases. All 176 requests in each run succeeded, with zero connection or refresh writer errors and consistent prices through refreshes. Stable runs had zero snapshot rereads. Each refresh request performed one authoritative reread.
+- Timing events include keyword and aggregate semantic branch wall duration, per-phrase semantic duration, embedding, Zilliz, hydration, and the authoritative reread flag. For stable one-phrase serial requests, the final pair's parallel stage p50/p95 was 14.682/15.495 ms for simulated embedding, 31.447/32.350 ms for simulated Zilliz, 2/3 ms for keywords, 46/47 ms for the semantic branch, and 2/3 ms for hydration. These durations can overlap.
+- The benchmark uses fixed timer delays for upstreams and real disposable PostgreSQL for catalog reads and refreshes. Windows timer granularity affects the measured delays. Production Gemini and Zilliz latency, throttling, and tail behavior remain unverified.
 
 ---
 

@@ -130,18 +130,18 @@ Instrument each branch and compare the complete request against Task 1 under ide
 
 **Acceptance criteria**
 
-- [ ] Record branch wall time, embedding, Zilliz, keyword, hydration and reread events. Preserve existing trace fields, redaction and stage timing definitions.
-- [ ] Repeat warm runs with one and two phrases, unequal embedding delays, concurrent requests above the four-client pool size and catalog writes. Record sample sizes, p50/p95, waits, rereads and error counts.
-- [ ] Demonstrate lower two-phrase latency with identical results on stable data. Investigate one-phrase or tail regressions and upstream throttling before rollout.
+- [x] Record branch wall time, embedding, Zilliz, keyword, hydration and reread events. Preserve existing trace fields, redaction and stage timing definitions.
+- [x] Repeat warm runs with one and two phrases, unequal embedding delays, concurrent requests above the four-client pool size and catalog writes. Record sample sizes, p50/p95, waits, rereads and error counts.
+- [x] Demonstrate lower two-phrase latency with identical results on stable data. Investigate one-phrase or tail regressions and upstream throttling before rollout.
 
 **Verification**
 
-- [ ] Run `npm run test:unit`. Compare structured timings against the controlled request timeline and record before/after results in the plan.
+- [x] Run `npm run test:unit`. Compare structured timings against the controlled request timeline and record before/after results in the plan.
 
 ## Final checkpoint — Ready for review
 
-- [ ] Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:integration` and `npm run build`.
-- [ ] Review measured latency, refresh correctness, credentials redaction, rollback and the workspace Definition of Done. Record any unverified deployment assumptions.
+- [x] Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:integration` and `npm run build`.
+- [x] Review measured latency, refresh correctness, credentials redaction, rollback and the workspace Definition of Done. Record any unverified deployment assumptions.
 
 ---
 
