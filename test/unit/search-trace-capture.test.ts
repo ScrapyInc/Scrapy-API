@@ -15,8 +15,10 @@ import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { buildRerankPassage } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
+import { createSemanticSearch, type VectorHit } from '../../src/search/semantic-search.ts';
 import { createPgSearchTraceSink } from '../../src/search/trace-sink.ts';
 import {
+  emptyStageOutputs,
   readSearchErrorTrace,
   type SearchTraceConfigSnapshot,
   type SearchTraceRecord,
@@ -59,6 +61,67 @@ const MIXED_SOURCES: readonly SourceBinding[] = [
   { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
   { country: 'IL', kind: 'live', adapterId: 'adapter-x', enabled: true },
 ];
+
+test('search timing events report stages and rereads without recording phrases, vectors, credentials or upstream bodies', async () => {
+  const timingEvents: Record<string, unknown>[] = [];
+  const secretPhrase = 'private customer phrase';
+  const secretToken = 'private-zilliz-token';
+  const semanticSearch = createSemanticSearch({
+    zillizUri: 'https://cluster.example',
+    zillizToken: secretToken,
+    collection: 'products',
+    topK: 2,
+    timeoutMs: 1000,
+  }, async () => [0.25, 0.75], async () => Response.json({
+    code: 0,
+    data: [{ primary_key: '1', distance: 0.9 }],
+  }), (event) => timingEvents.push({ ...event }));
+
+  await semanticSearch(secretPhrase, 'IL', 1);
+  assert.deepEqual(timingEvents.map(({ stage }) => stage), ['embedding', 'zilliz']);
+  for (const event of timingEvents) {
+    assert.equal(event.country, 'IL');
+    assert.equal(event.phraseIndex, 1);
+    assert.equal(Number.isInteger(event.durationMs), true);
+  }
+
+  const productRow = product('shufersal', '100', 'private catalog product');
+  let snapshotRead = 0;
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 10,
+    resultLimit: 5,
+    onTiming: (event) => timingEvents.push({ ...event }),
+    catalog: {
+      async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        snapshotRead += 1;
+        return run({
+          async findBySku() { return []; },
+          async findNameCandidates() { return [productRow]; },
+          async findNameCandidatesBatch(phrases) {
+            return phrases.map((phrase) => ({ phrase, products: [productRow] }));
+          },
+          async readSnapshotIdentity() { return snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b'; },
+          async findByDocumentIds() { return [productRow]; },
+        });
+      },
+    },
+    async searchVectors() { return [{ documentId: '1', similarity: 0.9 }]; },
+    async rerank(_query, passages) { return passages.map(() => 1); },
+  });
+  await search({ queryType: 'name', q: secretPhrase }, 'IL', [MIXED_SOURCES[0]!]);
+
+  const timingJson = JSON.stringify(timingEvents);
+  assert.equal(timingJson.includes(secretPhrase), false);
+  assert.equal(timingJson.includes(secretToken), false);
+  assert.equal(timingJson.includes('private catalog product'), false);
+  assert.equal(timingJson.includes('0.25'), false);
+  assert.ok(timingEvents.some((event) => event.stage === 'keyword'));
+  assert.ok(timingEvents.some((event) => event.stage === 'semantic_branch'));
+  assert.ok(timingEvents.some((event) => event.stage === 'semantic_phrase' && event.phraseIndex === 0));
+  assert.ok(timingEvents.some((event) => event.stage === 'hydration' && event.reread === true));
+});
 
 test('hybrid name search populates all 7 stageOutputs arrays with exact rerank passages', async () => {
   const keywordProduct = product('shufersal', '100', 'oat milk unsweetened');
@@ -275,11 +338,7 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     chainCap: 6,
     rerankCap: 60,
     resultLimit: 10,
-    catalog: {
-      async withSnapshot() {
-        assert.fail('catalog should not run after semantic failure');
-      },
-    },
+    catalog: emptyCatalog(),
     async searchVectors(phrase) {
       if (phrase === 'alt') {
         throw new Error('zilliz down');
@@ -307,13 +366,15 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     },
   );
 
+  let localSnapshots = 0;
   const localDbFail = createHybridSearch({
     logger: makeLogger(),
     chainCap: 6,
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot() {
+      async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        if (++localSnapshots === 1) return emptyCatalog().withSnapshot(run);
         throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
       },
     },
@@ -837,3 +898,218 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
     await sink.drain(20);
   }
 });
+
+const LOCAL_ONLY: readonly SourceBinding[] = [
+  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+];
+
+function emptyCatalog() {
+  return {
+    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      return fn({
+        async findBySku() {
+          return [];
+        },
+        async findNameCandidates() {
+          return [];
+        },
+        async findByDocumentIds() {
+          return [];
+        },
+      });
+    },
+  };
+}
+
+test('parallel semantic pipelines run one pipeline per phrase; alternative completes while primary embedding is pending and output stays phrase-ordered', async () => {
+  const zillizPhrases: string[] = [];
+  let releasePrimary!: () => void;
+  const primaryReady = new Promise<void>((resolve) => {
+    releasePrimary = resolve;
+  });
+
+  const search = createHybridSearch({
+    logger: makeLogger(),
+    chainCap: 6,
+    rerankCap: 60,
+    resultLimit: 10,
+    catalog: emptyCatalog(),
+    async searchVectors(phrase) {
+      if (phrase === 'oat milk') {
+        await primaryReady;
+      }
+      zillizPhrases.push(phrase);
+      return [{ documentId: `doc-${phrase}`, similarity: 0.9 }];
+    },
+    async rerank() {
+      return [];
+    },
+  });
+
+  const promise = search(
+    { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+    'IL',
+    LOCAL_ONLY,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // the alternative pipeline proceeded while the primary embedding is pending
+  assert.deepEqual(zillizPhrases, ['milk']);
+
+  releasePrimary();
+  const outcome = await promise;
+  assert.deepEqual(zillizPhrases, ['milk', 'oat milk']);
+  assert.ok(outcome.trace);
+  assert.deepEqual(outcome.trace!.stageOutputs.vectorRawHits, [
+    { phrase: 'oat milk', rank: 1, documentId: 'doc-oat milk', similarity: 0.9 },
+    { phrase: 'milk', rank: 1, documentId: 'doc-milk', similarity: 0.9 },
+  ]);
+  for (const duration of Object.values(outcome.trace!.timingsMs)) {
+    assert.equal(Number.isInteger(duration) && duration >= 0, true);
+  }
+});
+
+for (const failureStage of ['semantic', 'local_db'] as const) {
+  test(`an early ${failureStage} failure freezes the trace while siblings settle`, async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const keywords = Promise.withResolvers<StoredProduct[]>();
+    const primary = Promise.withResolvers<VectorHit[]>();
+    const alternative = Promise.withResolvers<VectorHit[]>();
+    const released = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const search = createHybridSearch({
+      logger: makeLogger(), chainCap: 6, rerankCap: 60, resultLimit: 10,
+      catalog: {
+        async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+          try {
+            return await run({
+              async findBySku() { return []; },
+              async findNameCandidates() { assert.fail('expected a batched keyword read'); },
+              async findNameCandidatesBatch(phrases) {
+                started.push('keywords');
+                const products = await keywords.promise;
+                return phrases.map((phrase) => ({ phrase, products }));
+              },
+              async findByDocumentIds() { assert.fail('failed retrieval reached hydration'); },
+            });
+          } finally {
+            released.resolve();
+          }
+        },
+      },
+      async searchVectors(phrase) {
+        started.push(phrase);
+        return phrase === 'oat milk' ? primary.promise : alternative.promise;
+      },
+      async rerank() { assert.fail('failed retrieval reached reranking'); },
+    });
+    const rejected = search({ queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, 'IL', LOCAL_ONLY)
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual([...started].sort(), ['keywords', 'milk', 'oat milk']);
+
+    now = 7;
+    if (failureStage === 'semantic') {
+      primary.reject(new Error('embedding failed'));
+    } else {
+      keywords.reject(new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5));
+    }
+    const error = await rejected;
+    assert.ok(error instanceof HttpError);
+    assert.equal(error.statusCode, 503);
+    assert.equal(error.code, 'UNAVAILABLE');
+    assert.equal(error.message, failureStage === 'semantic' ? 'Search source unavailable' : 'Database unavailable');
+    const trace = readSearchErrorTrace(error);
+    assert.ok(trace);
+    assert.equal(trace.errorStage, failureStage);
+    assert.deepEqual(trace.stageOutputs, emptyStageOutputs());
+    assert.equal(trace.timingsMs.semanticMs, failureStage === 'semantic' ? 7 : 0);
+    assert.equal(trace.timingsMs.localDbMs, failureStage === 'local_db' ? 7 : 0);
+    const frozenTrace = structuredClone(trace);
+
+    now = 25;
+    if (failureStage === 'semantic') {
+      keywords.resolve([product('shufersal', '100', 'oat milk')]);
+    } else {
+      primary.resolve([{ documentId: '1', similarity: 0.9 }]);
+    }
+    alternative.reject(new Error('late vector failure'));
+    await released.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(readSearchErrorTrace(error), frozenTrace);
+  });
+
+  test(`a late ${failureStage} failure records only completed stages and cumulative time`, async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const first = Promise.withResolvers<VectorHit[]>();
+    const second = Promise.withResolvers<VectorHit[]>();
+    const keywords = Promise.withResolvers<StoredProduct[]>();
+    const hydration = Promise.withResolvers<StoredProduct[]>();
+    const hydrationStarted = Promise.withResolvers<void>();
+    const catalogProduct = product('shufersal', '100', 'oat milk');
+    let released = 0;
+    const search = createHybridSearch({
+      logger: makeLogger(), chainCap: 6, rerankCap: 60, resultLimit: 10,
+      catalog: {
+        async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+          try {
+            return await run({
+              async findBySku() { return []; },
+              async findNameCandidates() { assert.fail('expected a batched keyword read'); },
+              async findNameCandidatesBatch(phrases) {
+                const products = await keywords.promise;
+                return phrases.map((phrase) => ({ phrase, products }));
+              },
+              async findByDocumentIds() {
+                hydrationStarted.resolve();
+                return hydration.promise;
+              },
+            });
+          } finally {
+            released++;
+          }
+        },
+      },
+      async searchVectors(phrase) { return phrase === 'oat milk' ? first.promise : second.promise; },
+      async rerank() { assert.fail('failed retrieval reached reranking'); },
+    });
+    const rejected = search({ queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, 'IL', LOCAL_ONLY)
+      .catch((error: unknown) => error);
+
+    now = 8;
+    keywords.resolve([catalogProduct]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(released, 1);
+    now = 13;
+    first.resolve([{ documentId: '1', similarity: 0.8 }]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    now = 17;
+    if (failureStage === 'semantic') {
+      second.reject(new Error('vector search failed'));
+    } else {
+      second.resolve([]);
+      await hydrationStarted.promise;
+      now = 22;
+      hydration.reject(new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5));
+    }
+    const error = await rejected;
+    assert.ok(error instanceof HttpError);
+    assert.equal(error.statusCode, 503);
+    const trace = readSearchErrorTrace(error);
+    assert.ok(trace);
+    assert.equal(trace.errorStage, failureStage);
+    assert.equal(trace.timingsMs.semanticMs, 30);
+    assert.equal(trace.timingsMs.localDbMs, failureStage === 'semantic' ? 8 : 13);
+    assert.deepEqual(trace.stageOutputs.vectorRawHits, [
+      { phrase: 'oat milk', rank: 1, documentId: '1', similarity: 0.8 },
+    ]);
+    assert.deepEqual(trace.stageOutputs.keywordHits.map(({ phrase, rank, sku }) => [phrase, rank, sku]), [
+      ['oat milk', 1, '100'], ['milk', 1, '100'],
+    ]);
+    assert.deepEqual(trace.stageOutputs.vectorResolved, []);
+    assert.deepEqual(trace.stageOutputs.rerankShortlist, []);
+    assert.equal(trace.candidatesScored, 0);
+    assert.equal(released, failureStage === 'semantic' ? 1 : 2);
+  });
+}

@@ -76,3 +76,42 @@ test('an embedding failure skips Zilliz and propagates the error', async () => {
   await assert.rejects(search('oat milk', 'ES'), /Query embedder returned HTTP 503/);
   assert.equal(zillizCalled, false);
 });
+
+test('concurrent searches are independent: each call uses its own deadline signal and country scope', async () => {
+  const calls: { signal: AbortSignal | null | undefined; filter: string }[] = [];
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const embedQuery: QueryEmbedder = async (_phrase, signal) => {
+    await ready;
+    assert.ok(signal instanceof AbortSignal);
+    return vector;
+  };
+  const search = createSemanticSearch(config, embedQuery, async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push({ signal: init?.signal, filter: body.filter });
+    return Response.json({ code: 0, data: [] });
+  });
+
+  const result = Promise.all([search('oat milk', 'IL'), search('milk', 'ES')]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  release();
+  const [first, second] = await result;
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, []);
+
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]?.signal instanceof AbortSignal);
+  assert.ok(calls[1]?.signal instanceof AbortSignal);
+  assert.notEqual(calls[0]?.signal, calls[1]?.signal);
+  const filters = calls.map((call) => call.filter).sort();
+  assert.deepEqual(filters, ['country_code == "ES"', 'country_code == "IL"']);
+});
+
+test('a Zilliz HTTP error propagates as a search failure', async () => {
+  const search = createSemanticSearch(config, async () => vector, async () => {
+    return new Response(null, { status: 503 });
+  });
+  await assert.rejects(search('oat milk', 'ES'), /Semantic search upstream returned HTTP 503/);
+});

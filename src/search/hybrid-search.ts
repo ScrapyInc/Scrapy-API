@@ -1,5 +1,12 @@
 import { LOCAL_CATALOG_ADAPTER, type SourceBinding } from '../contracts/markets.ts';
-import { readRankedKeywordLists, type CatalogScope, type VectorCatalogReader } from '../db/catalog.ts';
+import {
+  readLocalKeywordPhase,
+  resolveLocalVectorPhase,
+  type CatalogScope,
+  type CatalogSnapshotStore,
+  type RankedKeywordList,
+  type VectorProductList,
+} from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import { fuseRankedLists, selectRerankRows, type CandidateRow, type FusedProduct } from './fusion.ts';
@@ -16,19 +23,26 @@ import {
   readNullableString,
   type HybridSearchTrace,
   type SearchTraceErrorStage,
-  type TraceKeywordHit,
-  type TraceVectorResolvedHit,
 } from './trace-types.ts';
 
 interface HybridOptions {
-  catalog: { withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> };
+  catalog: CatalogSnapshotStore;
   logger: Logger;
   chainCap: number;
   rerankCap: number;
   resultLimit: number;
-  searchVectors?: (phrase: string, country: CatalogScope['country']) => Promise<VectorHit[]>;
+  searchVectors?: (phrase: string, country: CatalogScope['country'], phraseIndex?: number) => Promise<VectorHit[]>;
+  onTiming?: (event: SearchTimingEvent) => void;
   liveAdapters?: ReadonlyMap<string, LiveSearchAdapter>;
   rerank: Reranker;
+}
+
+export interface SearchTimingEvent {
+  stage: 'keyword' | 'embedding' | 'zilliz' | 'semantic_branch' | 'semantic_phrase' | 'hydration';
+  country: CatalogScope['country'];
+  durationMs: number;
+  phraseIndex?: number;
+  reread?: boolean;
 }
 
 export interface SearchOutcome {
@@ -55,7 +69,7 @@ export function createHybridSearch(options: HybridOptions) {
         errorStage,
         errorCode: readErrorCode(target),
         timingsMs: { ...timingsMs },
-        stageOutputs,
+        stageOutputs: structuredClone(stageOutputs),
         candidatesScored,
         shortlistCount,
       });
@@ -82,83 +96,124 @@ export function createHybridSearch(options: HybridOptions) {
     liveSources.sort((a, b) => a.id.localeCompare(b.id));
 
     const scope = { country, chainIds: [...chainIds] };
+    const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
     const vectorLists = new Map<string, VectorHit[]>();
-    const searchVectors = options.searchVectors;
-    if (searchVectors && chainIds.size > 0) {
-      const phrases = query.queryType === 'name' ? searchPhrases(query) : [];
-      for (const phrase of phrases) {
-        const stageStart = performance.now();
-        let hits: VectorHit[];
-        try {
-          hits = await upstream('semantic', scope, () => searchVectors(phrase, scope.country));
-          timingsMs.semanticMs += elapsedMs(stageStart);
-        } catch (error) {
-          timingsMs.semanticMs += elapsedMs(stageStart);
-          throw attachError(error, 'semantic');
-        }
-        vectorLists.set(phrase, hits);
-        for (const [index, hit] of hits.entries()) {
-          stageOutputs.vectorRawHits.push({
-            phrase,
-            rank: index + 1,
-            documentId: hit.documentId,
-            similarity: hit.similarity,
-          });
-        }
-      }
-    }
-
-    let localLists: CandidateRow[][] = [];
-    if (chainIds.size > 0) {
-      const localStart = performance.now();
+    let completedKeywords: RankedKeywordList[] = [];
+    let retrievalError: Error | undefined;
+    const recordVectorHits = () => {
+      stageOutputs.vectorRawHits = phrases.flatMap((phrase) =>
+        (vectorLists.get(phrase) ?? []).map(({ documentId, similarity }, index) => ({
+          phrase, rank: index + 1, documentId, similarity,
+        })),
+      );
+    };
+    const retrieve = async <T>(
+      stage: 'local_db' | 'semantic',
+      run: () => Promise<T>,
+      record?: (result: T) => void,
+    ): Promise<T> => {
+      const timing = stage === 'local_db' ? 'localDbMs' : 'semanticMs';
+      const started = performance.now();
+      let result: T;
       try {
-        localLists = await options.catalog.withSnapshot(async (reader) => {
-          if (query.queryType === 'sku') {
-            const rows = await reader.findBySku(query.q, scope);
-            return [rows.map(localRow)];
-          }
-          const keywordHits: TraceKeywordHit[] = [];
-          const vectorResolved: TraceVectorResolvedHit[] = [];
-          stageOutputs.keywordHits = keywordHits;
-          stageOutputs.vectorResolved = vectorResolved;
-          const lists: CandidateRow[][] = [];
-          for (const { phrase, hits } of await readRankedKeywordLists(reader, query, scope)) {
-            lists.push(hits.map(({ product }) => localRow(product)));
-            for (const [index, { product }] of hits.entries()) {
-              keywordHits.push({
-                phrase,
-                rank: index + 1,
-                chainId: product.chainId,
-                sku: product.itemCode,
-                itemName: product.itemName,
-              });
-            }
-            const ids = vectorLists.get(phrase)?.map(({ documentId }) => documentId);
-            if (ids?.length) {
-              const resolved = await reader.findByDocumentIds(ids, scope);
-              lists.push(resolved.map(localRow));
-              for (const [index, product] of resolved.entries()) {
-                vectorResolved.push({
-                  phrase,
-                  rank: index + 1,
-                  chainId: product.chainId,
-                  sku: product.itemCode,
-                  itemName: product.itemName,
+        result = await run();
+      } catch (error) {
+        if (!retrievalError) {
+          timingsMs[timing] += elapsedMs(started);
+          recordVectorHits();
+          stageOutputs.keywordHits = traceKeywordHits(completedKeywords);
+          retrievalError = attachError(error, stage);
+        }
+        throw retrievalError;
+      }
+      if (!retrievalError) {
+        timingsMs[timing] += elapsedMs(started);
+        record?.(result);
+      }
+      return result;
+    };
+
+    const lists: CandidateRow[][] = [];
+    if (chainIds.size > 0) {
+      if (query.queryType === 'sku') {
+        const rows = await retrieve('local_db', () =>
+          options.catalog.withSnapshot((reader) => reader.findBySku(query.q, scope)),
+        );
+        lists.push(rows.map(localRow));
+      } else {
+        const searchVectors = options.searchVectors;
+        const keywordStarted = performance.now();
+        const keywords = retrieve(
+          'local_db',
+          () => readLocalKeywordPhase(options.catalog, phrases, scope, Boolean(searchVectors)),
+          ({ lists: ranked }) => {
+            completedKeywords = ranked;
+            recordTiming(options.onTiming, { stage: 'keyword', country, durationMs: elapsedMs(keywordStarted) });
+          },
+        );
+        const semanticBranchStarted = performance.now();
+        const semantic = searchVectors ? phrases.map((phrase, phraseIndex) => {
+          const semanticStarted = performance.now();
+          return retrieve(
+            'semantic',
+            async () => {
+              try {
+                return await upstream('semantic', scope, () => searchVectors(phrase, country, phraseIndex));
+              } finally {
+                recordTiming(options.onTiming, {
+                  stage: 'semantic_phrase', country, phraseIndex, durationMs: elapsedMs(semanticStarted),
                 });
               }
-            }
+            },
+            (hits) => {
+              vectorLists.set(phrase, hits);
+            },
+          );
+        }) : [];
+        // All rejections are observed, including siblings that fail after the response.
+        let semanticBranch: Promise<VectorHit[][]>;
+        if (semantic.length > 0) {
+          semanticBranch = Promise.all(semantic).finally(() => {
+            recordTiming(options.onTiming, {
+              stage: 'semantic_branch', country, durationMs: elapsedMs(semanticBranchStarted),
+            });
+          });
+        } else {
+          semanticBranch = Promise.resolve([]);
+        }
+        const [keywordPhase] = await Promise.all([keywords, semanticBranch]);
+        recordVectorHits();
+
+        const vectorIds = new Map(
+          [...vectorLists].filter(([, hits]) => hits.length > 0)
+            .map(([phrase, hits]) => [phrase, hits.map(({ documentId }) => documentId)] as const),
+        );
+        let keywordLists = keywordPhase.lists;
+        let resolvedLists: VectorProductList[] = [];
+        if (vectorIds.size > 0) {
+          const hydrationStarted = performance.now();
+          const resolution = await retrieve('local_db', () =>
+            resolveLocalVectorPhase(options.catalog, keywordPhase, vectorIds, scope),
+          );
+          recordTiming(options.onTiming, {
+            stage: 'hydration', country, durationMs: elapsedMs(hydrationStarted), reread: resolution.reread,
+          });
+          keywordLists = resolution.keywordLists;
+          resolvedLists = resolution.vectorLists;
+        }
+        stageOutputs.keywordHits = traceKeywordHits(keywordLists);
+        for (const [index, { phrase, hits }] of keywordLists.entries()) {
+          lists.push(hits.map(({ product }) => localRow(product)));
+          const resolved = resolvedLists[index];
+          if (!resolved || !vectorIds.has(phrase)) continue;
+          lists.push(resolved.products.map(localRow));
+          for (const [rank, product] of resolved.products.entries()) {
+            stageOutputs.vectorResolved.push(traceLocalHit(phrase, product, rank));
           }
-          return lists;
-        });
-        timingsMs.localDbMs = elapsedMs(localStart);
-      } catch (error) {
-        timingsMs.localDbMs = elapsedMs(localStart);
-        throw attachError(error, 'local_db');
+        }
       }
     }
 
-    const lists = localLists;
-    const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
     for (const [sourceIndex, { id, adapter }] of liveSources.entries()) {
       for (const q of phrases) {
         const liveStart = performance.now();
@@ -305,6 +360,17 @@ function elapsedMs(started: number): number {
   return Math.max(0, Math.round(performance.now() - started));
 }
 
+function recordTiming(
+  onTiming: HybridOptions['onTiming'],
+  event: SearchTimingEvent,
+): void {
+  try {
+    onTiming?.(event);
+  } catch {
+    // Instrumentation must not change search results or error attribution.
+  }
+}
+
 function exactSkuResults(lists: readonly CandidateRow[][], sku: string): SearchResult[] {
   const byChain = new Map<string, CandidateRow>();
   for (const row of lists.flat()) {
@@ -320,4 +386,14 @@ function localRow(product: StoredProduct): CandidateRow {
     chainId: product.chainId, sourceId: LOCAL_CATALOG_ADAPTER, rowId: product.itemCode,
     sourcePriority: 0, retailerSku: product.itemCode, data: product,
   };
+}
+
+function traceKeywordHits(lists: readonly RankedKeywordList[]) {
+  return lists.flatMap(({ phrase, hits }) =>
+    hits.map(({ product }, index) => traceLocalHit(phrase, product, index)),
+  );
+}
+
+function traceLocalHit(phrase: string, product: StoredProduct, index: number) {
+  return { phrase, rank: index + 1, chainId: product.chainId, sku: product.itemCode, itemName: product.itemName };
 }

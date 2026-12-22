@@ -17,10 +17,18 @@ export interface VectorHit {
   similarity: number;
 }
 
+export interface SemanticTimingEvent {
+  stage: 'embedding' | 'zilliz';
+  country: CountryCode;
+  durationMs: number;
+  phraseIndex?: number;
+}
+
 export function createSemanticSearch(
   config: SemanticSearchConfig,
   embedQuery: QueryEmbedder,
   request: typeof fetch = fetch,
+  onTiming?: (event: SemanticTimingEvent) => void,
 ) {
   const cluster = new URL(config.zillizUri);
   if (cluster.protocol !== 'https:' || cluster.username || cluster.password || cluster.origin === 'null') {
@@ -28,27 +36,44 @@ export function createSemanticSearch(
   }
   const searchEndpoint = new URL('/v2/vectordb/entities/search', cluster);
 
-  return async (phrase: string, country: CountryCode): Promise<VectorHit[]> => {
+  return async (phrase: string, country: CountryCode, phraseIndex?: number): Promise<VectorHit[]> => {
     if (!isCountryCode(country)) throw new Error('Invalid vector search country');
     const signal = AbortSignal.timeout(config.timeoutMs);
-    const vector = await embedQuery(phrase, signal);
-    const search = await post(searchEndpoint, config.zillizToken, {
-      collectionName: config.collection,
-      annsField: VECTOR_FIELD,
-      filter: `country_code == "${country}"`,
-      data: [vector],
-      limit: config.topK,
-      searchParams: { metricType: 'COSINE' },
-    }, signal);
-    // Zilliz primary keys are Int64. Preserve the JSON token before Number
-    // rounding can turn a hit into a different catalog document ID.
-    const result: unknown = JSON.parse(await search.text(), (key, value: unknown, context?: { source?: string }) => {
-      if ((key === 'primary_key' || key === 'id') && typeof value === 'number') {
-        return context?.source;
-      }
-      return value;
-    });
-    return readHits(result, config.topK, config.similarityThreshold);
+    const embeddingStarted = performance.now();
+    let vector: readonly number[];
+    try {
+      vector = await embedQuery(phrase, signal);
+    } finally {
+      recordTiming(onTiming, {
+        stage: 'embedding', country, ...(phraseIndex === undefined ? {} : { phraseIndex }),
+        durationMs: elapsedMs(embeddingStarted),
+      });
+    }
+    const zillizStarted = performance.now();
+    try {
+      const search = await post(searchEndpoint, config.zillizToken, {
+        collectionName: config.collection,
+        annsField: VECTOR_FIELD,
+        filter: `country_code == "${country}"`,
+        data: [vector],
+        limit: config.topK,
+        searchParams: { metricType: 'COSINE' },
+      }, signal);
+      // Zilliz primary keys are Int64. Preserve the JSON token before Number
+      // rounding can turn a hit into a different catalog document ID.
+      const result: unknown = JSON.parse(await search.text(), (key, value: unknown, context?: { source?: string }) => {
+        if ((key === 'primary_key' || key === 'id') && typeof value === 'number') {
+          return context?.source;
+        }
+        return value;
+      });
+      return readHits(result, config.topK, config.similarityThreshold);
+    } finally {
+      recordTiming(onTiming, {
+        stage: 'zilliz', country, ...(phraseIndex === undefined ? {} : { phraseIndex }),
+        durationMs: elapsedMs(zillizStarted),
+      });
+    }
   };
 
   async function post(url: string | URL, token: string, body: unknown, signal: AbortSignal): Promise<Response> {
@@ -64,6 +89,18 @@ export function createSemanticSearch(
       throw new Error(`Semantic search upstream returned HTTP ${response.status}`);
     }
     return response;
+  }
+}
+
+function elapsedMs(started: number): number {
+  return Math.max(0, Math.round(performance.now() - started));
+}
+
+function recordTiming(onTiming: ((event: SemanticTimingEvent) => void) | undefined, event: SemanticTimingEvent): void {
+  try {
+    onTiming?.(event);
+  } catch {
+    // Instrumentation must not change semantic search behavior.
   }
 }
 
