@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
+import { buildSearchTraceConfigSnapshot, loadConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import type { VectorCatalogReader } from '../../src/db/catalog.ts';
@@ -445,8 +446,8 @@ const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
   rerankLenCap: 60,
   rerankResultLimit: 10,
   rrfK: 60,
-  embeddingModel: 'nvidia/nemotron-3.5-embed-8b',
-  vectorDimensions: 768,
+  embeddingModel: 'gemini-embedding-2',
+  vectorDimensions: 1536,
   vectorTopK: 100,
   similarityThreshold: 0.45,
   zillizCollection: 'products_v1',
@@ -484,6 +485,165 @@ function makeRecordingSink() {
   };
   return { sink, traces };
 }
+
+const TRACE_SECRETS = {
+  embeddingApiKey: 'fixture-embedding-key-not-for-traces',
+  rerankApiKey: 'fixture-rerank-key-not-for-traces',
+  zillizToken: 'fixture-zilliz-token-not-for-traces',
+} as const;
+const UPSTREAM_RESPONSE_BODY = 'fixture-upstream-body-not-for-traces';
+
+function traceConfigBaseEnv(): Record<string, string> {
+  return {
+    DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
+    SERVICE_DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
+    REDIS_URL: 'redis://localhost:6379',
+    API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
+    AUTH_RATE_LIMIT_KEY_SECRET: 'test-rate-limit-key-32-characters-minimum',
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
+    APP_VERSION: 'test',
+  };
+}
+
+function assertTraceRedacted(label: string, value: unknown): void {
+  const serialized = JSON.stringify(value);
+  const forbidden = [
+    ['embeddingApiKey', TRACE_SECRETS.embeddingApiKey],
+    ['rerankApiKey', TRACE_SECRETS.rerankApiKey],
+    ['zillizToken', TRACE_SECRETS.zillizToken],
+    ['upstreamResponseBody', UPSTREAM_RESPONSE_BODY],
+  ] as const;
+  for (const [name, secret] of forbidden) {
+    assert.equal(serialized.includes(secret), false, `${label} leaked ${name}`);
+  }
+}
+
+test('configured semantic traces capture numeric vectorDimensions without credentials or upstream bodies', async () => {
+  const config = loadConfig({
+    ...traceConfigBaseEnv(),
+    EMBEDDING_API_KEY: TRACE_SECRETS.embeddingApiKey,
+    RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
+    EMBEDDING_MODEL: 'gemini-embedding-2',
+    EMBEDDING_DIMENSIONS: '1536',
+    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    ZILLIZ_URI: 'https://cluster.example',
+    ZILLIZ_TOKEN: TRACE_SECRETS.zillizToken,
+    ZILLIZ_COLLECTION: 'products_v1',
+    VECTOR_SEARCH_TOP_K: '100',
+    VECTOR_SIMILARITY_THRESHOLD: '0.45',
+  });
+  const snapshot = buildSearchTraceConfigSnapshot(config);
+  assert.equal(snapshot.embeddingModel, 'gemini-embedding-2');
+  assert.equal(snapshot.vectorDimensions, 1536);
+  assert.equal(typeof snapshot.vectorDimensions, 'number');
+  assertTraceRedacted('config snapshot', snapshot);
+
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const rows = [product('shufersal', '100', 'oat milk')];
+  const catalog = makeCatalog(rows);
+  const logger = makeLogger();
+  let failRerank = false;
+  const { sink, traces } = makeRecordingSink();
+  const hybridSearch = createHybridSearch({
+    catalog,
+    logger,
+    chainCap: config.chainShortlistCap,
+    rerankCap: config.rerankLenCap,
+    resultLimit: config.rerankResultLimit,
+    async rerank(_query, passages) {
+      if (failRerank) {
+        throw new Error(`upstream reranker failed with body ${UPSTREAM_RESPONSE_BODY}`);
+      }
+      return passages.map(() => 1);
+    },
+  });
+  const app = buildApp({
+    config,
+    logger,
+    catalog,
+    searchConfig: {
+      markets,
+      chainShortlistCap: config.chainShortlistCap,
+      hybridSearch,
+      traceSink: sink,
+      traceConfigSnapshot: snapshot,
+    },
+  });
+
+  try {
+    const okRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(okRes.statusCode, 200);
+
+    failRerank = true;
+    const failedRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(failedRes.statusCode, 503);
+
+    assert.equal(traces.length, 2);
+    const okTrace = traces[0];
+    assert.ok(okTrace);
+    assert.equal(okTrace.status, 'ok');
+    assert.equal(okTrace.configSnapshot.vectorDimensions, 1536);
+    assert.equal(typeof okTrace.configSnapshot.vectorDimensions, 'number');
+    assert.deepEqual(okTrace.configSnapshot, snapshot);
+
+    const errorTrace = traces[1];
+    assert.ok(errorTrace);
+    assert.equal(errorTrace.status, 'error');
+    assert.equal(errorTrace.errorStage, 'rerank');
+    assert.equal(errorTrace.errorCode, 'UNAVAILABLE');
+    assert.deepEqual(errorTrace.configSnapshot, snapshot);
+
+    assertTraceRedacted('captured traces', traces);
+    assertTraceRedacted('503 response body', failedRes.body);
+  } finally {
+    await app.close();
+  }
+});
+
+test('disabled semantic traces capture null vectorDimensions', async () => {
+  const config = loadConfig({
+    ...traceConfigBaseEnv(),
+    RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
+    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+  });
+  assert.equal(config.semanticSearch, undefined);
+  const snapshot = buildSearchTraceConfigSnapshot(config);
+  assert.equal(snapshot.embeddingModel, null);
+  assert.equal(snapshot.vectorDimensions, null);
+  assert.equal(snapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+
+  const markets = createMarketRegistry([
+    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  ]);
+  const { sink, traces } = makeRecordingSink();
+  const app = buildApp({
+    config,
+    logger: makeLogger(),
+    catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
+    searchConfig: {
+      markets,
+      chainShortlistCap: config.chainShortlistCap,
+      traceSink: sink,
+      traceConfigSnapshot: snapshot,
+    },
+  });
+
+  try {
+    const res = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    assert.equal(res.statusCode, 200);
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0]?.status, 'ok');
+    assert.equal(traces[0]?.configSnapshot.embeddingModel, null);
+    assert.equal(traces[0]?.configSnapshot.vectorDimensions, null);
+    assertTraceRedacted('disabled semantic trace', traces);
+  } finally {
+    await app.close();
+  }
+});
 
 test('GET /v1/search and GET /v1/playground/search emit traces without changing HTTP responses', async () => {
   const rows = [product('shufersal', '100', 'oat milk')];

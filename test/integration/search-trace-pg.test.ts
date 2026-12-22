@@ -30,6 +30,26 @@ const SCHEMA_SQL = readFileSync(
   'utf8',
 );
 
+const SECRETS = {
+  embeddingApiKey: 'fixture-embedding-key-a5-secret',
+  rerankApiKey: 'fixture-rerank-key-a5-secret',
+  zillizToken: 'fixture-zilliz-token-a5-secret',
+} as const;
+const UPSTREAM_RESPONSE_BODY = 'fixture-upstream-response-body-a5';
+
+function assertTraceRedacted(label: string, value: unknown): void {
+  const serialized = JSON.stringify(value);
+  const forbidden = [
+    ['embeddingApiKey', SECRETS.embeddingApiKey],
+    ['rerankApiKey', SECRETS.rerankApiKey],
+    ['zillizToken', SECRETS.zillizToken],
+    ['upstreamResponseBody', UPSTREAM_RESPONSE_BODY],
+  ] as const;
+  for (const [name, secret] of forbidden) {
+    assert.equal(serialized.includes(secret), false, `${label} leaked ${name}`);
+  }
+}
+
 const PRODUCTS: readonly StoredProduct[] = [
   {
     chainId: 'shufersal',
@@ -110,12 +130,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     transports: [createMemoryTransport()],
   }).create();
 
-  const secrets = {
-    nvidiaApiKey: 'fixture-nvidia-secret',
-    zillizToken: 'fixture-zilliz-secret',
-  };
-
-  const startupConfig = loadConfig({
+  const baseEnv = {
     DATABASE_URL: baseUrl,
     SERVICE_DATABASE_URL: baseUrl,
     EVALS_DATABASE_URL: evalsDatabaseUrl,
@@ -126,14 +141,32 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
     GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
     APP_VERSION: 'test-sha',
-    NVIDIA_API_KEY: secrets.nvidiaApiKey,
+  };
+
+  const startupConfig = loadConfig({
+    ...baseEnv,
+    EMBEDDING_API_KEY: SECRETS.embeddingApiKey,
+    RERANK_API_KEY: SECRETS.rerankApiKey,
     RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    EMBEDDING_MODEL: 'gemini-embedding-2',
+    EMBEDDING_DIMENSIONS: '1536',
     ZILLIZ_URI: 'https://cluster.example',
-    ZILLIZ_TOKEN: secrets.zillizToken,
+    ZILLIZ_TOKEN: SECRETS.zillizToken,
     ZILLIZ_COLLECTION: 'products_v1',
-    VECTOR_SEARCH_DIMENSIONS: '768',
+    VECTOR_SEARCH_TOP_K: '100',
     VECTOR_SIMILARITY_THRESHOLD: '0.45',
   });
+  assert.equal(startupConfig.semanticSearch?.dimensions, 1536);
+
+  const disabledSemanticConfig = loadConfig({
+    ...baseEnv,
+    RERANK_API_KEY: SECRETS.rerankApiKey,
+    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+  });
+  const disabledTraceConfigSnapshot = buildSearchTraceConfigSnapshot(disabledSemanticConfig);
+  assert.equal(disabledTraceConfigSnapshot.embeddingModel, null);
+  assert.equal(disabledTraceConfigSnapshot.vectorDimensions, null);
+  assert.equal(disabledTraceConfigSnapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
 
   const markets = createMarketRegistry([
     { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
@@ -178,14 +211,28 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     async rerank(_query, passages) {
       rerankPassagesSeen.push(...passages);
       if (failRerank) {
-        throw new Error('upstream reranker timeout');
+        throw new Error(`upstream reranker timeout: ${UPSTREAM_RESPONSE_BODY}`);
       }
       return passages.map((passage) => (passage.includes('משקה שיבולת שועל') ? 8.42 : 3.1));
+    },
+  });
+  const rerankOnlySearch = createHybridSearch({
+    catalog,
+    logger,
+    chainCap: disabledSemanticConfig.chainShortlistCap,
+    rerankCap: disabledSemanticConfig.rerankLenCap,
+    resultLimit: disabledSemanticConfig.rerankResultLimit,
+    async rerank(_query, passages) {
+      return passages.map(() => 1);
     },
   });
 
   const traceSink = createPgSearchTraceSink(evalsPool, logger);
   const traceConfigSnapshot = buildSearchTraceConfigSnapshot(startupConfig);
+  assert.equal(traceConfigSnapshot.embeddingModel, 'gemini-embedding-2');
+  assert.equal(traceConfigSnapshot.vectorDimensions, 1536);
+  assert.equal(typeof traceConfigSnapshot.vectorDimensions, 'number');
+  assertTraceRedacted('config snapshot', traceConfigSnapshot);
   const redis = {
     async eval() {
       return [0, 1];
@@ -222,6 +269,19 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
       markets,
       chainShortlistCap: startupConfig.chainShortlistCap,
       hybridSearch,
+    },
+  });
+
+  const disabledSemanticApp = buildApp({
+    config: disabledSemanticConfig,
+    logger,
+    catalog,
+    searchConfig: {
+      markets,
+      chainShortlistCap: disabledSemanticConfig.chainShortlistCap,
+      hybridSearch: rerankOnlySearch,
+      traceSink,
+      traceConfigSnapshot: disabledTraceConfigSnapshot,
     },
   });
 
@@ -263,9 +323,16 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     assert.equal(nameRow.result_count, 2);
     assert.equal(nameRow.candidates_scored, 3);
     assert.deepEqual(nameRow.config_snapshot, traceConfigSnapshot);
-    const serializedConfig = JSON.stringify(nameRow.config_snapshot);
-    assert.equal(serializedConfig.includes(secrets.nvidiaApiKey), false);
-    assert.equal(serializedConfig.includes(secrets.zillizToken), false);
+    assert.equal(nameRow.config_snapshot.embeddingModel, 'gemini-embedding-2');
+    assert.equal(nameRow.config_snapshot.vectorDimensions, 1536);
+    assert.equal(typeof nameRow.config_snapshot.vectorDimensions, 'number');
+    assertTraceRedacted('configured trace row', nameRow);
+    const configuredDimension = await evalsPool.query<{ dim_type: string; dim: string }>(
+      "SELECT jsonb_typeof(config_snapshot->'vectorDimensions') AS dim_type, config_snapshot->>'vectorDimensions' AS dim FROM public.search_traces WHERE request_id = $1",
+      [nameRequestId],
+    );
+    assert.equal(configuredDimension.rows[0]?.dim_type, 'number');
+    assert.equal(configuredDimension.rows[0]?.dim, '1536');
     assert.equal(nameRow.timings_ms.totalMs >= 0, true);
     assert.equal(nameRow.stage_outputs.vectorRawHits.length, 1);
     assert.equal(nameRow.stage_outputs.vectorResolved.length, 1);
@@ -294,6 +361,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     failRerank = true;
     const errorRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
     assert.equal(errorRes.statusCode, 503);
+    assertTraceRedacted('503 error response body', errorRes.body);
     failRerank = false;
 
     // 4. Playground search
@@ -304,7 +372,13 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     });
     assert.equal(playRes.statusCode, 200);
 
-    // 5. Validation 400 error (must not persist)
+    // 5. Rerank-only hybrid search with semantic search disabled
+    const disabledRes = await disabledSemanticApp.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
+    assert.equal(disabledRes.statusCode, 200);
+
+    // 6. Validation 400 error (must not persist)
     const badRes = await app.inject('/v1/search?queryType=name&q=oat');
     assert.equal(badRes.statusCode, 400);
 
@@ -318,33 +392,59 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     assert.equal(skuRow.result_count, 1);
     assert.deepEqual(skuRow.stage_outputs.vectorRawHits, []);
     assert.deepEqual(skuRow.stage_outputs.rerankShortlist, []);
+    assertTraceRedacted('sku trace row', skuRow);
 
     const zeroRow = await fetchRow(String(zeroRes.headers['x-request-id']));
     assert.ok(zeroRow);
     assert.equal(zeroRow.status, 'ok');
     assert.equal(zeroRow.result_count, 0);
     assert.equal(zeroRow.shortlist_count, 0);
+    assertTraceRedacted('zero-result trace row', zeroRow);
 
     const errorRow = await fetchRow(String(errorRes.headers['x-request-id']));
     assert.ok(errorRow);
     assert.equal(errorRow.status, 'error');
     assert.equal(errorRow.error_stage, 'rerank');
     assert.equal(errorRow.error_code, 'UNAVAILABLE');
+    assert.equal(errorRow.config_snapshot.vectorDimensions, 1536);
+    assert.equal(typeof errorRow.config_snapshot.vectorDimensions, 'number');
     assert.equal(errorRow.result_count, 0);
     assert.equal(errorRow.shortlist_count, 1);
     assert.equal(errorRow.stage_outputs.rerankShortlist.length, 1);
     assert.deepEqual(errorRow.stage_outputs.finalResults, []);
+    assertTraceRedacted('error trace row', errorRow);
 
     const playRow = await fetchRow(String(playRes.headers['x-request-id']));
     assert.ok(playRow);
     assert.equal(playRow.source, 'playground_search');
     assert.equal(playRow.status, 'ok');
+    assertTraceRedacted('playground trace row', playRow);
+
+    const disabledRequestId = String(disabledRes.headers['x-request-id']);
+    const disabledRow = await fetchRow(disabledRequestId);
+    assert.ok(disabledRow);
+    assert.equal(disabledRow.source, 'search');
+    assert.equal(disabledRow.search_mode, 'hybrid');
+    assert.equal(disabledRow.status, 'ok');
+    assert.equal(disabledRow.config_snapshot.embeddingModel, null);
+    assert.equal(disabledRow.config_snapshot.vectorDimensions, null);
+    assert.equal(disabledRow.config_snapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+    assert.deepEqual(disabledRow.stage_outputs.vectorRawHits, []);
+    assert.deepEqual(disabledRow.stage_outputs.vectorResolved, []);
+    assertTraceRedacted('disabled semantic trace row', disabledRow);
+    const disabledDimension = await evalsPool.query<{ dim_type: string; dim: string | null }>(
+      "SELECT jsonb_typeof(config_snapshot->'vectorDimensions') AS dim_type, config_snapshot->>'vectorDimensions' AS dim FROM public.search_traces WHERE request_id = $1",
+      [disabledRequestId],
+    );
+    assert.equal(disabledDimension.rows[0]?.dim_type, 'null');
+    assert.equal(disabledDimension.rows[0]?.dim, null);
 
     const badRow = await fetchRow(String(badRes.headers['x-request-id']));
     assert.equal(badRow, undefined);
   } finally {
     await app.close();
     await untraceApp.close();
+    await disabledSemanticApp.close();
     await evalsPool.end();
   }
 });
