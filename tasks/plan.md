@@ -185,7 +185,7 @@ Add production-grade shared infrastructure (Neon service database + Redis) to th
 
 ## Execution Waves & Worktree Plan
 
-Use a dedicated integration branch `search/parallel` from Scrapy-API main containing the approved plan and checklist. Create each task worktree from the preceding green gate commit. Only the integrator updates checklist status. Keep baseline and measurement notes in the active plan above the historical section.
+Use the sibling HQ worktree `worktrees/Scrapy-API-parallel-search-hq` on `feat/B/n29-parallel-search` for integration. Create each task worktree from the preceding green gate commit and verify its HEAD before editing. Only the integrator updates checklist status. Keep baseline and measurement notes in the active plan above the historical section.
 
 ### Worktree assignments
 
@@ -206,7 +206,7 @@ The critical path is **1 → 2 → 4 → 5 → 6**. Task 3 starts alongside 2 an
 
 ### Wave gates
 
-Run the focused verification in [each task](todo.md) in its worktree before merging. At every gate merge into `search/parallel` in the stated order, then run `npm run typecheck` and `npm run build` plus the gate checks below. Branch the next wave only from a passing integration commit. Confirm disposable Postgres tests actually ran where required.
+Run the focused verification in [each task](todo.md) in its worktree before merging. At every gate merge into `feat/B/n29-parallel-search` inside the HQ worktree in the stated order, then run `npm run typecheck` and `npm run build` plus the gate checks below. Branch the next wave only from a passing integration commit. Confirm disposable Postgres tests actually ran where required.
 
 1. **Wave Gate 1** — Merge `search/t1-baseline`. Rerun the catalog integration test. Record baseline latency, pool waits, writer races and the snapshot verdict. If reuse is unsafe or too costly, document the single-snapshot fallback and review its effect on overlap before wiring it.
 2. **Wave Gate 2 · Checkpoint A** — Merge `search/t2-keywords` then `search/t3-semantic`. Run `npm test` and the catalog integration test. Compare ranked lists with baseline, verify one keyword statement and prove that the faster embedding proceeds independently.
