@@ -6,16 +6,29 @@ import pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
 import { loadConfig } from '../../src/config.ts';
-import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import { PgCatalog, readRankedKeywordLists, runSearch, type CatalogScope } from '../../src/db/catalog.ts';
+import { createMarketRegistry, LOCAL_CATALOG_ADAPTER } from '../../src/contracts/markets.ts';
+import {
+  PgCatalog,
+  readLocalKeywordPhase,
+  readRankedKeywordLists,
+  resolveLocalVectorPhase,
+  runSearch,
+  type CatalogScope,
+  type CatalogSnapshotStore,
+  type VectorCatalogReader,
+  type VectorDocumentRequest,
+} from '../../src/db/catalog.ts';
 import { assertLocalTestDatabase, createPool } from '../../src/db/pool.ts';
+import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { Logger } from '../../src/logger/types.ts';
 import { PgRefreshStore } from '../../src/refresh/store.ts';
 import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, nameCandidatesBatchSql } from '../../src/search/candidates.ts';
+import { fuseRankedLists, type CandidateRow } from '../../src/search/fusion.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
+import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize, normalizeQuery } from '../../src/search/score.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
@@ -397,6 +410,7 @@ interface CatalogProductInput {
   quantity: string;
   unitQty: string;
   runId: string;
+  countryCode?: string;
 }
 
 interface CatalogVersionRow {
@@ -489,7 +503,7 @@ async function provisionSnapshotFixtureDatabase(): Promise<string> {
 
 async function insertCatalogProduct(client: pg.Client, product: CatalogProductInput): Promise<void> {
   await client.query(CATALOG_INSERT_SQL, [
-    'IL',
+    product.countryCode ?? 'IL',
     product.chainId,
     null,
     product.itemCode,
@@ -1725,6 +1739,674 @@ test('sequential hybrid search baseline records rankings, latency, and pool wait
   } finally {
     await app.close().catch(() => undefined);
     await resetClient.end().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+  }
+});
+
+// --- Task 4: batched vector hydration and consistent local catalog phases ---
+
+const TASK4_DB_NAME = 'supermarket_api_test_catalog_t4';
+const TASK4_POOL_APPLICATION_NAME = 'task4-catalog-pool';
+const TASK4_CHAINS = ['shufersal', 'carrefour', 'victory'] as const;
+const TASK4_SCOPE: CatalogScope = { country: 'IL', chainIds: ['shufersal', 'carrefour'] };
+const TASK4_QUERY = { q: 'oat milk', alternativeQuery: 'barista' };
+const TASK4_RUN_V1 = '00000000-0000-4000-8000-000000000301';
+const TASK4_RUN_V2 = '00000000-0000-4000-8000-000000000302';
+const TASK4_DOCS = {
+  neighborOfP1: '9007199254740992',
+  p1: '9007199254740993',
+  p2: '9007199254740994',
+  p3: '9007199254740995',
+  neighborOfP3: '9007199254740996',
+  c1: '500',
+  missing: '600',
+  readyCountryMismatch: '701',
+  excludedChain: '702',
+  productCountryMismatch: '704',
+} as const;
+
+type Task4ItemCode = 'P1' | 'P2' | 'P3' | 'P4' | 'C1' | 'V1';
+
+interface Task4Product {
+  chainId: string;
+  itemCode: Task4ItemCode;
+  itemName: string;
+  countryCode: string;
+}
+
+const TASK4_PRODUCTS: readonly Task4Product[] = [
+  { chainId: 'shufersal', itemCode: 'P1', itemName: 'oat milk', countryCode: 'IL' },
+  { chainId: 'shufersal', itemCode: 'P2', itemName: 'barista oat drink', countryCode: 'IL' },
+  { chainId: 'shufersal', itemCode: 'P3', itemName: 'oat milk barista', countryCode: 'IL' },
+  { chainId: 'shufersal', itemCode: 'P4', itemName: 'plain bread', countryCode: 'ES' },
+  { chainId: 'carrefour', itemCode: 'C1', itemName: 'oat milk', countryCode: 'IL' },
+  { chainId: 'victory', itemCode: 'V1', itemName: 'oat milk', countryCode: 'IL' },
+];
+
+interface Task4Version {
+  runId: string;
+  prices: Readonly<Record<Task4ItemCode, string>>;
+}
+
+const TASK4_VERSION_V1: Task4Version = {
+  runId: TASK4_RUN_V1,
+  prices: { P1: '10.00', P2: '11.00', P3: '12.00', P4: '13.00', C1: '9.00', V1: '8.00' },
+};
+const TASK4_VERSION_V2: Task4Version = {
+  runId: TASK4_RUN_V2,
+  prices: { P1: '20.00', P2: '21.00', P3: '22.00', P4: '13.00', C1: '9.00', V1: '8.00' },
+};
+
+interface Task4ReadyRow {
+  documentId: string;
+  chainId: string;
+  itemCode: string;
+  countryCode: string;
+}
+
+const TASK4_READY_ROWS: readonly Task4ReadyRow[] = [
+  { documentId: TASK4_DOCS.neighborOfP1, chainId: 'shufersal', itemCode: 'P2', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.p1, chainId: 'shufersal', itemCode: 'P1', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.p2, chainId: 'shufersal', itemCode: 'P2', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.p3, chainId: 'shufersal', itemCode: 'P3', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.neighborOfP3, chainId: 'carrefour', itemCode: 'C1', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.c1, chainId: 'carrefour', itemCode: 'C1', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.missing, chainId: 'shufersal', itemCode: 'MISSING', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.readyCountryMismatch, chainId: 'shufersal', itemCode: 'P1', countryCode: 'ES' },
+  { documentId: TASK4_DOCS.excludedChain, chainId: 'victory', itemCode: 'V1', countryCode: 'IL' },
+  { documentId: TASK4_DOCS.productCountryMismatch, chainId: 'shufersal', itemCode: 'P4', countryCode: 'IL' },
+];
+
+let task4Database: Promise<string> | undefined;
+
+function task4FixtureDatabase(): Promise<string> {
+  task4Database ??= provisionTask4FixtureDatabase();
+  return task4Database;
+}
+
+async function provisionTask4FixtureDatabase(): Promise<string> {
+  const baseUrl = await localTestDatabase();
+  const admin = new pg.Pool({ connectionString: baseUrl });
+  try {
+    await admin.query(`CREATE DATABASE ${TASK4_DB_NAME}`);
+  } finally {
+    await admin.end();
+  }
+  const url = new URL(baseUrl);
+  url.pathname = `/${TASK4_DB_NAME}`;
+  const databaseUrl = url.toString();
+  assertLocalTestDatabase(databaseUrl);
+  const pool = createPool(databaseUrl, 15_000);
+  try {
+    await applyScraperSchema(pool);
+    await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+    await pool.query('ALTER TABLE public.chains ADD COLUMN country_code text');
+    await pool.query(`
+      CREATE TABLE public.fixture_ready_embeddings (
+        document_id bigint PRIMARY KEY, chain_id text, item_code text, country_code text
+      );
+      CREATE VIEW public.ready_product_embeddings AS SELECT * FROM public.fixture_ready_embeddings;
+    `);
+  } finally {
+    await pool.end();
+  }
+  return databaseUrl;
+}
+
+function createTask4SinglePool(databaseUrl: string): pg.Pool {
+  assertLocalTestDatabase(databaseUrl);
+  return new pg.Pool({
+    connectionString: databaseUrl,
+    max: 1,
+    connectionTimeoutMillis: 1_500,
+    statement_timeout: 15_000,
+    application_name: TASK4_POOL_APPLICATION_NAME,
+  });
+}
+
+function task4Logger(): { logger: Logger; transport: ReturnType<typeof createMemoryTransport> } {
+  const transport = createMemoryTransport();
+  const logger = createLoggerFactory({
+    level: 'info',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
+  }).create();
+  return { logger, transport };
+}
+
+async function assertTask4PoolReleased(pool: pg.Pool): Promise<void> {
+  // max=1: a successful acquisition proves the previous catalog client was released.
+  const probe = await pool.connect();
+  try {
+    const result = await probe.query<{ count: number }>(
+      `SELECT count(*)::int AS count
+       FROM pg_stat_activity
+       WHERE datname = current_database()
+         AND application_name = $1
+         AND pid <> pg_backend_pid()
+         AND state LIKE 'idle in transaction%'`,
+      [TASK4_POOL_APPLICATION_NAME],
+    );
+    assert.equal(result.rows[0]?.count, 0, 'a catalog transaction remained open');
+  } finally {
+    probe.release();
+  }
+}
+
+async function resetTask4Catalog(client: pg.Client, version: Task4Version): Promise<void> {
+  await client.query('BEGIN');
+  try {
+    await client.query(`
+      UPDATE public.chains
+      SET current_run_id = NULL, catalog_updated_at = NULL, source_updated_at = NULL, product_count = 0
+    `);
+    await client.query('DELETE FROM public.fixture_ready_embeddings');
+    await client.query('DELETE FROM public.products');
+    await client.query('DELETE FROM public.chain_leases');
+    await client.query('DELETE FROM public.schedule_claims');
+    await client.query('DELETE FROM public.refresh_run_chains');
+    await client.query('DELETE FROM public.refresh_runs');
+    await client.query("UPDATE public.chains SET country_code = 'IL'");
+    await client.query(
+      `INSERT INTO public.refresh_runs(id, origin, status, requested_chains, dispatch_state, started_at)
+       VALUES ($1, 'MANUAL', 'RUNNING', $3::text[], 'ACKNOWLEDGED', now()),
+              ($2, 'MANUAL', 'RUNNING', $3::text[], 'ACKNOWLEDGED', now())`,
+      [TASK4_RUN_V1, TASK4_RUN_V2, TASK4_CHAINS],
+    );
+    for (const runId of [TASK4_RUN_V1, TASK4_RUN_V2]) {
+      for (const chainId of TASK4_CHAINS) {
+        await client.query(
+          `INSERT INTO public.refresh_run_chains(
+             run_id, chain_id, status, attempt_count, successful_branch_count, product_count, started_at)
+           VALUES ($1, $2, 'RUNNING', 1, 0, 0, now())`,
+          [runId, chainId],
+        );
+      }
+    }
+    for (const ready of TASK4_READY_ROWS) {
+      await client.query(
+        `INSERT INTO public.fixture_ready_embeddings(document_id, chain_id, item_code, country_code)
+         VALUES ($1, $2, $3, $4)`,
+        [ready.documentId, ready.chainId, ready.itemCode, ready.countryCode],
+      );
+    }
+    for (const product of TASK4_PRODUCTS) {
+      await insertCatalogProduct(client, {
+        chainId: product.chainId,
+        itemCode: product.itemCode,
+        itemName: product.itemName,
+        manufactureName: 'Fixture',
+        itemPrice: version.prices[product.itemCode],
+        quantity: '1',
+        unitQty: 'L',
+        runId: version.runId,
+        countryCode: product.countryCode,
+      });
+    }
+    for (const chainId of TASK4_CHAINS) {
+      const count = TASK4_PRODUCTS.filter((product) => product.chainId === chainId).length;
+      await client.query(
+        `UPDATE public.chains
+         SET current_run_id = $1, catalog_updated_at = now(), source_updated_at = now(), product_count = $2
+         WHERE id = $3`,
+        [version.runId, count, chainId],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
+async function beginTask4Replacement(
+  client: pg.Client,
+  version: Task4Version,
+  chainId: string,
+): Promise<void> {
+  await client.query('BEGIN');
+  await client.query('SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE', [chainId]);
+  await client.query('DELETE FROM public.products WHERE chain_id = $1', [chainId]);
+  const products = TASK4_PRODUCTS.filter((product) => product.chainId === chainId);
+  for (const product of products) {
+    await insertCatalogProduct(client, {
+      chainId: product.chainId,
+      itemCode: product.itemCode,
+      itemName: product.itemName,
+      manufactureName: 'Fixture',
+      itemPrice: version.prices[product.itemCode],
+      quantity: '1',
+      unitQty: 'L',
+      runId: version.runId,
+      countryCode: product.countryCode,
+    });
+  }
+  await client.query(
+    `UPDATE public.refresh_run_chains
+     SET status = 'SUCCEEDED', attempt_count = 1, successful_branch_count = 1, product_count = $3,
+         source_updated_at = now(), started_at = coalesce(started_at, now()), finished_at = now()
+     WHERE run_id = $1 AND chain_id = $2`,
+    [version.runId, chainId, products.length],
+  );
+  await client.query(
+    `UPDATE public.chains
+     SET current_run_id = $1, catalog_updated_at = now(), source_updated_at = now(), product_count = $2
+     WHERE id = $3`,
+    [version.runId, products.length, chainId],
+  );
+}
+
+function task4Codes(products: readonly StoredProduct[]): [string, string][] {
+  return products.map((product) => [product.chainId, product.itemCode]);
+}
+
+function task4VectorIds(): Map<string, readonly string[]> {
+  return new Map<string, readonly string[]>([
+    ['oat milk', [TASK4_DOCS.p1, TASK4_DOCS.c1, TASK4_DOCS.p1]],
+    ['barista', [TASK4_DOCS.p2, TASK4_DOCS.p1, TASK4_DOCS.missing, TASK4_DOCS.p2]],
+  ]);
+}
+
+function assertTask4ProductVersion(
+  product: StoredProduct,
+  prices: Readonly<Record<Task4ItemCode, string>>,
+): void {
+  assert.ok(product.itemCode in prices, `unexpected product ${product.chainId}/${product.itemCode}`);
+  assert.equal(product.itemPrice, prices[product.itemCode as Task4ItemCode]);
+  for (const key of ['phrase_idx', 'phraseIdx', 'hit_idx', 'hitIdx']) {
+    assert.equal(key in product, false, `leaked internal ordinal ${key}`);
+  }
+}
+
+function assertTask4KeywordVersion(
+  lists: readonly { phrase: string; hits: readonly { product: StoredProduct }[] }[],
+  prices: Readonly<Record<Task4ItemCode, string>>,
+): void {
+  for (const { hits } of lists) {
+    for (const { product } of hits) assertTask4ProductVersion(product, prices);
+  }
+}
+
+function task4CandidateRow(product: StoredProduct): CandidateRow {
+  return {
+    chainId: product.chainId,
+    sourceId: LOCAL_CATALOG_ADAPTER,
+    rowId: product.itemCode,
+    sourcePriority: 0,
+    retailerSku: product.itemCode,
+    data: product,
+  };
+}
+
+test('batched vector hydration preserves ordinals, bigint precision, duplicates, and ready scope on real PG', async () => {
+  const databaseUrl = await task4FixtureDatabase();
+  const setup = new pg.Client({ connectionString: databaseUrl });
+  await setup.connect();
+  const pool = createTask4SinglePool(databaseUrl);
+  const { logger } = task4Logger();
+  const catalog = new PgCatalog(pool, logger);
+  try {
+    await resetTask4Catalog(setup, TASK4_VERSION_V1);
+    const requests: VectorDocumentRequest[] = [
+      {
+        phrase: 'oat milk',
+        documentIds: [
+          TASK4_DOCS.c1,
+          TASK4_DOCS.missing,
+          TASK4_DOCS.p1,
+          TASK4_DOCS.readyCountryMismatch,
+          TASK4_DOCS.excludedChain,
+          TASK4_DOCS.productCountryMismatch,
+          TASK4_DOCS.c1,
+          TASK4_DOCS.p1,
+        ],
+      },
+      { phrase: 'barista', documentIds: [] },
+      {
+        phrase: 'no matches here',
+        documentIds: [
+          TASK4_DOCS.missing,
+          TASK4_DOCS.readyCountryMismatch,
+          TASK4_DOCS.excludedChain,
+          TASK4_DOCS.productCountryMismatch,
+        ],
+      },
+      {
+        phrase: 'barista oat',
+        documentIds: [
+          TASK4_DOCS.p3,
+          TASK4_DOCS.neighborOfP3,
+          TASK4_DOCS.p2,
+          TASK4_DOCS.neighborOfP1,
+          TASK4_DOCS.c1,
+        ],
+      },
+    ];
+
+    const groups = await catalog.withSnapshot((reader) => {
+      const batch = reader.findByDocumentIdsBatch;
+      if (!batch) throw new Error('batch hydration is required');
+      return batch.call(reader, requests, TASK4_SCOPE);
+    });
+
+    assert.deepEqual(groups.map(({ phrase }) => phrase), requests.map(({ phrase }) => phrase));
+    assert.deepEqual(groups.map(({ products }) => task4Codes(products)), [
+      [['carrefour', 'C1'], ['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
+      [],
+      [],
+      [
+        ['shufersal', 'P3'],
+        ['carrefour', 'C1'],
+        ['shufersal', 'P2'],
+        ['shufersal', 'P2'],
+        ['carrefour', 'C1'],
+      ],
+    ]);
+    for (const { products } of groups) {
+      for (const product of products) {
+        assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+        assert.equal('item_code' in product, false);
+      }
+    }
+
+    // Batch results match the existing ordered per-call hydration query.
+    for (const [index, request] of requests.entries()) {
+      const individual = await catalog.withSnapshot((reader) =>
+        reader.findByDocumentIds(request.documentIds, TASK4_SCOPE));
+      assert.deepEqual(groups[index]?.products, individual, `batch hydration mismatch for ${request.phrase}`);
+    }
+
+    // Chain scope is applied to every hit and remains independent of the phrase ordinals.
+    const altScope: CatalogScope = { country: 'IL', chainIds: ['shufersal', 'victory'] };
+    const alternate = await catalog.withSnapshot((reader) => {
+      const batch = reader.findByDocumentIdsBatch;
+      if (!batch) throw new Error('batch hydration is required');
+      return batch.call(reader, [{
+        phrase: 'mixed scope',
+        documentIds: [TASK4_DOCS.p1, TASK4_DOCS.excludedChain, TASK4_DOCS.c1],
+      }], altScope);
+    });
+    assert.deepEqual(task4Codes(alternate[0]!.products), [['shufersal', 'P1'], ['victory', 'V1']]);
+    await assertTask4PoolReleased(pool);
+  } finally {
+    await pool.end().catch(() => undefined);
+    await setup.end().catch(() => undefined);
+  }
+});
+
+test('local catalog phases reuse keyword lists, hydrate in one batch, skip zero hits, and release clients on real PG', async () => {
+  const databaseUrl = await task4FixtureDatabase();
+  const setup = new pg.Client({ connectionString: databaseUrl });
+  await setup.connect();
+  const pool = createTask4SinglePool(databaseUrl);
+  const { logger } = task4Logger();
+  const catalog = new PgCatalog(pool, logger);
+  try {
+    await resetTask4Catalog(setup, TASK4_VERSION_V1);
+    const referenceKeywordLists = await catalog.withSnapshot((reader) =>
+      readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE));
+    await assertTask4PoolReleased(pool);
+
+    const keywordPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+    await assertTask4PoolReleased(pool);
+    assert.ok(keywordPhase.snapshot);
+    assert.match(keywordPhase.snapshot, /^\d+:\d+:/);
+    assert.deepEqual(keywordPhase.lists.map(({ phrase }) => phrase), ['oat milk', 'barista']);
+    assert.deepEqual(keywordPhase.lists, referenceKeywordLists);
+    assertTask4KeywordVersion(keywordPhase.lists, TASK4_VERSION_V1.prices);
+    assert.ok(keywordPhase.lists.every(({ hits }) =>
+      hits.every(({ product }) => product.chainId !== 'victory')));
+    const phaseP1 = keywordPhase.lists
+      .flatMap(({ hits }) => hits.map(({ product }) => product))
+      .find((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+    assert.equal(phaseP1?.itemPrice, '10.00');
+
+    const resolution = await resolveLocalVectorPhase(catalog, keywordPhase, task4VectorIds(), TASK4_SCOPE);
+    await assertTask4PoolReleased(pool);
+    assert.equal(resolution.hydrated, true);
+    assert.equal(resolution.reread, false);
+    assert.equal(resolution.snapshot, keywordPhase.snapshot);
+    assert.deepEqual(resolution.keywordLists, keywordPhase.lists);
+    assert.deepEqual(resolution.keywordLists, referenceKeywordLists);
+    assertTask4KeywordVersion(resolution.keywordLists, TASK4_VERSION_V1.prices);
+    assert.deepEqual(resolution.vectorLists.map(({ phrase }) => phrase), ['oat milk', 'barista']);
+    assert.deepEqual(resolution.vectorLists.map(({ products }) => task4Codes(products)), [
+      [['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
+      [['shufersal', 'P2'], ['shufersal', 'P1'], ['shufersal', 'P2']],
+    ]);
+    for (const { products } of resolution.vectorLists) {
+      for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+    }
+
+    let openedTransactions = 0;
+    const spy: CatalogSnapshotStore = {
+      withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        openedTransactions += 1;
+        return catalog.withSnapshot(fn);
+      },
+    };
+    const skipped = await resolveLocalVectorPhase(
+      spy,
+      keywordPhase,
+      new Map([['oat milk', []], ['barista', []]]),
+      TASK4_SCOPE,
+    );
+    assert.equal(openedTransactions, 0, 'zero-hit input must not open the hydration transaction');
+    assert.equal(skipped.hydrated, false);
+    assert.equal(skipped.reread, false);
+    assert.equal(skipped.snapshot, null);
+    assert.deepEqual(skipped.keywordLists, keywordPhase.lists);
+    assert.deepEqual(skipped.vectorLists, [
+      { phrase: 'oat milk', products: [] },
+      { phrase: 'barista', products: [] },
+    ]);
+    await assertTask4PoolReleased(pool);
+  } finally {
+    await pool.end().catch(() => undefined);
+    await setup.end().catch(() => undefined);
+  }
+});
+
+test('production-like refresh committed between local phases forces one authoritative reread without mixed versions or duplicate votes', async () => {
+  const databaseUrl = await task4FixtureDatabase();
+  const setup = new pg.Client({ connectionString: databaseUrl });
+  const writer = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([setup.connect(), writer.connect()]);
+  const pool = createTask4SinglePool(databaseUrl);
+  const { logger } = task4Logger();
+  const catalog = new PgCatalog(pool, logger);
+  try {
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      await resetTask4Catalog(setup, TASK4_VERSION_V1);
+      const keywordPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.ok(keywordPhase.snapshot);
+      assertTask4KeywordVersion(keywordPhase.lists, TASK4_VERSION_V1.prices);
+      const staleP1 = keywordPhase.lists
+        .flatMap(({ hits }) => hits.map(({ product }) => product))
+        .find((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+      assert.equal(staleP1?.itemPrice, '10.00');
+
+      await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
+      await writer.query('COMMIT');
+
+      const resolution = await resolveLocalVectorPhase(catalog, keywordPhase, task4VectorIds(), TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.equal(resolution.hydrated, true);
+      assert.equal(resolution.reread, true);
+      assert.ok(resolution.snapshot);
+      assert.notEqual(resolution.snapshot, keywordPhase.snapshot);
+      assertTask4KeywordVersion(resolution.keywordLists, TASK4_VERSION_V2.prices);
+      const freshP1 = resolution.keywordLists
+        .flatMap(({ hits }) => hits.map(({ product }) => product))
+        .filter((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+      assert.ok(freshP1.length > 0);
+      assert.ok(freshP1.every((product) => product.itemPrice === '20.00'));
+      for (const { products } of resolution.vectorLists) {
+        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+      }
+      assert.deepEqual(resolution.vectorLists.map(({ products }) => task4Codes(products)), [
+        [['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
+        [['shufersal', 'P2'], ['shufersal', 'P1'], ['shufersal', 'P2']],
+      ]);
+      assert.equal(new Set(task4Codes(resolution.vectorLists[0]!.products).map(String)).size, 2);
+      assert.ok(resolution.vectorLists[0]!.products.length > 2, 'fixture must keep the repeated hydrated row');
+
+      const referenceKeywordLists = await catalog.withSnapshot((reader) =>
+        readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE));
+      await assertTask4PoolReleased(pool);
+      assert.deepEqual(resolution.keywordLists, referenceKeywordLists);
+
+      const keywordRows = resolution.keywordLists.map(({ hits }) =>
+        hits.map(({ product }) => task4CandidateRow(product)));
+      const vectorRows = resolution.vectorLists.map(({ products }) =>
+        products.map((product) => task4CandidateRow(product)));
+      const dedupedVectorRows = resolution.vectorLists.map(({ products }) => {
+        const seen = new Set<string>();
+        return products
+          .filter((product) => {
+            const key = JSON.stringify([product.chainId, product.itemCode]);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          })
+          .map((product) => task4CandidateRow(product));
+      });
+      const fused = fuseRankedLists([...keywordRows, ...vectorRows], 10, 60);
+      const fusedDeduped = fuseRankedLists([...keywordRows, ...dedupedVectorRows], 10, 60);
+      assert.deepEqual(fused, fusedDeduped, 'repeated hydrated rows must not add duplicate fusion votes');
+      assert.ok(fused.some((group) => group.rows[0]?.rowId === 'P1'));
+      for (const group of fused) {
+        for (const row of group.rows) {
+          assertTask4ProductVersion(row.data as StoredProduct, TASK4_VERSION_V2.prices);
+        }
+      }
+    }
+  } finally {
+    await pool.end().catch(() => undefined);
+    await writer.query('ROLLBACK').catch(() => undefined);
+    await Promise.all([
+      setup.end().catch(() => undefined),
+      writer.end().catch(() => undefined),
+    ]);
+  }
+});
+
+test('in-flight production-like refresh race with local phases preserves snapshot consistency and releases clients', async () => {
+  const databaseUrl = await task4FixtureDatabase();
+  const setup = new pg.Client({ connectionString: databaseUrl });
+  const writer = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([setup.connect(), writer.connect()]);
+  const pool = createTask4SinglePool(databaseUrl);
+  const { logger } = task4Logger();
+  const catalog = new PgCatalog(pool, logger);
+  try {
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      // Replacement already in flight before phase 1: both phases see v1 and reuse safely.
+      await resetTask4Catalog(setup, TASK4_VERSION_V1);
+      await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
+      const inFlightPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.ok(inFlightPhase.snapshot);
+      assertTask4KeywordVersion(inFlightPhase.lists, TASK4_VERSION_V1.prices);
+      const inFlightResolution = await resolveLocalVectorPhase(
+        catalog,
+        inFlightPhase,
+        task4VectorIds(),
+        TASK4_SCOPE,
+      );
+      await assertTask4PoolReleased(pool);
+      assert.equal(inFlightResolution.reread, false);
+      assert.equal(inFlightResolution.snapshot, inFlightPhase.snapshot);
+      assertTask4KeywordVersion(inFlightResolution.keywordLists, TASK4_VERSION_V1.prices);
+      for (const { products } of inFlightResolution.vectorLists) {
+        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+      }
+      await writer.query('COMMIT');
+
+      const afterPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.ok(afterPhase.snapshot);
+      assertTask4KeywordVersion(afterPhase.lists, TASK4_VERSION_V2.prices);
+      const afterResolution = await resolveLocalVectorPhase(catalog, afterPhase, task4VectorIds(), TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.equal(afterResolution.reread, false);
+      assert.equal(afterResolution.snapshot, afterPhase.snapshot);
+      assertTask4KeywordVersion(afterResolution.keywordLists, TASK4_VERSION_V2.prices);
+      for (const { products } of afterResolution.vectorLists) {
+        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+      }
+
+      // Writer starts between phases and stays uncommitted while phase 2 runs.
+      await resetTask4Catalog(setup, TASK4_VERSION_V1);
+      const beforePhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assert.ok(beforePhase.snapshot);
+      assertTask4KeywordVersion(beforePhase.lists, TASK4_VERSION_V1.prices);
+      await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
+      const duringResolution = await resolveLocalVectorPhase(
+        catalog,
+        beforePhase,
+        task4VectorIds(),
+        TASK4_SCOPE,
+      );
+      await assertTask4PoolReleased(pool);
+      assert.equal(duringResolution.reread, false);
+      assert.equal(duringResolution.snapshot, beforePhase.snapshot);
+      assertTask4KeywordVersion(duringResolution.keywordLists, TASK4_VERSION_V1.prices);
+      for (const { products } of duringResolution.vectorLists) {
+        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+      }
+      await writer.query('COMMIT');
+
+      const afterStartPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      await assertTask4PoolReleased(pool);
+      assertTask4KeywordVersion(afterStartPhase.lists, TASK4_VERSION_V2.prices);
+      const afterStartResolution = await resolveLocalVectorPhase(
+        catalog,
+        afterStartPhase,
+        task4VectorIds(),
+        TASK4_SCOPE,
+      );
+      await assertTask4PoolReleased(pool);
+      assert.equal(afterStartResolution.reread, false);
+      assert.equal(afterStartResolution.snapshot, afterStartPhase.snapshot);
+      assertTask4KeywordVersion(afterStartResolution.keywordLists, TASK4_VERSION_V2.prices);
+      for (const { products } of afterStartResolution.vectorLists) {
+        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+      }
+    }
+  } finally {
+    await pool.end().catch(() => undefined);
+    await writer.query('ROLLBACK').catch(() => undefined);
+    await Promise.all([
+      setup.end().catch(() => undefined),
+      writer.end().catch(() => undefined),
+    ]);
+  }
+});
+
+test('real database failure rolls back and releases the catalog client with safe logging', async () => {
+  const databaseUrl = await task4FixtureDatabase();
+  const pool = createTask4SinglePool(databaseUrl);
+  const { logger, transport } = task4Logger();
+  const catalog = new PgCatalog(pool, logger);
+  try {
+    await assert.rejects(
+      catalog.withSnapshot(async (reader) => {
+        const snapshot = await reader.readSnapshotIdentity?.();
+        assert.ok(snapshot);
+        return reader.findByDocumentIds(['not-a-bigint'], TASK4_SCOPE);
+      }),
+      (error: unknown) =>
+        error instanceof HttpError && error.statusCode === 503 && error.message === 'Database unavailable',
+    );
+    await assertTask4PoolReleased(pool);
+    const record = transport.records.find((entry) => entry.meta.databaseCode === '22P02');
+    assert.ok(record, 'expected invalid bigint SQLSTATE to be logged');
+    assert.equal(JSON.stringify(transport.records).includes('not-a-bigint'), false);
+  } finally {
     await pool.end().catch(() => undefined);
   }
 });
