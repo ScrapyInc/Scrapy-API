@@ -31,6 +31,38 @@ WHERE country_code = $4 AND chain_id = ANY($5::text[])
   AND (${NAME_MATCH})
 `;
 
+/**
+ * Builds one parameterized candidate statement for ordered, distinct keyword
+ * phrases. Every UNION ALL branch repeats the country/chain scoping and the
+ * exact-code, normalized-name, and token predicates for its own phrase, tagged
+ * with an internal `phrase_idx` ordinal. Results are grouped by that ordinal in
+ * the reader and scored separately with `rankKeywordCandidates`; the ordinal is
+ * stripped before products are returned so it never leaks into product data or
+ * responses. One statement avoids queuing one query per phrase on one client.
+ */
+export function nameCandidatesBatchSql(phraseCount: number): string {
+  if (phraseCount < 1) {
+    throw new Error('nameCandidatesBatchSql requires at least one phrase');
+  }
+  const branches: string[] = [];
+  // $1 = country_code, $2 = chain_ids; each phrase adds three match params.
+  let param = 3;
+  for (let index = 0; index < phraseCount; index += 1) {
+    const code = param++;
+    const name = param++;
+    const tokens = param++;
+    branches.push([
+      `SELECT *, ${index} AS phrase_idx`,
+      'FROM public.products',
+      'WHERE country_code = $1 AND chain_id = ANY($2::text[])',
+      `AND (item_code = $${code}`,
+      `   OR lower(btrim(item_name)) = $${name}`,
+      `   OR name_tokens && $${tokens}::text[])`,
+    ].join('\n'));
+  }
+  return branches.join('\nUNION ALL\n');
+}
+
 export const SKU_SQL = `
 SELECT *
 FROM public.products

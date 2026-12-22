@@ -13,7 +13,7 @@ import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { Logger } from '../../src/logger/types.ts';
 import { PgRefreshStore } from '../../src/refresh/store.ts';
-import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL } from '../../src/search/candidates.ts';
+import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, nameCandidatesBatchSql } from '../../src/search/candidates.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import { tokenize, normalizeQuery } from '../../src/search/score.ts';
@@ -141,6 +141,105 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
 
   await verifyScopedSearch(pool, catalog, logger, databaseUrl);
   await pool.end();
+});
+
+test('batched keyword candidates preserve scoping, predicates, and per-phrase ranking on real PG', async () => {
+  const baseUrl = await localTestDatabase();
+  const admin = new pg.Pool({ connectionString: baseUrl });
+  const dbName = `supermarket_api_test_batch_${Math.floor(Math.random() * 100_000)}`;
+  try {
+    await admin.query(`CREATE DATABASE "${dbName}"`);
+  } finally {
+    await admin.end();
+  }
+  const url = new URL(baseUrl);
+  url.pathname = `/${dbName}`;
+  const databaseUrl = url.toString();
+  assertLocalTestDatabase(databaseUrl);
+  const pool = createPool(databaseUrl, 15_000);
+  await applyScraperSchema(pool);
+  await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [createMemoryTransport()],
+  }).create();
+  const catalog = new PgCatalog(pool, logger);
+
+  await pool.query(
+    `INSERT INTO public.refresh_runs(id, origin, status, requested_chains, dispatch_state, started_at, finished_at)
+     VALUES ($1, 'MANUAL', 'SUCCEEDED', '{shufersal,carrefour}', 'ACKNOWLEDGED', now(), now())`,
+    [RUN_ID],
+  );
+  for (const chainId of ['shufersal', 'carrefour']) {
+    await pool.query(
+      `INSERT INTO public.refresh_run_chains(
+         run_id, chain_id, status, attempt_count, successful_branch_count, product_count, started_at, finished_at)
+       VALUES ($1, $2, 'SUCCEEDED', 1, 1, 2, now(), now())`,
+      [RUN_ID, chainId],
+    );
+  }
+  await pool.query(
+    `INSERT INTO public.products(
+       chain_id, item_code, item_name, manufacture_name, item_price, quantity, unit_qty,
+       is_weighted, b_is_weighted, sample_count, subchain_id, store_id, updated_at, run_id, name_tokens)
+     VALUES
+       ('shufersal','K01','oat milk','Oatly','10.90','60','מיליליטר','0','0',1,null,null,now(),$1,ARRAY['oat','milk']),
+       ('shufersal','K02','barista oat drink','Oatly','14.50','60','מיליליטר','0','0',1,null,null,now(),$1,ARRAY['barista','oat','drink']),
+       ('carrefour','K03','oat milk barista','Oatly','13.20','60','מיליליטר','0','0',1,null,null,now(),$1,ARRAY['oat','milk','barista']),
+       ('carrefour','K04','milk chocolate','Milka','8.00','60','מיליליטר','0','0',1,null,null,now(),$1,ARRAY['milk','chocolate'])
+    `,
+    [RUN_ID],
+  );
+
+  try {
+    const codes = (hits: { product: { chainId: string; itemCode: string } }[] | undefined) =>
+      (hits ?? []).map(({ product }) => [product.chainId, product.itemCode]).sort();
+
+    // Parity: batched per-phrase lists match individual lookups on real PG.
+    const batched = await catalog.withSnapshot((reader) =>
+      readRankedKeywordLists(reader, { q: 'oat milk', alternativeQuery: 'barista' }, israel));
+    const individualOat = await catalog.withSnapshot((reader) =>
+      readRankedKeywordLists(reader, { q: 'oat milk' }, israel));
+    const individualBarista = await catalog.withSnapshot((reader) =>
+      readRankedKeywordLists(reader, { q: 'barista' }, israel));
+
+    assert.deepEqual(batched.map(({ phrase }) => phrase), ['oat milk', 'barista']);
+    assert.deepEqual(codes(batched[0]?.hits), codes(individualOat[0]?.hits));
+    assert.deepEqual(codes(batched[1]?.hits), codes(individualBarista[0]?.hits));
+
+    // Empty group: a phrase with no match keeps an entry with no hits.
+    const empty = await catalog.withSnapshot((reader) =>
+      readRankedKeywordLists(reader, { q: 'zzz-no-match', alternativeQuery: 'barista' }, israel));
+    assert.equal(empty[0]?.hits.length, 0);
+    assert.equal(empty[1]?.hits.length, individualBarista[0]?.hits.length);
+
+    // Repeated group: a product matching both phrases ('oat milk barista') appears in each.
+    assert.ok(batched[0]?.hits.some(({ product }) => product.itemCode === 'K03'));
+    assert.ok(batched[1]?.hits.some(({ product }) => product.itemCode === 'K03'));
+
+    // Exact SKU lookup is unaffected by keyword batching.
+    const sku = await runSearch(catalog, { queryType: 'sku', q: 'K01' }, 10, israel);
+    assert.deepEqual(sku.items.map((row) => [row.chainId, row.itemCode, row.score]), [
+      ['shufersal', 'K01', 10000],
+    ]);
+
+    // Plan review: one statement, no early cutoff (Limit), products scanned.
+    const phrases = ['oat milk', 'barista'];
+    const planValues: unknown[] = [israel.country, israel.chainIds];
+    for (const phrase of phrases) {
+      planValues.push(phrase.trim(), normalizeQuery(phrase.trim()), tokenize(phrase.trim()));
+    }
+    const explain = await pool.query(`EXPLAIN ${nameCandidatesBatchSql(phrases.length)}`, planValues);
+    const plan = explain.rows.map((row) => (row as { 'QUERY PLAN'?: string })['QUERY PLAN'] ?? '').join('\n');
+    assert.ok(plan.length > 0, 'EXPLAIN returned a plan');
+    assert.equal(/\bLimit\b/.test(plan), false, 'batch plan must not apply an early cutoff');
+    assert.ok(/products/.test(plan), 'batch plan scans public.products');
+  } finally {
+    await pool.end();
+  }
 });
 
 async function verifyScopedSearch(

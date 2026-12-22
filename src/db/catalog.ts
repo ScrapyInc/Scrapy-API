@@ -3,7 +3,12 @@ import type pg from 'pg';
 import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, SKU_SQL } from '../search/candidates.ts';
+import {
+  NAME_CANDIDATE_SQL,
+  READY_VECTOR_PRODUCTS_SQL,
+  SKU_SQL,
+  nameCandidatesBatchSql,
+} from '../search/candidates.ts';
 import { rankKeywordCandidates, rankProducts, searchPhrases, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
@@ -12,6 +17,17 @@ import { camelizeRow } from './rows.ts';
 export interface CatalogReader {
   findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
   findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]>;
+  /**
+   * Optional batched name lookup for ordered, distinct phrases. Returns one
+   * entry per phrase in input order. Implementations may issue a single
+   * parameterized statement (for example UNION ALL with a phrase index) instead
+   * of one statement per phrase. Readers without this method fall back to
+   * per-phrase `findNameCandidates` calls.
+   */
+  findNameCandidatesBatch?(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
 }
 
 export interface VectorCatalogReader extends CatalogReader {
@@ -80,6 +96,33 @@ class PgReader implements VectorCatalogReader {
     return result.rows.map(asStoredProduct);
   }
 
+  async findNameCandidatesBatch(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
+    if (phrases.length === 0) return [];
+    const sql = nameCandidatesBatchSql(phrases.length);
+    const values: unknown[] = [scope.country, scope.chainIds];
+    for (const phrase of phrases) {
+      const trimmed = phrase.trim();
+      values.push(trimmed, normalizeQuery(trimmed), tokenize(trimmed));
+    }
+    const result = await this.client.query(sql, values);
+    const byPhrase = new Map<string, StoredProduct[]>();
+    for (const phrase of phrases) byPhrase.set(phrase, []);
+    for (const row of result.rows) {
+      // `phrase_idx` is an internal ordinal; strip it so it never leaks into
+      // product data or downstream responses.
+      const { phrase_idx, ...productRow } = row;
+      const phraseIndex = Number(phrase_idx);
+      const phrase = phrases[phraseIndex];
+      if (phrase === undefined) continue;
+      const product = asStoredProduct(productRow);
+      byPhrase.get(phrase)?.push(product);
+    }
+    return phrases.map((phrase) => ({ phrase, products: byPhrase.get(phrase) ?? [] }));
+  }
+
   async findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]> {
     if (documentIds.length === 0) return [];
     const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [documentIds, scope.country, scope.chainIds]);
@@ -126,8 +169,19 @@ async function readKeywordLists(
   query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
   scope: CatalogScope,
 ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
-  const lists = [];
-  for (const phrase of searchPhrases(query)) {
+  const phrases = searchPhrases(query);
+  if (phrases.length === 0) return [];
+  if (phrases.length === 1) {
+    // Missing or identical alternatives run a single lookup.
+    const products = await reader.findNameCandidates(phrases[0]!, scope);
+    return [{ phrase: phrases[0]!, products }];
+  }
+  // Distinct phrases go through one parameterized statement when the reader
+  // supports batching; readers without it fall back to per-phrase lookups.
+  const batched = await reader.findNameCandidatesBatch?.(phrases, scope);
+  if (batched) return batched;
+  const lists: { phrase: string; products: StoredProduct[] }[] = [];
+  for (const phrase of phrases) {
     lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
   }
   return lists;
