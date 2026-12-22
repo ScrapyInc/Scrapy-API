@@ -429,8 +429,12 @@ test('upstream stage failure logs the failing stage and underlying error cause',
   const memory = createMemoryTransport();
   const logger = createLoggerFactory({ level: 'warn', environment: 'test', version: 'test', transports: [memory] }).create();
   const catalog = {
-    async withSnapshot(): Promise<never> {
-      assert.fail('semantic failure opened a catalog snapshot');
+    async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      return run({
+        async findBySku() { assert.fail('name search reached SKU lookup'); },
+        async findNameCandidates() { return []; },
+        async findByDocumentIds() { assert.fail('semantic failure reached hydration'); },
+      });
     },
   };
   const app = buildApp({

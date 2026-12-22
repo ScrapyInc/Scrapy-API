@@ -151,6 +151,7 @@ export function createHybridSearch(options: HybridOptions) {
             recordTiming(options.onTiming, { stage: 'keyword', country, durationMs: elapsedMs(keywordStarted) });
           },
         );
+        const semanticBranchStarted = performance.now();
         const semantic = searchVectors ? phrases.map((phrase, phraseIndex) => {
           const semanticStarted = performance.now();
           return retrieve(
@@ -172,10 +173,9 @@ export function createHybridSearch(options: HybridOptions) {
         // All rejections are observed, including siblings that fail after the response.
         let semanticBranch: Promise<VectorHit[][]>;
         if (semantic.length > 0) {
-          const semanticStarted = performance.now();
           semanticBranch = Promise.all(semantic).finally(() => {
             recordTiming(options.onTiming, {
-              stage: 'semantic_branch', country, durationMs: elapsedMs(semanticStarted),
+              stage: 'semantic_branch', country, durationMs: elapsedMs(semanticBranchStarted),
             });
           });
         } else {
