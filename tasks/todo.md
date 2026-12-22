@@ -1,3 +1,152 @@
+# Parallel hybrid name search checklist
+
+Use the [implementation plan](plan.md) for architecture and tradeoffs. Run commands from Scrapy-API with Node 24. For every task run npm run typecheck and npm run build, then verify the stated behavior at runtime.
+
+## Task 1 — Test catalog visibility across short reads
+
+> **Primary Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `max`
+> **Primary Reason:** Validate snapshot reuse against the refresh writer and a single-transaction reference. Record ranking parity, latency, pool waits, false mismatches, and the consistency decision.
+> **Fallback Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Fallback Reason:** Reproduce the baseline and check refresh visibility, false mismatches, and snapshot overhead before choosing the consistency strategy.
+
+Establish the sequential baseline and test the proposed snapshot guard on the disposable Postgres fixture before relying on it.
+
+**Dependencies** — None. **Scope** — S. **Files** — test/integration/catalog.test.ts and tasks/plan.md.
+
+**Acceptance criteria**
+
+- [ ] Record baseline product order, RRF scores, request p50/p95 and pool waits for one and two phrases with fixed remote delays.
+- [ ] Use two clients to test stable data, unrelated commits, an in-flight writer and the actual catalog replacement operation between reads. Verify the guard never reuses stale rows. Document any unsupported write patterns.
+- [ ] Measure snapshot query cost and false mismatches. Record the consistency decision and fallback from the plan before Task 4.
+
+**Verification**
+
+- [ ] Run `node --experimental-strip-types --test test/integration/catalog.test.ts`. Inspect returned prices and compare both reads with a single-transaction reference.
+
+## Task 2 — Batch the keyword phrases
+
+> **Primary Model:** `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | **Effort:** `high`
+> **Primary Reason:** High effort covers scoped UNION ALL branches, per-phrase scoring parity and query plan analysis.
+> **Fallback Model:** `gpt-6-luna` | **Effort:** `medium`
+> **Fallback Reason:** The existing scorer and fixture comparisons bound the SQL grouping and reader changes.
+
+Route local name lookup through one parameterized candidate query for the ordered phrase set. Reuse the scorer and support existing catalog readers.
+
+**Dependencies** — 1. **Scope** — M. **Files** — src/search/candidates.ts, src/db/catalog.ts, test/unit/catalog.test.ts, test/integration/catalog.test.ts.
+
+**Acceptance criteria**
+
+- [ ] A distinct alternative uses one candidate statement. Missing or identical alternatives run a single lookup. Preserve country and chain filters on every selection.
+- [ ] Compare both ranked lists with individual lookups for empty groups, overlaps, exact codes, normalized names and token matches. Keep internal ordinals out of product data.
+- [ ] Retain keyword-only, rerank-only and SKU behavior. Check the query plan for broad and narrow searches with no early cutoff.
+
+**Verification**
+
+- [ ] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts test/contract/search.test.ts`. Inspect statement counts and EXPLAIN output.
+
+## Task 3 — Overlap semantic requests for both phrases
+
+> **Primary Model:** `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | **Effort:** `high`
+> **Primary Reason:** High effort covers reverse completion, cumulative timing and semantic failure attribution.
+> **Fallback Model:** `gpt-6-luna` | **Effort:** `medium`
+> **Fallback Reason:** Reuse the existing per-phrase pipeline and verify concurrent starts with deterministic deferred tests.
+
+Invoke searchVectors concurrently per phrase. Keep each embedding and its own similarity request together.
+
+**Dependencies** — 1. **Scope** — M. **Files** — src/search/hybrid-search.ts, test/unit/semantic-search.test.ts, test/unit/search-trace-capture.test.ts, test/contract/search.test.ts.
+
+**Acceptance criteria**
+
+- [ ] With deferred embeddings, prove both start before either resolves. Release the alternative first and verify its Zilliz call starts while q is blocked.
+- [ ] Preserve phrase order, vector rank, per-phrase timeout and cumulative semantic duration under reverse completion.
+- [ ] Verify one request per distinct phrase, zero calls on ineligible paths and a semantic 503 on failure. A failed embedding never starts its own vector lookup.
+
+**Verification**
+
+- [ ] Run `node --experimental-strip-types --test test/unit/semantic-search.test.ts test/unit/search-trace-capture.test.ts test/contract/search.test.ts`. Check the event sequence without elapsed-time assertions.
+
+## Checkpoint A — Retrieval parity
+
+- [ ] Run `npm test` and `npm run build`. Compare both phrase lists to the baseline.
+- [ ] Review snapshot safety and cost against the country-search spec. Resolve any discrepancy before relying on cross-transaction reuse.
+
+## Task 4 — Resolve vector hits in one consistent catalog read
+
+> **Primary Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `max`
+> **Primary Reason:** Apply the verified snapshot strategy while preserving hit order, bigint precision and ready-product scope through the join.
+> **Fallback Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Fallback Reason:** Check ordered SQL hydration against refresh races, rollback and client release paths.
+
+Implement the verified consistency strategy and resolve both phrases in one ordered SQL statement. Test the catalog helper independently before wiring concurrent orchestration.
+
+**Dependencies** — 1, 2. **Scope** — M. **Files** — src/db/catalog.ts, src/search/candidates.ts, test/unit/catalog.test.ts, test/integration/catalog.test.ts.
+
+**Acceptance criteria**
+
+- [ ] Reconstruct separate lists from phrase and hit ordinals even when products disappear, IDs repeat or one phrase has zero hits. Preserve bigint precision and ready-product scope.
+- [ ] Skip hydration for zero hits. For changed visibility, load authoritative keywords in the hydration snapshot once. Verify no mixed-version products or duplicate votes.
+- [ ] Release clients after success and rollback. Never wait on an upstream service while holding a database transaction.
+
+**Verification**
+
+- [ ] Run `node --experimental-strip-types --test --test-concurrency=1 test/unit/catalog.test.ts test/integration/catalog.test.ts`. Repeat the writer test with the production helper and verify client release.
+
+## Task 5 — Join the two flows before RRF
+
+> **Primary Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Primary Reason:** Join keyword and semantic retrieval before RRF and verify ranking parity, first and late failures, client cleanup, and stable persisted traces across both routes.
+> **Fallback Model:** `gemini-4-neon` | **Effort:** `xhigh`
+> **Fallback Reason:** Verify branch overlap and result parity across both routes with deferred-operation tests, then assert failure attribution, client cleanup, and persisted trace stability.
+
+Launch keyword and semantic work together after validation. Collect results in phrase order and update tests that assume semantic work always finishes before the catalog opens.
+
+**Dependencies** — 3, 4. **Scope** — M. **Files** — src/search/hybrid-search.ts, test/contract/search.test.ts, test/contract/playground.test.ts, test/unit/search-trace-capture.test.ts, test/integration/search-trace-pg.test.ts.
+
+**Acceptance criteria**
+
+- [ ] Hold keyword and both embedding operations pending and prove all three started. Complete them in either order. RRF and reranking wait for authoritative lists and eligible live results.
+- [ ] Match baseline candidate counts, phrase ranks, shortlist, passages and final products across both routes. Cover invalid input, SKU, keyword-only, rerank-only, mixed, live-only and empty cases.
+- [ ] Exercise first and late failures in both branches. Preserve 503 attribution, stable partial traces and rerank fallback. Verify no unhandled rejections or leaked clients.
+
+**Verification**
+
+- [ ] Run `npm run test:contract` and `node --experimental-strip-types --test --test-concurrency=1 test/unit/search-trace-capture.test.ts test/integration/search-trace-pg.test.ts`. Inspect persisted success and failure records after delayed siblings finish.
+
+## Checkpoint B — End-to-end correctness
+
+- [ ] Run `npm test`, `npm run test:integration` and `npm run build`. Confirm the Postgres tests executed.
+- [ ] Review both routes with q alone and a distinct alternative. Check deterministic results, actual overlap and consistent prices during refresh.
+
+## Task 6 — Measure latency under load
+
+> **Primary Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Primary Reason:** Design controlled load runs and distinguish overlapping stage durations from end-to-end latency regressions.
+> **Fallback Model:** `gpt-6-luna` | **Effort:** `high`
+> **Fallback Reason:** Instrument both branches across five files and interpret pool saturation, rereads and tail latency.
+
+Instrument each branch and compare the complete request against Task 1 under identical fixtures and upstream delays.
+
+**Dependencies** — 5. **Scope** — M. **Files** — src/search/hybrid-search.ts, src/search/semantic-search.ts, src/server.ts, test/unit/search-trace-capture.test.ts, tasks/plan.md.
+
+**Acceptance criteria**
+
+- [ ] Record branch wall time, embedding, Zilliz, keyword, hydration and reread events. Preserve existing trace fields, redaction and stage timing definitions.
+- [ ] Repeat warm runs with one and two phrases, unequal embedding delays, concurrent requests above the four-client pool size and catalog writes. Record sample sizes, p50/p95, waits, rereads and error counts.
+- [ ] Demonstrate lower two-phrase latency with identical results on stable data. Investigate one-phrase or tail regressions and upstream throttling before rollout.
+
+**Verification**
+
+- [ ] Run `npm run test:unit`. Compare structured timings against the controlled request timeline and record before/after results in the plan.
+
+## Final checkpoint — Ready for review
+
+- [ ] Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:integration` and `npm run build`.
+- [ ] Review measured latency, refresh correctness, credentials redaction, rollback and the workspace Definition of Done. Record any unverified deployment assumptions.
+
+---
+
+## Completed work from earlier plans
+
 # Stage 0 — Shared Infrastructure Task List
 
 ## Phase 1: Configuration & Validation
