@@ -104,18 +104,18 @@ Launch keyword and semantic work together after validation. Collect results in p
 
 **Acceptance criteria**
 
-- [ ] Hold keyword and both embedding operations pending and prove all three started. Complete them in either order. RRF and reranking wait for authoritative lists and eligible live results.
-- [ ] Match baseline candidate counts, phrase ranks, shortlist, passages and final products across both routes. Cover invalid input, SKU, keyword-only, rerank-only, mixed, live-only and empty cases.
-- [ ] Exercise first and late failures in both branches. Preserve 503 attribution, stable partial traces and rerank fallback. Verify no unhandled rejections or leaked clients.
+- [x] Hold keyword and both embedding operations pending and prove all three started. Complete them in either order. RRF and reranking wait for authoritative lists and eligible live results.
+- [x] Match baseline candidate counts, phrase ranks, shortlist, passages and final products across both routes. Cover invalid input, SKU, keyword-only, rerank-only, mixed, live-only and empty cases.
+- [x] Exercise first and late failures in both branches. Preserve 503 attribution, stable partial traces and rerank fallback. Verify no unhandled rejections or leaked clients.
 
 **Verification**
 
-- [ ] Run `npm run test:contract` and `node --experimental-strip-types --test --test-concurrency=1 test/unit/search-trace-capture.test.ts test/integration/search-trace-pg.test.ts`. Inspect persisted success and failure records after delayed siblings finish.
+- [x] Run `npm run test:contract` and `node --experimental-strip-types --test --test-concurrency=1 test/unit/search-trace-capture.test.ts test/integration/search-trace-pg.test.ts`. Inspect persisted success and failure records after delayed siblings finish.
 
 ## Checkpoint B — End-to-end correctness
 
-- [ ] Run `npm test`, `npm run test:integration` and `npm run build`. Confirm the Postgres tests executed.
-- [ ] Review both routes with q alone and a distinct alternative. Check deterministic results, actual overlap and consistent prices during refresh.
+- [x] Run `npm test`, `npm run test:integration` and `npm run build`. Confirm the Postgres tests executed.
+- [x] Review both routes with q alone and a distinct alternative. Check deterministic results, actual overlap and consistent prices during refresh.
 
 ## Task 6 — Measure latency under load
 

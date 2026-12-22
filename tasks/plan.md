@@ -35,8 +35,8 @@ This is a conservative optimization. Unrelated commits can force a reread. Verif
 - [x] 3. Run independent semantic pipelines concurrently.
 - [x] Checkpoint A — Verify retrieval parity and review the snapshot experiment.
 - [x] 4. Batch vector hydration with consistent keyword results.
-- [ ] 5. Launch both flows and preserve failure traces.
-- [ ] Checkpoint B — Verify overlap, consistency and ranking through both routes.
+- [x] 5. Launch both flows and preserve failure traces.
+- [x] Checkpoint B — Verify overlap, consistency and ranking through both routes.
 - [ ] 6. Measure stage timings and validate end-to-end performance.
 - [ ] Final checkpoint — Review measured gains and regression results.
 
