@@ -97,14 +97,14 @@ Implemented in `test/integration/catalog.test.ts` against the disposable Postgre
 - The sequential reference was rerun from archived commit `a3c9b3077dd7163307d1340cdd3b462f374f1b41` in ignored `Temp/t3-add-search-timing-metrics/utils/baseline`; it printed `TASK1_BASELINE`. This is the actual pre-parallel implementation, not the current test's serial request workload. Both runs used the same disposable Postgres fixture on port 55432, fixed nominal upstream delays, `app.inject`, pool max 4, and nearest-rank percentiles.
 - Current results below are from a repeated measurement after one noisy refresh tail sample. Workload sizes are 24 serial requests or 32 concurrent requests (8 at once × 4 waves); each scenario had 3 warmups. RRF and final rankings were validated for every successful sample against the fixed fixture. All values are milliseconds; pool waits summarize each acquisition, including two acquisitions per current vector-hit request.
 
-| Scenario | Samples before/after | Before latency p50/p95 | Parallel latency p50/p95 | Pool wait p50/p95/max | Acquisitions before/after | Rereads | Errors before/after | Refresh commits before/after |
+| Scenario | Samples before/after | Before latency p50/p95 | Parallel latency p50/p95 | Pool wait before/after p50/p95/max | Acquisitions before/after | Rereads | Errors before/after | Refresh commits before/after |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| One phrase, serial requests | 24/24 | 78.166/79.617 | 78.418/79.816 | 0.076/0.106/0.169 | 24/48 | 0 | 0/0 | — |
-| Two phrases, serial requests | 24/24 | 125.169/126.765 | 78.365/79.972 | 0.077/0.149/0.174 | 24/48 | 0 | 0/0 | — |
-| One phrase, 8-request bursts | 32/32 | 78.137/80.008 | 77.557/79.769 | 0.710/4.207/5.565 | 32/64 | 0 | 0/0 | — |
-| Two phrases, 8-request bursts | 32/32 | 125.030/127.253 | 79.000/80.012 | 0.462/3.924/4.113 | 32/64 | 0 | 0/0 | — |
-| One phrase, bursts with refresh | 32/32 | 62.309/63.152 | 61.899/63.983 | 0.529/4.479/4.749 | 32/64 | 32 | 0/0 | 19/20 |
-| Two phrases, bursts with refresh | 32/32 | 109.091/110.627 | 77.301/79.491 | 0.435/5.325/6.163 | 32/64 | 32 | 0/0 | 29/22 |
+| One phrase, serial requests | 24/24 | 78.166/79.617 | 78.418/79.816 | 0.062/0.093/0.321 → 0.076/0.106/0.169 | 24/48 | 0 | 0/0 | — |
+| Two phrases, serial requests | 24/24 | 125.169/126.765 | 78.365/79.972 | 0.057/0.105/0.121 → 0.077/0.149/0.174 | 24/48 | 0 | 0/0 | — |
+| One phrase, 8-request bursts | 32/32 | 78.137/80.008 | 77.557/79.769 | 1.166/5.455/5.707 → 0.710/4.207/5.565 | 32/64 | 0 | 0/0 | — |
+| Two phrases, 8-request bursts | 32/32 | 125.030/127.253 | 79.000/80.012 | 0.079/5.091/5.324 → 0.462/3.924/4.113 | 32/64 | 0 | 0/0 | — |
+| One phrase, bursts with refresh | 32/32 | 62.309/63.152 | 61.899/63.983 | 0.081/5.094/6.260 → 0.529/4.479/4.749 | 32/64 | 32 | 0/0 | 19/20 |
+| Two phrases, bursts with refresh | 32/32 | 109.091/110.627 | 77.301/79.491 | 0.061/7.424/7.714 → 0.435/5.325/6.163 | 32/64 | 32 | 0/0 | 29/22 |
 
 - Two-phrase stable latency fell about 37% at p50 and p95 in serial runs, and 36.8%/37.1% in bursts. Two-phrase refresh latency fell 29.1% at p50 and 28.1% at p95. One-phrase stable latency stayed within 0.6 ms of baseline at p50 and 0.2 ms at p95. The first one-phrase refresh run had p95 72.614 ms; four repeats were 63.205, 64.006, 63.821 and 63.983 ms (baseline 63.152 ms), showing host/load tail variation rather than a repeatable regression. No design change was indicated.
 - Results and RRF order matched for one and two phrases. Every measured response was checked against the expected final ranking, with 24/24 or 32/32 validations per scenario. Refresh runs produced 20 one-phrase and 22 two-phrase commits in the recorded run, with zero writer errors. All 176 requests succeeded; pool connect errors were zero. Stable scenarios had no snapshot rereads; each refresh response performed one authoritative reread to honor the catalog refresh race.
