@@ -22,8 +22,8 @@ Inspect tracked manifests, lockfiles, TS configs, Python package roots, Ruff and
 
 Test peer compatibility first. Retain supported app build and test entry points. Resolve with a normal npm install and record exact compatible versions. Keep the existing application compiler unless the owner separately approves changing it.
 
-- [ ] Verify peer compatibility with `npm view <package>@<version> peerDependencies --json`, `npm ci`, and `npm ls eslint typescript typescript-eslint eslint-plugin-import`. Confirm `node --version` against each repo's supported runtime.
-- [ ] If supported configurations cannot run strict ESLint on Scrapy-Dev's real project references, report the blocked gate with attempted versions, commands, and diagnostics in #31. Continue with compatible tooling and preserve the application compiler.
+- [x] Verify peer compatibility with `npm view <package>@<version> peerDependencies --json`, `npm ci`, and `npm ls eslint typescript typescript-eslint eslint-plugin-import`. Both HQ installs and typechecks passed on Node `v24.14.0` with npm `11.9.0`. Compatible tools are locked in API `b0e24b8` and Dev `1633347`.
+- [x] Record the Scrapy-Dev strict ESLint block and the shared import-plugin peer conflict with attempted versions, commands, and diagnostics. Continue with compatible tooling and preserve the application compilers. [Wave 2 findings in #31](https://github.com/ScrapyInc/Scrapy-API/issues/31#issuecomment-8000687501)
 
 ## Task 03 — Wire Scrapy-API language gates
 
