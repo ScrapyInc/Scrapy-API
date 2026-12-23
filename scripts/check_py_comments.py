@@ -26,7 +26,7 @@ def scan(data):
         value = node.body[0].value
         end = value.end_col_offset if value.end_lineno == value.lineno else None
         line = lines[value.lineno - 1].encode("utf-8")
-        snippet = line[value.col_offset:end].decode("utf-8")
+        snippet = line[value.col_offset : end].decode("utf-8")
         violations.append((value.lineno, value.col_offset, snippet))
     return [(line, snippet) for line, _, snippet in sorted(violations)]
 
@@ -38,8 +38,10 @@ def main():
         location = f" on line {error.lineno}" if error.lineno else ""
         result = {"error": f"Python syntax or source encoding error{location}"}
     except (UnicodeError, LookupError, tokenize.TokenError) as error:
-        result = {"error": f"Python source decoding or tokenization failed ({type(error).__name__})"}
-    print(json.dumps(result, ensure_ascii=True))
+        result = {
+            "error": f"Python source decoding or tokenization failed ({type(error).__name__})"
+        }
+    sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
 
 
 if __name__ == "__main__":
