@@ -1,0 +1,233 @@
+name: Quality Gates
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality-js:
+    name: quality-js
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - id: install
+        name: Install locked npm dependencies
+        run: npm ci
+      - name: Biome
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npx biome check .
+      - name: ESLint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npx eslint --max-warnings 0 .
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+      - name: Knip
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npx knip
+
+  quality-dependency-audit:
+    name: quality-dependency-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked npm dependencies
+        run: npm ci
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+
+  quality-sast:
+    name: quality-sast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Opengrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Temp/bin
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 \
+            --output Temp/bin/opengrep
+          echo 'c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  Temp/bin/opengrep' | sha256sum --check
+          chmod +x Temp/bin/opengrep
+      - name: Run Opengrep cross-file SAST
+        shell: bash
+        run: |
+          set -euo pipefail
+          Temp/bin/opengrep scan \
+            --config .opengrep/rules.yml \
+            --enable-interfile \
+            --dataflow-traces \
+            --error \
+            --exclude=node_modules \
+            --exclude=dist \
+            --exclude=coverage \
+            --exclude=Temp \
+            --exclude=.agents \
+            .
+
+  quality-test:
+    name: quality-test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db
+        env:
+          POSTGRES_USER: app
+          POSTGRES_DB: supermarket_api_test_service
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U app -d supermarket_api_test_service"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgresql://app@127.0.0.1:5432/supermarket_api_test_service
+      SERVICE_DATABASE_URL: postgresql://app@127.0.0.1:5432/supermarket_api_test_service
+      REDIS_URL: redis://127.0.0.1:6379/15
+      AUTH_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      API_KEY_PEPPER: ci-synthetic-test-pepper-32-chars-min
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked npm dependencies
+        run: npm ci
+      - name: Prepare disposable service test database
+        run: npm run test:migrate
+      - name: Run contract and unit tests
+        run: npm test
+
+  quality-build:
+    name: quality-build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked npm dependencies
+        run: npm ci
+      - name: Build application
+        run: npm run build
+
+  quality-workflow-lint:
+    name: quality-workflow-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Temp/bin
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output Temp/actionlint.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  Temp/actionlint.tar.gz' | sha256sum --check
+          tar --extract --gzip --file Temp/actionlint.tar.gz --directory Temp/bin --no-same-owner actionlint
+          rm --force Temp/actionlint.tar.gz
+      - name: Lint GitHub Actions workflows
+        run: Temp/bin/actionlint -color
+
+  quality-source-comments:
+    name: quality-source-comments
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked npm dependencies
+        run: npm ci
+      - name: Check tracked source files for comments
+        run: node scripts/no-src-comments.mjs --all
+
+  quality-diff-integrity:
+    name: quality-diff-integrity
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Check PR diff for weakened guardrails
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git rev-parse --verify "${PR_BASE_SHA}^{commit}"
+          git rev-parse --verify "${PR_HEAD_SHA}^{commit}"
+          git checkout --detach "${PR_HEAD_SHA}"
+          npx --yes github:keesjanlv/orin#a1f759b58d5debeb840b02040c797ff4139d36a0 \
+            --strict \
+            --no-color \
+            --base "${PR_BASE_SHA}"
