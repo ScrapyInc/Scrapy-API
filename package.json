@@ -10,6 +10,7 @@
     "dev": "node --watch --env-file-if-exists=.env --experimental-strip-types src/server.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
+    "deadcode": "knip",
     "test": "node --test --test-concurrency=1 --experimental-strip-types \"test/contract/**/*.test.ts\" && node --test --test-concurrency=1 --experimental-strip-types \"test/unit/**/*.test.ts\"",
     "test:unit": "node --test --test-concurrency=1 --experimental-strip-types \"test/unit/**/*.test.ts\"",
     "test:contract": "node --test --test-concurrency=1 --experimental-strip-types \"test/contract/**/*.test.ts\"",
