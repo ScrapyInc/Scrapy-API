@@ -129,6 +129,25 @@ Scrapy-API integrated Biome and Knip in `18fdec8` and strict ESLint in `3833052`
 
 Effective ESLint configuration showed project-service linting on server, scripts, and tests and project-free linting on JavaScript tooling. Clean fixtures exited 0 and violating fixtures exited 1. The native unused-disable rule caught the directive that the comments plugin missed, and the approved import plugin caught cycles and duplicate imports. No application code was edited. Full `npm test` coverage still needs a tracked-only checkout and disposable PostgreSQL and Redis services. Carry that verification into Task 10b.
 
+### Wave 4 verification
+
+Scrapy-Dev integrated the Biome migration and Knip configuration in `aa2d213`. Application sources, tests, Vite and Vitest config, and retained dependency versions stayed unchanged.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `CI=true npm ci --strict-peer-deps` | 0 | Installed 316 packages. The existing audit baseline was 7 high and 1 critical findings |
+| `npm run format` twice in a tracked-only snapshot | 0 both | Biome formatted 78 files. The first pass fixed 43 files and the second pass applied zero fixes |
+| `npx biome check . --reporter=summary --colors=off` and `npm run lint` | 1 both | 78 files, 107 errors, 8 warnings, and 1 info |
+| `npm run typecheck` and `npx tsc -b --noEmit` | 0 both | The app and tooling references checked successfully. A fixture produced a type error in each reference |
+| `npm run deadcode` and `npx knip` | 1 both | 1 unused dev dependency, 8 unused exports, and 16 unused exported types. A temporary unused export raised the count to 9 |
+| `npm run check:all` | 1 | The first Biome failure ended the command. Each remaining check also ran independently |
+| `npm test` | 0 | All 170 tests passed across 17 files in the snapshot, including 15 loopback mock API tests |
+| `npm run build` | 0 | Production build passed with the existing Vite chunk-size warning. The delegate verified all 24 output hashes against the base |
+
+Biome flagged conditional Hooks and invalid React Refresh exports and accepted Vite constant exports. The Markdown fixture formatted tables and fenced code. The enabled HTML formatter handled `index.html`. The six generated Astryx files kept their hashes. The old Oxlint run also warned on `react(set-state-in-effect)` and a generated triple-slash reference. Those diagnostics were absent in the Biome run.
+
+Strict ESLint remains blocked for Scrapy-Dev. The fixture install with ESLint 10.14.0, TypeScript 7.0.2, and typescript-eslint 8.77.0 returned `ERESOLVE`. Both 8.77.0 and the tested alpha require TypeScript below 6.1. The earlier TypeScript 6 tooling probe left tests and serverless code outside project-service coverage. Carry the block into Tasks 09 and 10b.
+
 ---
 
 # Parallel hybrid name search

@@ -51,9 +51,9 @@ Wire all prescribed rules and scripts. Cover server, billing worker, documented 
 
 Apply the same rules and gate scripts using Vite, Vitest, references, generated assets, and serverless entry points. Preserve CSS and Astryx behavior.
 
-- [ ] Remove Prettier and Oxlint with their configs and update the npm lock. Run `npm run format` twice in a disposable checkout and verify stable output. Document format coverage for Markdown and `index.html`, and verify Biome still flags conditional Hooks and invalid React Refresh exports while permitting Vite's constant exports.
-- [ ] Verify `npm run lint`, `npx tsc -b --noEmit`, `npx knip`, `npm run check:all`, `npm test`, and `npm run build`. Prove the typecheck hits referenced source and framework entries avoid false positives.
-- [ ] If strict ESLint is blocked, verify Biome, application typecheck, Knip, tests, and build independently. Carry the blocked ESLint status into the hook and CI tasks and leave its verification open. Advance to the Python phase after verifying the supported JS/TS work.
+- [x] Replace Prettier and Oxlint, update the lockfile, and verify idempotent formatting. Verify Markdown and HTML formatting and the React Hooks and Refresh fixtures. Integrated in Scrapy-Dev `aa2d213`.
+- [x] Verify supported check entry points, both TypeScript project references, Knip framework entries, all 170 tests, and the production build. See the [Wave 4 verification record](plan.md#wave-4-verification).
+- [ ] Verify strict ESLint once the parser supports TypeScript 7 and covers all real projects. The supported checks were verified independently. Carry the block into Tasks 09 and 10b.
 
 ## Task 05 — Wire Scrapy-Evals language gates
 
