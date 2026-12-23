@@ -148,6 +148,24 @@ Biome flagged conditional Hooks and invalid React Refresh exports and accepted V
 
 Strict ESLint remains blocked for Scrapy-Dev. The fixture install with ESLint 10.14.0, TypeScript 7.0.2, and typescript-eslint 8.77.0 returned `ERESOLVE`. Both 8.77.0 and the tested alpha require TypeScript below 6.1. The earlier TypeScript 6 tooling probe left tests and serverless code outside project-service coverage. Carry the block into Tasks 09 and 10b.
 
+### Wave 5 verification
+
+Scrapy-Evals integrated its native Python 3.12 lock in `5ec033e`. Locked install, lint, typing, dead-code checks, and builds were verified using uv 0.13.6 on Windows and Linux. Scrapy-Scraper integrated its nested lock update in `ecc4067` and narrowed Vulture's generated-directory exclusions in `5e0f97c`. Scrapy-Scraper was verified on Windows with Python 3.12.15 and uv 0.13.6. Its verification included the existing `probe` extra.
+
+| Command in the locked environment | Scrapy-Evals | Scrapy-Scraper |
+| --- | --- | --- |
+| `uv lock --check`, `uv sync --locked --extra dev`, `uv pip check` | Exit 0. 39 resolved, 39 installed on Windows and 37 on Linux | Exit 0. 33 resolved and installed with `--extra probe` |
+| `ruff check .` | Exit 1. 46 errors | Exit 1. 129 errors |
+| `ruff format --check .` | Exit 0. 24 files already formatted | Exit 0. 102 files already formatted |
+| `pyright` bound to the project interpreter | Exit 1. 567 errors and no warnings | Exit 1. 5,528 errors, no warnings or unresolved imports |
+| `vulture . --min-confidence 80` | Exit 3. 5 findings | Exit 3. 4 findings, all in `tests/unit/test_cli.py` |
+| `python -m build --no-isolation` | Exit 0. Built wheel and source distribution on both operating systems | Exit 0. Built wheel and source distribution |
+| `python -m pytest -ra` | Windows exit 0 with all 137 passing against disposable PostgreSQL. Linux exit 0 with 134 passing and 3 database-dependent skips | Exit 1. 703 passed and 20 failed with disposable PostgreSQL |
+
+The installed `scrapy-evals --help` entry point exited 0 on both operating systems. The Ruff fixtures verified the assertion exception in `tests/**`. Pyright flagged a missing import, an unawaited coroutine, and an unnecessary type-ignore directive in disposable fixtures. Vulture flagged a 90%-confidence unused import and filtered a 60%-confidence unused function at the 80% threshold. All temporary rule fixtures were removed.
+
+The Scrapy-Scraper test comparison used fresh tracked-only snapshots, the locked `dev` and `probe` extras, Windows Python 3.12.15, and separate disposable PostgreSQL 18.3 clusters. Both the integration commit and base `6cb1af5` collected 723 tests and returned exit 1 with 703 passes and the same 20 failing test IDs. The comparison confirms those failures predate the quality-tool changes.
+
 ---
 
 # Parallel hybrid name search

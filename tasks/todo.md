@@ -65,8 +65,8 @@ Apply the same rules and gate scripts using Vite, Vitest, references, generated 
 
 Migrate the Python 3.12 Hatchling project to uv. Add the Python quality tools, `build`, and Hatchling to the existing dev extra. Apply the strict rules, project imports, and test assertion exception. Generate `uv.lock` with a pinned uv release and use `uv sync --locked --extra dev` locally and in CI. Update the Evals setup instructions for uv.
 
-- [ ] Verify `uv lock --check`, `uv sync --locked --extra dev`, `uv pip check`, and the installed `scrapy-evals` entry point from fresh Windows and Linux Python 3.12 environments.
-- [ ] Run the Ruff, Pyright, Vulture, pytest, and package build commands from the [Python spec](../SPEC-python-quality.md) in the locked uv environment. Report any skipped database coverage.
+- [x] Commit the native lock and verify the locked install, dependency integrity, and CLI with uv 0.13.6 on Windows and Linux. Integrated in Scrapy-Evals `5ec033e`.
+- [x] Verify Ruff, Pyright, Vulture, package builds, and pytest. The Windows integration rerun passed all 137 tests with disposable PostgreSQL. The Linux run passed 134 tests with 3 database tests skipped.
 
 ## Task 06 — Wire Scrapy-Scraper language gates
 
@@ -77,11 +77,12 @@ Migrate the Python 3.12 Hatchling project to uv. Add the Python quality tools, `
 
 Add the Python tools to the nested UV package and preserve existing environment and first-party import settings. Validate strict checks from the package root.
 
-- [ ] From `services/ingestor`, verify `uv sync --locked --extra dev`, then `uv run --locked --extra dev ruff check .`, `uv run --locked --extra dev ruff format --check .`, `uv run --locked --extra dev pyright`, `uv run --locked --extra dev vulture . --min-confidence 80`, and `uv run --locked --extra dev pytest`.
+- [x] Verify the nested locked environment, Ruff, strict Pyright, and Vulture against repository files. Integrated in Scrapy-Scraper `ecc4067`. Verify the wheel and source distribution build.
+- [x] Run the full pytest suite against disposable PostgreSQL and repeat it on the original base with the same fixture setup. Both runs passed 703 tests and failed the same 20 tests.
 
 ### Checkpoint B — Language checks before integration
 
-- [ ] Verify each repo's check commands under a clean dependency install. Capture per-tool findings and confirm a positive violation fixture for both stacks. Review any incompatible dependencies or application regressions before connecting the checks.
+- [x] Verify the supported language checks under locked installs and record positive fixtures and baseline counts. Carry the Dev ESLint compatibility block and remaining API contract runtime verification into CI.
 
 ## Task 07 — Prove the source checker contract
 
