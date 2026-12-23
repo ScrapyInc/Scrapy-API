@@ -35,11 +35,12 @@ Test peer compatibility first. Retain supported app build and test entry points.
 Wire all prescribed rules and scripts. Cover server, billing worker, documented npm commands, and all existing tests in the real framework configuration.
 
 - [x] Wire Biome and Knip and verify that both detect violations. Integrated in `18fdec8`. HQ Biome reported 757 errors, 5 warnings, and 2 informational findings, including six formatting errors in workspace-local specs. Knip reported 6 unused dev dependencies, 32 unused exports, and 46 unused exported types.
-- [ ] Verify `npm run lint`, `npx tsc --noEmit -p tsconfig.json`, `npm run deadcode`, `npm run check:all`, `npm test`, and `npm run build`. Confirm real dead code and disallowed rule examples fail.
+- [x] Integrate strict ESLint and the combined scripts in `3833052`. Verify clean and violating lint fixtures, the real TypeScript project, Knip, unit tests, and build. See the [Wave 3 verification record](plan.md#wave-3-verification).
+- [ ] Verify the service-backed API contract suite with disposable PostgreSQL and Redis fixtures in Task 10b.
 
 ### Checkpoint A — First JavaScript end-to-end run
 
-- [ ] Confirm a supported tool installation and report exact diagnostics on the Scrapy-API path. Compare the effective rules with the JS spec before rolling the pattern into Scrapy-Dev.
+- [x] Confirm the locked install and effective rules against the JS spec. Record baseline findings and carry the outstanding API contract runtime verification into Task 10b.
 
 ## Task 04 — Wire Scrapy-Dev language gates
 

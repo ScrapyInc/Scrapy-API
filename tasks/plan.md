@@ -113,6 +113,22 @@ Run each task's verification in its worktree before merging. At every gate, merg
 11. **Wave Gate 11 · Checkpoint D** — Merge `qg/t11-pr-status` evidence. Confirm passing and failing optional statuses in all four repos and closed disposable PRs.
 12. **Wave Gate 12** — Merge `qg/t13-matrix`. Re-run the module verification commands and confirm fixture cleanup before declaring the rollout complete.
 
+### Wave 3 verification
+
+Scrapy-API integrated Biome and Knip in `18fdec8` and strict ESLint in `3833052`. The locked TypeScript 6.0.3 and ESLint 10.14.0 toolchain ran on Node 24.14.0 and npm 11.9.0.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `CI=true npm ci --strict-peer-deps --no-audit` | 0 | Installed 237 packages from the existing lockfile |
+| `npx biome check . --reporter=summary --colors=off` | 1 | 272 files, 757 errors, 5 warnings, and 2 infos. Six formatting errors were in ignored workspace-local specs |
+| `npx eslint --max-warnings 0 . --format json` | 1 | 249 files, 3,331 errors, 25 warnings, zero fatal or project-service errors |
+| `npm run deadcode` | 1 | 2 unused dev dependencies, 32 unused exports, and 46 unused exported types |
+| `npm run lint` and `npm run check:all` | 1 | Both reached Biome and returned its failure. The individual gates were run separately |
+| `npm run typecheck` and `npm run build` | 0 | Both passed |
+| `npm run test:unit` | 0 | 507 passed, zero failures or skips |
+
+Effective ESLint configuration showed project-service linting on server, scripts, and tests and project-free linting on JavaScript tooling. Clean fixtures exited 0 and violating fixtures exited 1. The native unused-disable rule caught the directive that the comments plugin missed, and the approved import plugin caught cycles and duplicate imports. No application code was edited. Full `npm test` coverage still needs a tracked-only checkout and disposable PostgreSQL and Redis services. Carry that verification into Task 10b.
+
 ---
 
 # Parallel hybrid name search
