@@ -52,7 +52,7 @@ Within a phase, equivalent per-repo tasks can run independently once shared choi
 
 | Finding | Impact | Resolution or escalation |
 | --- | --- | --- |
-| `eslint-plugin-import@2.32.0` excludes ESLint 10 from its declared peer range | Scrapy-API already uses ESLint 10.14.0 | Test a supported, pinned combination, including ESLint 9 with the full required rules if appropriate. Run peer and behavior checks before locking the matrix. |
+| `eslint-plugin-import@2.32.0` excludes ESLint 10 from its declared peer range | Scrapy-API uses ESLint 10.14.0 | Use the approved `eslint-plugin-import-x@4.20.4` in Scrapy-API. Verify the circular-import and duplicate-import rules with real TypeScript resolution. |
 | `typescript-eslint@8.77.0` requires TypeScript below 6.1 | Scrapy-Dev uses TypeScript 7.0.x | Test a supported parser/tooling compiler separately from the app compiler. Confirm project-reference resolution and type-aware rule behavior. If no supported setup works, report attempted versions, commands, and diagnostics in #31, preserve the app compiler, and continue with the supported rollout. |
 | The first full scan exposes existing debt | Initial rollout can fail checks even with correct configuration | Publish exact outputs and per-tool counts. Keep gates strict. If remediation exceeds tooling scope, record the blocker and obtain direction before changing application code. |
 | Orin uses PR history and an external npm Git reference | Missing history or a moving revision can make the result unreliable | Review and pin a commit, use reproducible checkout inputs, and verify both positive and negative PR fixtures. |
@@ -61,7 +61,7 @@ Record command, working directory, tool version, exact output, exit code, pre-ex
 
 ## Execution Waves & Worktree Plan
 
-Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Tasks 02, 07, 10a, 11, and 13 use `gpt-6.2-sol`. Tasks 03 and 04 use Antigravity `claude-opus-5-5`. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`, with `google/gemini-3.1-pro-preview` as the fallback. Task 10 is split into 10a, 10b, and 10c.
+Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Tasks 02, 03, 04, 07, 10a, 11, and 13 use `gpt-6.2-sol`. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`, with `google/gemini-3.1-pro-preview` as the fallback. Task 10 is split into 10a, 10b, and 10c.
 
 ### Worktree assignments
 
@@ -69,7 +69,7 @@ Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four pr
 |---|---|---|---|---|---|---|
 | 1 | 01 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · high | — | None | None (read-only inventory) | `qg/t01-inventory` Inspect all four repos. Publish before any install. |
 | 2 | 02 | `gpt-6.2-sol` · high | — | 01 | Scrapy-API and Scrapy-Dev `package.json`, `package-lock.json`, optional lint-tool manifest and lockfile | `qg/t02-js-tooling` Resolve peers in both JS repos. Record any Scrapy-Dev ESLint block in #31. |
-| 3 | 03 | `claude-opus-5-5` · high (antigravity) | — | 02 | Scrapy-API `biome.jsonc`, `eslint.config.js`, `eslint.config.mjs`, `knip.json`, `package.json` | `qg/t03-api-gates` First JS end-to-end path. |
+| 3 | 03 | `gpt-6.2-sol` · high | — | 02 | Scrapy-API `biome.jsonc`, `eslint.config.js`, `eslint.config.mjs`, `knip.json`, `package.json`, `package-lock.json` | `qg/t03-api-gates` First JS end-to-end path. |
 | 4 | 04 | `gpt-6.2-sol` · high | — | 02, 03 | Scrapy-Dev `biome.jsonc`, `package.json`, `package-lock.json`, `.prettierrc.json`, `.oxlintrc.json`, `eslint.config.mjs`, `knip.json`, optional tooling tsconfig | `qg/t04-dev-gates` Roll the API pattern into Dev after Checkpoint A. |
 | 5 | 05 | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · medium | 04 | Scrapy-Evals `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, setup docs, pip install entry points | `qg/t05-evals` Parallel with 06. Different Git repo. |
 | 5 | 06 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · high | — | 04 | Scrapy-Scraper `services/ingestor/pyproject.toml`, `services/ingestor/uv.lock`, `services/ingestor/pyrightconfig.json` | `qg/t06-scraper` Parallel with 05. Different Git repo. |

@@ -27,10 +27,10 @@ Test peer compatibility first. Retain supported app build and test entry points.
 
 ## Task 03 — Wire Scrapy-API language gates
 
-> **Model:** `claude-opus-5-5` | **Effort:** `high`
-> **Reason:** Multi-file ESLint 10 flat-config (`projectService: true` + 5 plugins), Biome, and Knip entry wiring across Fastify server, billing worker, scripts, and test suites in `Scrapy-API` requires Antigravity Opus precision without baseline debt suppression.
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** Verify the strict ESLint 10 flat config with the approved import plugin against the real API TypeScript project, scripts, and tests.
 
-**Dependencies** — 02. **Scope** — M. **Files** — `biome.jsonc`, existing `eslint.config.js`, new `eslint.config.mjs`, `knip.json`, and `package.json`.
+**Dependencies** — 02. **Scope** — M. **Files** — `biome.jsonc`, existing `eslint.config.js`, new `eslint.config.mjs`, `knip.json`, `package.json`, and `package-lock.json`.
 
 Wire all prescribed rules and scripts. Cover server, billing worker, documented npm commands, and all existing tests in the real framework configuration.
 
