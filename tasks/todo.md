@@ -34,6 +34,7 @@ Test peer compatibility first. Retain supported app build and test entry points.
 
 Wire all prescribed rules and scripts. Cover server, billing worker, documented npm commands, and all existing tests in the real framework configuration.
 
+- [x] Wire Biome and Knip and verify that both detect violations. Integrated in `18fdec8`. HQ Biome reported 757 errors, 5 warnings, and 2 informational findings, including six formatting errors in workspace-local specs. Knip reported 6 unused dev dependencies, 32 unused exports, and 46 unused exported types.
 - [ ] Verify `npm run lint`, `npx tsc --noEmit -p tsconfig.json`, `npm run deadcode`, `npm run check:all`, `npm test`, and `npm run build`. Confirm real dead code and disallowed rule examples fail.
 
 ### Checkpoint A — First JavaScript end-to-end run
