@@ -105,7 +105,7 @@ Implement the shared scanner contract. Verify syntax-aware detection for JS/TS a
 
 Give each Git repo a runnable scanner without relying on a sibling checkout. Keep the entry point and output consistent and provision the required interpreter for its actual source types.
 
-- [ ] Run `node scripts/no-src-comments.mjs --all` from all four Git roots and both requested fixtures in each applicable language. Confirm the Python-only repos bootstrap Node tooling from their own lockfiles. Remove the fixtures.
+- [x] Run `node scripts/no-src-comments.mjs --all` from all four Git roots and both requested fixtures in each applicable language. Confirm the Python-only repos bootstrap Node tooling from their own lockfiles. Remove the fixtures. [Verification](plan.md#wave-7-verification)
 
 ## Task 09 — Install and verify Lefthook
 

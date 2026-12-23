@@ -182,6 +182,19 @@ Task 07 integrated the checker and Python helper into Scrapy-API in `720a851`. C
 
 The delegated run passed 41 CLI fixture checks. The integration rerun passed 16 exact checks covering JSX, regex, templates, Python docstrings and encoding, staged versus unstaged content, deletions, and syntax errors. Disposable fixtures were removed. The API contract suite remains scheduled for Task 10b. On Windows, the installed uv-managed Python 3.12 was not selected by `py -3.12`. Python repo verification and automation need to pass the provisioned interpreter through `--python`.
 
+### Wave 7 verification
+
+| Repo | Integration commit | Full scan exit | Existing violations | Parser or input errors |
+| --- | --- | ---: | ---: | ---: |
+| Scrapy-API | Existing checker from `720a851` and `2d94986` | 1 | 232 | 0 |
+| Scrapy-Dev | `bb5c78a`, then Knip entry in `de460b2` | 1 | 89 | 0 |
+| Scrapy-Evals | `d11be1d` | 1 | 65 | 0 |
+| Scrapy-Scraper | `8909a2d` | 1 | 157 | 0 |
+
+`npm ci` passed in the three updated worktrees. Evals and Scraper each resolved TypeScript 6.0.3 from their own Node tool lockfile. Dev resolved the 6.0.3 scanner alias while `tsc --version` still reported 7.0.2 on Windows. Dev typecheck and scoped Biome passed. Knip still reported the Wave 4 baseline of 1 unused dev dependency, 8 exports, and 16 types. The API, Evals, and Scraper checker and helper copies have matching Git blob IDs.
+
+The integration rerun used comment-plus-URL fixtures at `src/sample path.tsx` in both JS repos, `src/sample path.py` in Evals, and `services/ingestor/src/sample path.py` in Scraper. Each returned exit 1 with its path, line 1, and only `// test` or `# test`. The same fixtures under `tests/` returned exit 0 with empty output. In each repo `--staged` rejected a staged comment with a clean working-tree copy and passed when the comment was only unstaged. The Python scans used the uv provisioned 3.12 interpreter via `--python`. All temporary fixtures were removed.
+
 ---
 
 # Parallel hybrid name search
