@@ -1,0 +1,15 @@
+name: T10B Disposable Invalid Workflow
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  invalid-expression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Invalid expression fixture
+        run: echo '${{ github.ref == }}'
