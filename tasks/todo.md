@@ -181,7 +181,7 @@ Exercise the authored workflows in Scrapy-Evals and Scrapy-Scraper. Keep finding
 
 ## Task 11 — Verify optional PR checks
 
-> **Model:** `gemini-4-neon` (Antigravity) | **Effort:** `high`
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
 > **Reason:** Live passing and failing disposable PR runs across all four GitHub repositories via `gh pr checks` with authentic optional-status verification and clean PR closure.
 
 **Dependencies** — 10b, 10c. **Scope** — GitHub Actions verification in all four repos. **Files** — None.

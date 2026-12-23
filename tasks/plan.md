@@ -61,7 +61,7 @@ Record command, working directory, tool version, exact output, exit code, pre-ex
 
 ## Execution Waves & Worktree Plan
 
-Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Completed tasks 02, 03, 04, and 07 ran on `gpt-6.2-sol`; remaining tasks 10a, 11, and 13 use Antigravity `gemini-4-neon` at high effort (`thought_level=high`). Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`. Tasks 05 and 08 use Antigravity `gemini-helium` with `thought_level=xhigh` as the fallback. Tasks 09, 10b, and 10c keep `google/gemini-3.1-pro-preview` at high effort as the fallback. Task 10 is split into 10a, 10b, and 10c.
+Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Completed tasks 02, 03, 04, and 07 ran on `gpt-6.2-sol`. Remaining tasks 10a and 13 use Antigravity `gemini-4-neon` at high effort (`thought_level=high`). Task 11 uses `gpt-6.2-sol` at high effort. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`. Tasks 05 and 08 use Antigravity `gemini-helium` with `thought_level=xhigh` as the fallback. Tasks 09, 10b, and 10c keep `google/gemini-3.1-pro-preview` at high effort as the fallback. Task 10 is split into 10a, 10b, and 10c.
 
 ### Worktree assignments
 
@@ -80,7 +80,7 @@ Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four pr
 | 9 | 12 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · low | — | 09 | Workspace `.agents/hooks.json` only if a defect is found | `qg/t12-hook` Workspace-local. No Git repo files. Parallel with 10a. |
 | 10 | 10b | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 10a | None, except disposable JS CI fixtures | `qg/t10b-js-ci` Parallel with 10c. Scrapy-API and Scrapy-Dev only. |
 | 10 | 10c | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 10a | None, except disposable Python CI fixtures | `qg/t10c-py-ci` Parallel with 10b. Scrapy-Evals and Scrapy-Scraper only. |
-| 11 | 11 | `gemini-4-neon` · high (Antigravity) | — | 10b, 10c | None | `qg/t11-pr-status` Live optional-status verification. Close disposable PRs. |
+| 11 | 11 | `gpt-6.2-sol` · high | — | 10b, 10c | None | `qg/t11-pr-status` Live optional-status verification. Close disposable PRs. |
 | 12 | 13 | `gemini-4-neon` · high (Antigravity) | — | 10a, 10b, 10c, 11, 12 | Issue or PR verification record | `qg/t13-matrix` Compile exact outputs after CI and hook evidence exist. |
 
 ### Dependencies and serialization rationale
