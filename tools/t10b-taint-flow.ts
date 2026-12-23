@@ -10,6 +10,6 @@ export interface T10bApiRequest {
 
 export function buildItemQuery(request: T10bApiRequest, db: T10bDb): Promise<unknown> {
   const value = readRequestQuery(request)
-  const sql = `SELECT * FROM items WHERE name = '${value}'`
-  return db.query(sql, [])
+  const sql = 'SELECT * FROM items WHERE name = $1'
+  return db.query(sql, [value])
 }
