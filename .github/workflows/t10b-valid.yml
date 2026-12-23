@@ -1,0 +1,15 @@
+name: T10B Disposable Valid Workflow
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  valid-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Valid expression fixture
+        run: echo '${{ github.ref }}'
