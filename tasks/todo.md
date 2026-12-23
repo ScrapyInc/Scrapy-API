@@ -126,7 +126,7 @@ Wire the applicable staged jobs. Keep independent groups parallel and overlappin
 
 ## Task 10a — Author quality-check workflows
 
-> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Model:** `gemini-4-neon` (Antigravity) | **Effort:** `high`
 > **Reason:** Local workflow authoring across four repos, including 40-char Action SHA pinning, `actionlint`, and committed Opengrep rules per stack, needs frontier CI and SAST-rule accuracy.
 
 **Dependencies** — 09. **Scope** — M per repo. **Files** — `.github/workflows/quality-gates.yml`, repo-local Opengrep rules, and the existing setup action only if reuse requires a scoped change.
@@ -181,7 +181,7 @@ Exercise the authored workflows in Scrapy-Evals and Scrapy-Scraper. Keep finding
 
 ## Task 11 — Verify optional PR checks
 
-> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Model:** `gemini-4-neon` (Antigravity) | **Effort:** `high`
 > **Reason:** Live passing and failing disposable PR runs across all four GitHub repositories via `gh pr checks` with authentic optional-status verification and clean PR closure.
 
 **Dependencies** — 10b, 10c. **Scope** — GitHub Actions verification in all four repos. **Files** — None.
@@ -207,7 +207,7 @@ Validate the existing matcher, Windows command path, and Antigravity provider. P
 
 ## Task 13 — Run the verification matrix
 
-> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Model:** `gemini-4-neon` (Antigravity) | **Effort:** `high`
 > **Reason:** End-to-end four-repo re-execution and exact verification matrix compilation across all local, SAST, audit, diff-gate, test, build, and CI checks.
 
 **Dependencies** — 10a, 10b, 10c, and 12 to gather results, 11 for rollout completion. **Scope** — Reporting. **Files** — Quality-gates verification record in the issue or linked implementation PRs.
