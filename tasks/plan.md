@@ -210,6 +210,22 @@ In standalone fixtures for all four repos, `npx lefthook validate` printed `› 
 
 Scrapy-Dev's strict ESLint compatibility block still applies. Scrapy-Scraper runs Ruff and Pyright inside `services/ingestor` and launches its index-based comment scan from the Git root.
 
+### Wave 9 verification
+
+Task 10a authored `.github/workflows/quality-gates.yml` and `.opengrep/rules.yml` in all four repos. Integration merges are Scrapy-API `3f4e64a`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Task 12 re-verified the workspace hook without changing it.
+
+| Check | Result |
+| --- | --- |
+| External `uses:` pins | `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1), `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` (v7.2.0), `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9` (v6.1.0). Each SHA resolved to the named tag upstream. |
+| Concurrency, permissions, timeouts | All four workflows use the spec concurrency group, `contents: read`, and `timeout-minutes: 15` on every new job. No `continue-on-error`. |
+| Caches | npm jobs use `cache: npm` with `package-lock.json`. uv jobs cache `UV_CACHE_DIR` with runner OS, uv 0.13.6, Python 3.12.16, and the matching lockfile hash. |
+| HQ `actionlint` v1.7.12 | Exit 0 in all four repos. A disposable invalid-expression workflow in Scrapy-API exited 1, then the corrected tree returned 0. |
+| Scrapy-Dev ESLint | Still omitted from `quality-js` because of the TypeScript 7 parser block. Biome, `tsc -b --noEmit`, and Knip remain wired. |
+| HQ regression | Scrapy-API typecheck, build, and 507 unit tests passed. Scrapy-Dev typecheck, 170 tests, and production build passed. Source-comment scans still report the Wave 7 baselines of 232 and 89. |
+| Local Antigravity hook | Matcher, command path, `--provider=antigravity`, script existence, five allow cases, and four synthetic deny cases passed. No repo tracks the workspace hook. |
+
+Live GitHub cache reuse, concurrency cancellation, optional PR statuses, and service-backed API contract tests remain for Tasks 10b and 10c. Scrapy-API `quality-test` declares synthetic `DATABASE_URL`, `SERVICE_DATABASE_URL`, `REDIS_URL`, `AUTH_TEST_REDIS_URL`, and `API_KEY_PEPPER` values for disposable CI services.
+
 ---
 
 # Parallel hybrid name search

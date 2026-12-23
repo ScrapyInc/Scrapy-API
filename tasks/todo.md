@@ -133,13 +133,13 @@ Wire the applicable staged jobs. Keep independent groups parallel and overlappin
 
 Create the appropriate language, dependency-audit, SAST, comment, and PR-only diff-integrity jobs. Add separate PR test and build jobs in Scrapy-API, Scrapy-Dev, and Scrapy-Evals. Pin setup tools, pip-audit, Opengrep, and a reviewed Orin revision. Preserve existing workflows and use the correct package roots, PR base, and head. Configure concurrency, 15-minute job timeouts, and lockfile-keyed npm and uv caches in the workflow files.
 
-- [ ] Review all external `uses:` references used by the new workflows, including external calls inside repo-local actions. Verify each uses a full 40-character commit SHA from the upstream repository and document its release tag when available.
-- [ ] Set workflow-level concurrency per the [CI spec](../SPEC-ci-enforcement.md) so a newer run cancels the older run for the same PR, while each push to `main` can finish.
-- [ ] Set `timeout-minutes: 15` on every new job and verify the job definitions.
-- [ ] Configure npm and uv download caches using the lockfile paths in the [CI spec](../SPEC-ci-enforcement.md).
-- [ ] Run pinned `actionlint` from all four Git roots. Add an optional workflow lint job in Scrapy-API, Scrapy-Dev, and Scrapy-Evals, and verify Scrapy-Scraper's existing invocation covers its new workflow.
-- [ ] Commit reviewed Opengrep rules for each repo's frameworks, with cross-file analysis enabled for the specified taint flows.
-- [ ] Wire the PR-only Orin diff-integrity job, dependency-audit jobs, source-comment job, and the Scrapy-API, Scrapy-Dev, and Scrapy-Evals test and build jobs. Confirm push and `pull_request` triggers.
+- [x] Review all external `uses:` references used by the new workflows, including external calls inside repo-local actions. Verify each uses a full 40-character commit SHA from the upstream repository and document its release tag when available.
+- [x] Set workflow-level concurrency per the [CI spec](../SPEC-ci-enforcement.md) so a newer run cancels the older run for the same PR, while each push to `main` can finish.
+- [x] Set `timeout-minutes: 15` on every new job and verify the job definitions.
+- [x] Configure npm and uv download caches using the lockfile paths in the [CI spec](../SPEC-ci-enforcement.md).
+- [x] Run pinned `actionlint` from all four Git roots. Add an optional workflow lint job in Scrapy-API, Scrapy-Dev, and Scrapy-Evals, and verify Scrapy-Scraper's existing invocation covers its new workflow.
+- [x] Commit reviewed Opengrep rules for each repo's frameworks, with cross-file analysis enabled for the specified taint flows.
+- [x] Wire the PR-only Orin diff-integrity job, dependency-audit jobs, source-comment job, and the Scrapy-API, Scrapy-Dev, and Scrapy-Evals test and build jobs. Confirm push and `pull_request` triggers. See the [Wave 9 verification record](plan.md#wave-9-verification).
 
 ## Task 10b — Verify Scrapy-API and Scrapy-Dev CI
 
@@ -199,7 +199,7 @@ Exercise the workflows with passing and failing PR runs. Verify that each qualit
 
 Validate the existing matcher, Windows command path, and Antigravity provider. Preserve other local hooks.
 
-- [ ] Parse the local JSON, check that the script exists, and verify safe allowed and blocked examples with a synthetic target. Confirm no Git repository contains a new user-specific config.
+- [x] Parse the local JSON, check that the script exists, and verify safe allowed and blocked examples with a synthetic target. Confirm no Git repository contains a new user-specific config. See the [Wave 9 verification record](plan.md#wave-9-verification).
 
 ### Checkpoint D — CI and local policy
 
