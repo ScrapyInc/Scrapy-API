@@ -40,6 +40,7 @@
     "@types/ioredis": "^4.28.10",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
+    "domutils": "^4.0.2",
     "eslint": "10.14.0",
     "eslint-plugin-import-x": "4.20.4",
     "eslint-plugin-security": "4.2.1",
