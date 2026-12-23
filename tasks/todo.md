@@ -11,7 +11,7 @@ Follow the [implementation plan](plan.md#implementation-plan-for-scrapy-quality-
 
 Inspect tracked manifests, lockfiles, TS configs, Python package roots, Ruff and lint settings, hook configuration, CI, default branches, and source paths. Check Tailwind v4 and existing generated paths. Publish the inventory before the first installation or configuration edit.
 
-- [ ] Verify all four scopes against `git ls-files` and the relevant current configuration. Record existing CI and the scope of the new optional checks.
+- [x] Verify all four scopes against `git ls-files` and the relevant current configuration. Record existing CI and the scope of the new optional checks. See the [published inventory](../QUALITY-GATES-INVENTORY.md).
 
 ## Task 02 — Resolve supported JavaScript tooling
 

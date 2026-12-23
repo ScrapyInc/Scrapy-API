@@ -194,9 +194,8 @@ The inventory is published **before** any installation or configuration edit, so
 
 The parent workspace `C:\Users\Osherz\Desktop\Scrapy` is **not itself a Git repository**. The following files live at its root, outside any primary repo working tree, and are relevant to the Antigravity hook discussion:
 
-- `setup-hook.sh` (2273 bytes): installs a `post-checkout` git hook into the common git dir of each worktree; adds `.agents` to `info/exclude`; symlinks `node_modules` / `.agents` / `Temp` from the main root; copies `.env` from the main root into a worktree if absent. (Hook behavior references `.env` copying only — no `.env` contents were read.)
-- `verify-hook.sh` (856 bytes): verifies hook existence/executability for Scrapy-API, Scrapy-Dev, Scrapy-Proxy, and Scrapy-Scraper.
-- Each HQ worktree root contains symlinked `.agents` and `Temp` directories (managed by `setup-hook.sh`).
+- `setup-hook.sh` installs the shared `post-checkout` hook. The installed hook copies `.agents` into each worktree and links `node_modules` where the primary checkout has dependencies.
+- All four HQ `.agents` directories are local copies. The API and Dev HQ `node_modules` directories are Windows junctions to their respective primary checkouts. No HQ worktree currently has a root `Temp` link.
 - Workspace Antigravity hook declaration: `C:\Users\Osherz\Desktop\Scrapy\.agents\hooks.json` exists and currently registers a `block-env` PreToolUse hook. This file is workspace-local and is not tracked in any of the four Git repositories.
 - `SPEC-antigravity-hook.md` exists locally in Scrapy-API HQ, is gitignored by `SPEC-*`, and is not tracked. It is a spec, not an implemented per-repo hook.
 
