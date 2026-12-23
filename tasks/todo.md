@@ -42,8 +42,8 @@ Wire all prescribed rules and scripts. Cover server, billing worker, documented 
 
 ## Task 04 — Wire Scrapy-Dev language gates
 
-> **Model:** `claude-opus-5-5` | **Effort:** `high`
-> **Reason:** Two-slice `Scrapy-Dev` migration (Prettier/Oxlint removal to Biome with React/Vite/Astryx preservation and idempotency checks, TS 7.0.x project-reference `tsc -b --noEmit`, Knip across Vite/Vitest/`functions/`, and conditional ESLint blocker handling) requires Antigravity Opus reasoning depth.
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** The Scrapy-Dev migration spans the Prettier and Oxlint replacement, React and Vite behavior, TypeScript 7 project references, Knip entry points, and the documented ESLint compatibility block.
 
 **Dependencies** — 02, 03. **Scope** — Two focused slices. **Files** — `biome.jsonc`, `package.json`, `package-lock.json`, `.prettierrc.json`, and `.oxlintrc.json` for the tool migration. Use `eslint.config.mjs`, `knip.json`, `package.json`, and a dedicated tooling tsconfig if needed for the remaining language gates.
 
