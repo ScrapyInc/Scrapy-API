@@ -32,11 +32,17 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
     "@eslint/js": "10.0.1",
     "@types/ioredis": "^4.28.10",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
     "eslint": "10.14.0",
+    "eslint-plugin-security": "4.2.1",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "knip": "6.57.0",
+    "lefthook": "2.3.3",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1"
   }
