@@ -61,7 +61,7 @@ Record command, working directory, tool version, exact output, exit code, pre-ex
 
 ## Execution Waves & Worktree Plan
 
-Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Tasks 02, 03, 04, 07, 10a, 11, and 13 use `gpt-6.2-sol`. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`, with `google/gemini-3.1-pro-preview` as the fallback. Task 10 is split into 10a, 10b, and 10c.
+Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Tasks 02, 03, 04, 07, 10a, 11, and 13 use `gpt-6.2-sol`. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`. Tasks 05 and 08 use Antigravity `gemini-helium` with `thought_level=xhigh` as the fallback. Tasks 09, 10b, and 10c keep `google/gemini-3.1-pro-preview` at high effort as the fallback. Task 10 is split into 10a, 10b, and 10c.
 
 ### Worktree assignments
 
@@ -71,10 +71,10 @@ Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four pr
 | 2 | 02 | `gpt-6.2-sol` · high | — | 01 | Scrapy-API and Scrapy-Dev `package.json`, `package-lock.json`, optional lint-tool manifest and lockfile | `qg/t02-js-tooling` Resolve peers in both JS repos. Record any Scrapy-Dev ESLint block in #31. |
 | 3 | 03 | `gpt-6.2-sol` · high | — | 02 | Scrapy-API `biome.jsonc`, `eslint.config.js`, `eslint.config.mjs`, `knip.json`, `package.json`, `package-lock.json` | `qg/t03-api-gates` First JS end-to-end path. |
 | 4 | 04 | `gpt-6.2-sol` · high | — | 02, 03 | Scrapy-Dev `biome.jsonc`, `package.json`, `package-lock.json`, `.prettierrc.json`, `.oxlintrc.json`, `eslint.config.mjs`, `knip.json`, optional tooling tsconfig | `qg/t04-dev-gates` Roll the API pattern into Dev after Checkpoint A. |
-| 5 | 05 | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · medium | 04 | Scrapy-Evals `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, setup docs, pip install entry points | `qg/t05-evals` Parallel with 06. Different Git repo. |
+| 5 | 05 | `opencode/deepseek-v4.1-flash-free` · high | `gemini-helium` · xhigh (Antigravity) | 04 | Scrapy-Evals `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, setup docs, pip install entry points | `qg/t05-evals` Parallel with 06. Different Git repo. |
 | 5 | 06 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · high | — | 04 | Scrapy-Scraper `services/ingestor/pyproject.toml`, `services/ingestor/uv.lock`, `services/ingestor/pyrightconfig.json` | `qg/t06-scraper` Parallel with 05. Different Git repo. |
 | 6 | 07 | `gpt-6.2-sol` · high | — | 05, 06 | `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, checker tests or disposable fixtures | `qg/t07-checker` Prove the shared scanner contract before copying it. |
-| 7 | 08 | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · medium | 07 | Per-repo `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, Node tooling manifest and lockfile | `qg/t08-checker-rollout` One worktree per Git repo after the contract is proven. Merge independently. |
+| 7 | 08 | `opencode/deepseek-v4.1-flash-free` · high | `gemini-helium` · xhigh (Antigravity) | 07 | Per-repo `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, Node tooling manifest and lockfile | `qg/t08-checker-rollout` One worktree per Git repo after the contract is proven. Merge independently. |
 | 8 | 09 | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 08 | Per-repo `lefthook.yml` and a narrow staged helper if required | `qg/t09-lefthook` One worktree per Git repo. Same-repo overlap with 08 is sequential. |
 | 9 | 10a | `gpt-6.2-sol` · high | — | 09 | Per-repo `.github/workflows/quality-gates.yml`, Opengrep rules, setup action if reused | `qg/t10a-ci-author` One worktree per Git repo. Parallel with 12. |
 | 9 | 12 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · low | — | 09 | Workspace `.agents/hooks.json` only if a defect is found | `qg/t12-hook` Workspace-local. No Git repo files. Parallel with 10a. |

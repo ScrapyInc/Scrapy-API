@@ -58,7 +58,7 @@ Apply the same rules and gate scripts using Vite, Vitest, references, generated 
 ## Task 05 — Wire Scrapy-Evals language gates
 
 > **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
-> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `medium`
+> **Fallback Model:** `gemini-helium` (Antigravity) | **Effort:** `xhigh`
 > **Reason:** Full pip-to-`uv.lock` Hatchling migration, strict Ruff/Pyright/Vulture/build configuration, setup-doc updates, and fresh Windows/Linux Python 3.12 verification in `Scrapy-Evals`.
 
 **Dependencies** — 04 with a Scrapy-Dev ESLint compatibility block recorded if applicable. **Scope** — M. **Files** — `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, and the Evals setup instructions and any pip-based install entry points.
@@ -98,7 +98,7 @@ Implement the shared scanner contract. Verify syntax-aware detection for JS/TS a
 ## Task 08 — Integrate the checker into each repo
 
 > **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
-> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `medium`
+> **Fallback Model:** `gemini-helium` (Antigravity) | **Effort:** `xhigh`
 > **Reason:** Four-repo standalone rollout of `no-src-comments`, locked Node tooling bootstrapping in Python-only repos, nested interpreter wiring, and multi-language fixture verification/cleanup.
 
 **Dependencies** — 07. **Scope** — M per repo. **Files** — `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, and Node tooling manifest and lockfile as applicable.
