@@ -117,12 +117,12 @@ Give each Git repo a runnable scanner without relying on a sibling checkout. Kee
 
 Wire the applicable staged jobs. Keep independent groups parallel and overlapping fixers and readers ordered. Read the staged view for final decisions and preserve unstaged content.
 
-- [ ] Verify `npx lefthook install` and `npx lefthook run pre-commit`. Inspect `git diff --cached` and `git diff` after clean, rejected, or partially staged fixtures to prove safe auto-fixing and reporting.
-- [ ] Time a representative small staged change in each repo. Record total and per-job durations, including ESLint or Pyright where applicable. Report runs above the roughly five-second target and identify the slow jobs. Let the checks finish.
+- [x] Verify `npx lefthook install` and `npx lefthook run pre-commit`. Inspect `git diff --cached` and `git diff` after clean, rejected, or partially staged fixtures to prove safe auto-fixing and reporting.
+- [x] Time a representative small staged change in each repo. Record total and per-job durations, including ESLint or Pyright where applicable. API and Scraper exceeded the target. [Verification](plan.md#wave-8-verification)
 
 ### Checkpoint C — Staged enforcement
 
-- [ ] Confirm a rejected staged commit, a clean passing staged run, correct filtering, exact comment diagnostics, and unchanged unrelated unstaged work.
+- [x] Confirm a rejected staged commit, a clean passing staged run, correct filtering, exact comment diagnostics, and unchanged unrelated unstaged work.
 
 ## Task 10a — Author quality-check workflows
 

@@ -195,6 +195,21 @@ The delegated run passed 41 CLI fixture checks. The integration rerun passed 16 
 
 The integration rerun used comment-plus-URL fixtures at `src/sample path.tsx` in both JS repos, `src/sample path.py` in Evals, and `services/ingestor/src/sample path.py` in Scraper. Each returned exit 1 with its path, line 1, and only `// test` or `# test`. The same fixtures under `tests/` returned exit 0 with empty output. In each repo `--staged` rejected a staged comment with a clean working-tree copy and passed when the comment was only unstaged. The Python scans used the uv provisioned 3.12 interpreter via `--python`. All temporary fixtures were removed.
 
+### Wave 8 verification
+
+| Repo | Integration commit | Lefthook time | Wall time | Per-job time |
+| --- | --- | ---: | ---: | --- |
+| Scrapy-API | `0ae06b8` | 6.22 s | 7.27 s | Biome 1.14 s, ESLint 5.03 s, source checker 0.61 s |
+| Scrapy-Dev | `83dd694` | 1.67 s | 2.70 s | Biome 1.12 s, source checker 0.50 s |
+| Scrapy-Evals | `061ff64` | 2.61 s | 3.67 s | Ruff check 0.17 s, Ruff format 0.16 s, Pyright 2.23 s, source checker 0.76 s |
+| Scrapy-Scraper | `a479540` | 8.53 s | 9.56 s | Ruff check 0.15 s, Ruff format 0.14 s, Pyright 8.19 s, source checker 0.71 s |
+
+Times are from one small staged source add per repo. ESLint and Pyright accounted for the API and Scraper runs above five seconds. Lefthook 2.3.3 was already locked in both JS repos. Evals and Scraper now lock it too, and their locked installs passed.
+
+In standalone fixtures for all four repos, `npx lefthook validate` printed `› all good`, `npx lefthook install` printed `› sync hooks: pre-commit`, and an empty staged run exited 0. Clean commits exited 0. Staged comment commits exited 1 with a single comment diagnostic at line 1 and the prescribed fail text. The delegated checks verified lint and type rejections, safe auto-fix staging, renames, deletions, spaces in paths, and preservation of unrelated edits. With overlapping edits on the same line, the integration rerun returned exit 1 with `conflict while merging unstaged changes` and restored the original index and working tree in all four repos. The fixtures were removed. Hook installs were exercised in standalone Git directories to preserve the primary repositories' shared hooks.
+
+Scrapy-Dev's strict ESLint compatibility block still applies. Scrapy-Scraper runs Ruff and Pyright inside `services/ingestor` and launches its index-based comment scan from the Git root.
+
 ---
 
 # Parallel hybrid name search
