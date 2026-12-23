@@ -33,7 +33,7 @@ function makeTrace(requestId: string): SearchTraceRecord {
       vectorTopK: 100,
       similarityThreshold: 0.45,
       zillizCollection: 'products_v1',
-      rerankModel: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+      rerankModel: 'rerank-v5.0-fast',
     },
     timingsMs: {
       totalMs: 412,

@@ -104,7 +104,7 @@ test('buildSearchTraceConfigSnapshot captures active params and excludes all sec
     EVALS_DATABASE_URL: SECRETS.EVALS_DATABASE_URL,
     EMBEDDING_API_KEY: SECRETS.EMBEDDING_API_KEY,
     RERANK_API_KEY: SECRETS.RERANK_API_KEY,
-    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    RERANK_MODEL: 'rerank-v5.0-fast',
     ZILLIZ_URI: 'https://cluster.example',
     ZILLIZ_TOKEN: SECRETS.ZILLIZ_TOKEN,
     ZILLIZ_COLLECTION: 'products_v1',
@@ -126,7 +126,7 @@ test('buildSearchTraceConfigSnapshot captures active params and excludes all sec
     vectorTopK: 80,
     similarityThreshold: 0.45,
     zillizCollection: 'products_v1',
-    rerankModel: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    rerankModel: 'rerank-v5.0-fast',
   });
 
   const serialized = JSON.stringify(snapshot);

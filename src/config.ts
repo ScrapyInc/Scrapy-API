@@ -285,7 +285,7 @@ function readHybridSettings(env: Env, timeoutMs: number, missing: string[], inva
   const embeddingBaseUrl = readEmbeddingBaseUrl(env, invalid);
 
   const model = env.RERANK_MODEL;
-  if (model !== undefined && !/^nvidia\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)) {
+  if (model !== undefined && !/^rerank-[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)) {
     invalid.push('RERANK_MODEL');
   }
 
