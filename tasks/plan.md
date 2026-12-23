@@ -166,6 +166,22 @@ The installed `scrapy-evals --help` entry point exited 0 on both operating syste
 
 The Scrapy-Scraper test comparison used fresh tracked-only snapshots, the locked `dev` and `probe` extras, Windows Python 3.12.15, and separate disposable PostgreSQL 18.3 clusters. Both the integration commit and base `6cb1af5` collected 723 tests and returned exit 1 with 703 passes and the same 20 failing test IDs. The comparison confirms those failures predate the quality-tool changes.
 
+### Wave 6 verification
+
+Task 07 integrated the checker and Python helper into Scrapy-API in `720a851`. Commit `2d94986` made the helper pass the Ruff rules it will run under in Scrapy-Evals. Verification used Node 24.14.0, TypeScript 6.0.3, and Python 3.12.15 via `--python`.
+
+| Check | Observed result |
+| --- | --- |
+| `node scripts/no-src-comments.mjs --all` | Exit 1. 232 existing comment diagnostics, zero input errors |
+| `node scripts/no-src-comments.mjs --staged` on a clean index | Exit 0 with empty output |
+| Explicit TS comment plus URL fixture | Exit 1 with only `src/with space.ts:1: // test` |
+| Explicit Python comment plus URL fixture | Exit 1 with only `pkg/src/example.py:1: # test` |
+| Equivalent outside-source fixtures | Both exit 0 with empty output |
+| `npm run typecheck`, `npm run build -- --noEmit`, and `npm run test:unit` | Exit 0. 507 unit tests passed |
+| Scoped Biome and ESLint on the JS scanner, Ruff lint and format on the Python helper | Exit 0 |
+
+The delegated run passed 41 CLI fixture checks. The integration rerun passed 16 exact checks covering JSX, regex, templates, Python docstrings and encoding, staged versus unstaged content, deletions, and syntax errors. Disposable fixtures were removed. The API contract suite remains scheduled for Task 10b. On Windows, the installed uv-managed Python 3.12 was not selected by `py -3.12`. Python repo verification and automation need to pass the provisioned interpreter through `--python`.
+
 ---
 
 # Parallel hybrid name search

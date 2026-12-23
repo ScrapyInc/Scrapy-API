@@ -93,7 +93,7 @@ Add the Python tools to the nested UV package and preserve existing environment 
 
 Implement the shared scanner contract. Verify syntax-aware detection for JS/TS and Python, both invocation modes, tracked-file path enumeration, stable diagnostics, and fail-closed errors for files that cannot be checked.
 
-- [ ] Verify an inside-source comment plus URL reports just the comment with code `1`, while the outside-source comment produces no diagnostic and code `0`. Exercise regex, JSX, template, Python docstring and encoding cases, tracked-only scans, and paths with spaces.
+- [x] Verify an inside-source comment plus URL reports just the comment with code `1`, while the outside-source comment produces no diagnostic and code `0`. Exercise regex, JSX, template, Python docstring and encoding cases, tracked-only scans, and paths with spaces. Integrated in `720a851`, with the Ruff-compatible Python helper in `2d94986`. [Verification](plan.md#wave-6-verification)
 
 ## Task 08 — Integrate the checker into each repo
 
