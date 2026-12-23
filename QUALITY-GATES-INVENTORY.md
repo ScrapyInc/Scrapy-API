@@ -38,7 +38,7 @@ The inventory is published **before** any installation or configuration edit, so
 - **ESLint** only: `eslint.config.js` uses `@eslint/js` recommended + `typescript-eslint` recommended, ignores `dist/**` and `node_modules/**`, sets `@typescript-eslint/consistent-type-imports` and `@typescript-eslint/no-explicit-any` to `error`. devDeps: `eslint` 10.14.0, `typescript-eslint` 8.72.1, `@eslint/js` 10.0.1.
 - No Prettier, no Biome, no Oxlint, no Ruff, no Pyright config present.
 
-**Hook configuration:** none committed. No `lefthook.yml`, no `.husky/`, no `.pre-commit-config.yaml`, no Antigravity hook config in `git ls-files`. (`SPEC-antigravity-hook.md` is a tracked spec only — see workspace-level facts below.)
+**Hook configuration:** none committed. No `lefthook.yml`, no `.husky/`, no `.pre-commit-config.yaml`, no Antigravity hook config in `git ls-files`. Quality-gate specs such as `SPEC-antigravity-hook.md` exist locally in this HQ worktree and are gitignored by `SPEC-*`; they are not tracked. Tracked specs in Scrapy-API HQ are `SPEC-raw-row-search.md`, `SPEC-supermarket-api.md`, and `SPEC-supermarket-scraper.md`.
 
 **Existing CI workflows:** none. No `.github/` directory is tracked in Scrapy-API HQ → no GitHub Actions CI.
 
@@ -197,7 +197,8 @@ The parent workspace `C:\Users\Osherz\Desktop\Scrapy` is **not itself a Git repo
 - `setup-hook.sh` (2273 bytes): installs a `post-checkout` git hook into the common git dir of each worktree; adds `.agents` to `info/exclude`; symlinks `node_modules` / `.agents` / `Temp` from the main root; copies `.env` from the main root into a worktree if absent. (Hook behavior references `.env` copying only — no `.env` contents were read.)
 - `verify-hook.sh` (856 bytes): verifies hook existence/executability for Scrapy-API, Scrapy-Dev, Scrapy-Proxy, and Scrapy-Scraper.
 - Each HQ worktree root contains symlinked `.agents` and `Temp` directories (managed by `setup-hook.sh`).
-- `SPEC-antigravity-hook.md` is tracked in Scrapy-API HQ — a spec, not an implemented hook.
+- Workspace Antigravity hook declaration: `C:\Users\Osherz\Desktop\Scrapy\.agents\hooks.json` exists and currently registers a `block-env` PreToolUse hook. This file is workspace-local and is not tracked in any of the four Git repositories.
+- `SPEC-antigravity-hook.md` exists locally in Scrapy-API HQ, is gitignored by `SPEC-*`, and is not tracked. It is a spec, not an implemented per-repo hook.
 
 No `.env` file contents were read anywhere.
 
@@ -205,7 +206,7 @@ No `.env` file contents were read anywhere.
 
 ## Scope of new optional checks (not implemented in this task)
 
-Per the task specification, the following optional checks are recorded but **not implemented**: language gates, source-comments checker (`SPEC-source-comments.md` exists in Scrapy-API HQ), Lefthook, GitHub Actions `quality-gates.yml` as optional PR statuses, actionlint (already used in Scrapy-Scraper CI but not in the other repos), `npm audit` / `pip-audit`, Opengrep, Orin diff integrity, and a local Antigravity hook.
+Per the task specification, the following optional checks are recorded but **not implemented**: language gates, source-comments checker (`SPEC-source-comments.md` exists locally in Scrapy-API HQ and is gitignored), Lefthook, GitHub Actions `quality-gates.yml` as optional PR statuses, actionlint (already used in Scrapy-Scraper CI but not in the other repos), `npm audit` / `pip-audit`, Opengrep, Orin diff integrity, and a local Antigravity hook.
 
 **Out of scope:** Gitleaks (#32), Dependabot (#33).
 
@@ -213,7 +214,8 @@ Per the task specification, the following optional checks are recorded but **not
 
 ## Inventory gaps
 
-- None of the four repos has committed Lefthook, Husky, `pre-commit`, or Antigravity hook configuration.
+- None of the four repos has committed Lefthook, Husky, `pre-commit`, or Antigravity hook configuration. The workspace already has `.agents/hooks.json`.
+- Quality-gate `SPEC-*.md` files used by this rollout are present locally in Scrapy-API HQ and gitignored; they are not in `git ls-files`.
 - Scrapy-Evals has no committed lockfile (`uv.lock` absent), so its package manager is not lockfile-pinned from tracked files.
 - Only Scrapy-Scraper has committed GitHub Actions CI workflows (`ci.yml`, `refresh.yml`); Scrapy-API, Scrapy-Dev, and Scrapy-Evals have none tracked.
 - Tailwind v4 is absent in all four repos (JavaScript repos use no Tailwind; Python repos have no JS/CSS).
