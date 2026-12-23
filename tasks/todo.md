@@ -1,3 +1,220 @@
+# Scrapy quality gates task checklist
+
+Follow the [implementation plan](plan.md#implementation-plan-for-scrapy-quality-gates) and [approved capability map](../QUALITY-GATES-CAPABILITY-MAP.md). Each repeated per-repo task is one independently verified change per listed repo. The issue tracks the rollout and this checklist records implementation tasks. [Scrapy-API #31](https://github.com/ScrapyInc/Scrapy-API/issues/31)
+
+## Task 01 — Publish the inventory
+
+> **Model:** `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | **Effort:** `high`
+> **Reason:** Read-only four-repo inventory scanning `git ls-files`, manifests, TS/Python configs, and CI workflows with explicit checklist criteria.
+
+**Dependencies** — None. **Scope** — Read-only. **Files** — None.
+
+Inspect tracked manifests, lockfiles, TS configs, Python package roots, Ruff and lint settings, hook configuration, CI, default branches, and source paths. Check Tailwind v4 and existing generated paths. Publish the inventory before the first installation or configuration edit.
+
+- [ ] Verify all four scopes against `git ls-files` and the relevant current configuration. Record existing CI and the scope of the new optional checks.
+
+## Task 02 — Resolve supported JavaScript tooling
+
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** Cross-repo npm peer-conflict diagnosis (ESLint 10 vs `eslint-plugin-import`, TypeScript 7.0.x project references vs `typescript-eslint`) and conditional GitHub `#31` blocker escalation require frontier diagnostic judgment.
+
+**Dependencies** — 01. **Scope** — S per repo. **Files** — `package.json`, `package-lock.json`, or the separately locked lint tool manifest and lockfile if required.
+
+Test peer compatibility first. Retain supported app build and test entry points. Resolve with a normal npm install and record exact compatible versions. Keep the existing application compiler unless the owner separately approves changing it.
+
+- [ ] Verify peer compatibility with `npm view <package>@<version> peerDependencies --json`, `npm ci`, and `npm ls eslint typescript typescript-eslint eslint-plugin-import`. Confirm `node --version` against each repo's supported runtime.
+- [ ] If supported configurations cannot run strict ESLint on Scrapy-Dev's real project references, report the blocked gate with attempted versions, commands, and diagnostics in #31. Continue with compatible tooling and preserve the application compiler.
+
+## Task 03 — Wire Scrapy-API language gates
+
+> **Model:** `claude-opus-5-5` | **Effort:** `high`
+> **Reason:** Multi-file ESLint 10 flat-config (`projectService: true` + 5 plugins), Biome, and Knip entry wiring across Fastify server, billing worker, scripts, and test suites in `Scrapy-API` requires Antigravity Opus precision without baseline debt suppression.
+
+**Dependencies** — 02. **Scope** — M. **Files** — `biome.jsonc`, existing `eslint.config.js`, new `eslint.config.mjs`, `knip.json`, and `package.json`.
+
+Wire all prescribed rules and scripts. Cover server, billing worker, documented npm commands, and all existing tests in the real framework configuration.
+
+- [ ] Verify `npm run lint`, `npx tsc --noEmit -p tsconfig.json`, `npm run deadcode`, `npm run check:all`, `npm test`, and `npm run build`. Confirm real dead code and disallowed rule examples fail.
+
+### Checkpoint A — First JavaScript end-to-end run
+
+- [ ] Confirm a supported tool installation and report exact diagnostics on the Scrapy-API path. Compare the effective rules with the JS spec before rolling the pattern into Scrapy-Dev.
+
+## Task 04 — Wire Scrapy-Dev language gates
+
+> **Model:** `claude-opus-5-5` | **Effort:** `high`
+> **Reason:** Two-slice `Scrapy-Dev` migration (Prettier/Oxlint removal to Biome with React/Vite/Astryx preservation and idempotency checks, TS 7.0.x project-reference `tsc -b --noEmit`, Knip across Vite/Vitest/`functions/`, and conditional ESLint blocker handling) requires Antigravity Opus reasoning depth.
+
+**Dependencies** — 02, 03. **Scope** — Two focused slices. **Files** — `biome.jsonc`, `package.json`, `package-lock.json`, `.prettierrc.json`, and `.oxlintrc.json` for the tool migration. Use `eslint.config.mjs`, `knip.json`, `package.json`, and a dedicated tooling tsconfig if needed for the remaining language gates.
+
+Apply the same rules and gate scripts using Vite, Vitest, references, generated assets, and serverless entry points. Preserve CSS and Astryx behavior.
+
+- [ ] Remove Prettier and Oxlint with their configs and update the npm lock. Run `npm run format` twice in a disposable checkout and verify stable output. Document format coverage for Markdown and `index.html`, and verify Biome still flags conditional Hooks and invalid React Refresh exports while permitting Vite's constant exports.
+- [ ] Verify `npm run lint`, `npx tsc -b --noEmit`, `npx knip`, `npm run check:all`, `npm test`, and `npm run build`. Prove the typecheck hits referenced source and framework entries avoid false positives.
+- [ ] If strict ESLint is blocked, verify Biome, application typecheck, Knip, tests, and build independently. Carry the blocked ESLint status into the hook and CI tasks and leave its verification open. Advance to the Python phase after verifying the supported JS/TS work.
+
+## Task 05 — Wire Scrapy-Evals language gates
+
+> **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `medium`
+> **Reason:** Full pip-to-`uv.lock` Hatchling migration, strict Ruff/Pyright/Vulture/build configuration, setup-doc updates, and fresh Windows/Linux Python 3.12 verification in `Scrapy-Evals`.
+
+**Dependencies** — 04 with a Scrapy-Dev ESLint compatibility block recorded if applicable. **Scope** — M. **Files** — `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, and the Evals setup instructions and any pip-based install entry points.
+
+Migrate the Python 3.12 Hatchling project to uv. Add the Python quality tools, `build`, and Hatchling to the existing dev extra. Apply the strict rules, project imports, and test assertion exception. Generate `uv.lock` with a pinned uv release and use `uv sync --locked --extra dev` locally and in CI. Update the Evals setup instructions for uv.
+
+- [ ] Verify `uv lock --check`, `uv sync --locked --extra dev`, `uv pip check`, and the installed `scrapy-evals` entry point from fresh Windows and Linux Python 3.12 environments.
+- [ ] Run the Ruff, Pyright, Vulture, pytest, and package build commands from the [Python spec](../SPEC-python-quality.md) in the locked uv environment. Report any skipped database coverage.
+
+## Task 06 — Wire Scrapy-Scraper language gates
+
+> **Model:** `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | **Effort:** `high`
+> **Reason:** Localized `pyproject.toml`, `uv.lock`, and `pyrightconfig.json` update inside `Scrapy-Scraper/services/ingestor` following existing uv conventions.
+
+**Dependencies** — 04 with a Scrapy-Dev ESLint compatibility block recorded if applicable. **Scope** — M. **Files** — `services/ingestor/pyproject.toml`, `services/ingestor/uv.lock`, and `services/ingestor/pyrightconfig.json`.
+
+Add the Python tools to the nested UV package and preserve existing environment and first-party import settings. Validate strict checks from the package root.
+
+- [ ] From `services/ingestor`, verify `uv sync --locked --extra dev`, then `uv run --locked --extra dev ruff check .`, `uv run --locked --extra dev ruff format --check .`, `uv run --locked --extra dev pyright`, `uv run --locked --extra dev vulture . --min-confidence 80`, and `uv run --locked --extra dev pytest`.
+
+### Checkpoint B — Language checks before integration
+
+- [ ] Verify each repo's check commands under a clean dependency install. Capture per-tool findings and confirm a positive violation fixture for both stacks. Review any incompatible dependencies or application regressions before connecting the checks.
+
+## Task 07 — Prove the source checker contract
+
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** Shared four-repo zero-comments scanner requiring lexical-context-safe `ts.createScanner` (regex, nested templates, JSX, shebangs), Python `tokenize`+`ast` docstrings, staged-index/`git ls-files -z` handling, and fail-closed edge-case tests demands frontier compiler-API accuracy (`gpt-6.2-sol`, `high`).
+
+**Dependencies** — 05, 06. **Scope** — M. **Files** — `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, and a checker-specific test or disposable fixture.
+
+Implement the shared scanner contract. Verify syntax-aware detection for JS/TS and Python, both invocation modes, tracked-file path enumeration, stable diagnostics, and fail-closed errors for files that cannot be checked.
+
+- [ ] Verify an inside-source comment plus URL reports just the comment with code `1`, while the outside-source comment produces no diagnostic and code `0`. Exercise regex, JSX, template, Python docstring and encoding cases, tracked-only scans, and paths with spaces.
+
+## Task 08 — Integrate the checker into each repo
+
+> **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `medium`
+> **Reason:** Four-repo standalone rollout of `no-src-comments`, locked Node tooling bootstrapping in Python-only repos, nested interpreter wiring, and multi-language fixture verification/cleanup.
+
+**Dependencies** — 07. **Scope** — M per repo. **Files** — `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, and Node tooling manifest and lockfile as applicable.
+
+Give each Git repo a runnable scanner without relying on a sibling checkout. Keep the entry point and output consistent and provision the required interpreter for its actual source types.
+
+- [ ] Run `node scripts/no-src-comments.mjs --all` from all four Git roots and both requested fixtures in each applicable language. Confirm the Python-only repos bootstrap Node tooling from their own lockfiles. Remove the fixtures.
+
+## Task 09 — Install and verify Lefthook
+
+> **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `high`
+> **Reason:** Four-repo Lefthook setup with parallel groups, mutator-before-reader serialization, unstaged-hunk preservation on partially staged files, nested `services/ingestor` path translation, and ~5s timing benchmarks.
+
+**Dependencies** — 08. **Scope** — S per repo. **Files** — `lefthook.yml` and a narrowly scoped helper only if staged handling requires it.
+
+Wire the applicable staged jobs. Keep independent groups parallel and overlapping fixers and readers ordered. Read the staged view for final decisions and preserve unstaged content.
+
+- [ ] Verify `npx lefthook install` and `npx lefthook run pre-commit`. Inspect `git diff --cached` and `git diff` after clean, rejected, or partially staged fixtures to prove safe auto-fixing and reporting.
+- [ ] Time a representative small staged change in each repo. Record total and per-job durations, including ESLint or Pyright where applicable. Report runs above the roughly five-second target and identify the slow jobs. Let the checks finish.
+
+### Checkpoint C — Staged enforcement
+
+- [ ] Confirm a rejected staged commit, a clean passing staged run, correct filtering, exact comment diagnostics, and unchanged unrelated unstaged work.
+
+## Task 10a — Author quality-check workflows
+
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** Local workflow authoring across four repos, including 40-char Action SHA pinning, `actionlint`, and committed Opengrep rules per stack, needs frontier CI and SAST-rule accuracy.
+
+**Dependencies** — 09. **Scope** — M per repo. **Files** — `.github/workflows/quality-gates.yml`, repo-local Opengrep rules, and the existing setup action only if reuse requires a scoped change.
+
+Create the appropriate language, dependency-audit, SAST, comment, and PR-only diff-integrity jobs. Add separate PR test and build jobs in Scrapy-API, Scrapy-Dev, and Scrapy-Evals. Pin setup tools, pip-audit, Opengrep, and a reviewed Orin revision. Preserve existing workflows and use the correct package roots, PR base, and head. Configure concurrency, 15-minute job timeouts, and lockfile-keyed npm and uv caches in the workflow files.
+
+- [ ] Review all external `uses:` references used by the new workflows, including external calls inside repo-local actions. Verify each uses a full 40-character commit SHA from the upstream repository and document its release tag when available.
+- [ ] Set workflow-level concurrency per the [CI spec](../SPEC-ci-enforcement.md) so a newer run cancels the older run for the same PR, while each push to `main` can finish.
+- [ ] Set `timeout-minutes: 15` on every new job and verify the job definitions.
+- [ ] Configure npm and uv download caches using the lockfile paths in the [CI spec](../SPEC-ci-enforcement.md).
+- [ ] Run pinned `actionlint` from all four Git roots. Add an optional workflow lint job in Scrapy-API, Scrapy-Dev, and Scrapy-Evals, and verify Scrapy-Scraper's existing invocation covers its new workflow.
+- [ ] Commit reviewed Opengrep rules for each repo's frameworks, with cross-file analysis enabled for the specified taint flows.
+- [ ] Wire the PR-only Orin diff-integrity job, dependency-audit jobs, source-comment job, and the Scrapy-API, Scrapy-Dev, and Scrapy-Evals test and build jobs. Confirm push and `pull_request` triggers.
+
+## Task 10b — Verify Scrapy-API and Scrapy-Dev CI
+
+> **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `high`
+> **Reason:** Live Scrapy-API and Scrapy-Dev verification of cache reuse, `npm audit`, Orin diffs, concurrency cancellation, Opengrep fixtures, and PR test/build jobs.
+
+**Dependencies** — 10a. **Scope** — M per JS repo. **Files** — None, except disposable verification fixtures that must be removed.
+
+Exercise the authored workflows in Scrapy-API and Scrapy-Dev. Keep findings visible and optional for merging.
+
+- [ ] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`.
+- [ ] Record any run that reaches the 15-minute cap.
+- [ ] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs.
+- [ ] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes.
+- [ ] Inspect check results for a suppression diff and a weakened-configuration diff.
+- [ ] Verify `npm audit --audit-level=high` in both npm repos. Verify that findings fail the audit job and its result appears as an optional PR status.
+- [ ] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the JS/TS stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable.
+- [ ] Verify PR test and build jobs from clean locked environments. Record test totals and failures. Confirm successful builds produce the expected outputs.
+
+## Task 10c — Verify Scrapy-Evals and Scrapy-Scraper CI
+
+> **Model:** `opencode/deepseek-v4.1-flash-free` | **Effort:** `high`
+> **Fallback Model:** `google/gemini-3.1-pro-preview` | **Effort:** `high`
+> **Reason:** Live Scrapy-Evals and Scrapy-Scraper verification of uv cache reuse, `pip-audit`, Orin diffs, concurrency cancellation, Opengrep fixtures, and existing scraper test/build coverage.
+
+**Dependencies** — 10a. **Scope** — M per Python repo. **Files** — None, except disposable verification fixtures that must be removed.
+
+Exercise the authored workflows in Scrapy-Evals and Scrapy-Scraper. Keep findings visible and optional for merging. Use Scrapy-Scraper's existing PR workflow for its test and build coverage.
+
+- [ ] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`.
+- [ ] Record any run that reaches the 15-minute cap.
+- [ ] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs.
+- [ ] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes. Confirm Scrapy-Scraper's existing invocation covers the new workflow.
+- [ ] Inspect check results for a suppression diff and a weakened-configuration diff.
+- [ ] Verify `pip-audit` against each Python repo's locked dependency set as specified in the [CI spec](../SPEC-ci-enforcement.md). Verify that findings fail the audit job and its result appears as an optional PR status.
+- [ ] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the Python stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable.
+- [ ] Verify Scrapy-Evals PR test and build jobs from a clean locked environment. Record test totals, failures, and skips. Confirm successful builds produce the expected outputs and Scrapy-Scraper retains its existing PR test and build coverage.
+
+## Task 11 — Verify optional PR checks
+
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** Live passing and failing disposable PR runs across all four GitHub repositories via `gh pr checks` with authentic optional-status verification and clean PR closure.
+
+**Dependencies** — 10b, 10c. **Scope** — GitHub Actions verification in all four repos. **Files** — None.
+
+Exercise the workflows with passing and failing PR runs. Verify that each quality check reports as an optional status with the expected result.
+
+- [ ] Use `gh pr checks <number> --repo ScrapyInc/<repo>` and the Actions run output to verify an actual passing check and a visible failing check in each repo. Close disposable PRs after collecting evidence.
+
+## Task 12 — Verify the local Antigravity hook
+
+> **Model:** `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | **Effort:** `low`
+> **Reason:** XS workspace-local `.agents/hooks.json` verification using explicit PowerShell assertions and synthetic allow/deny cases from `SPEC-antigravity-hook.md`.
+
+**Dependencies** — 09. **Scope** — XS, workspace-local. **Files** — Workspace `.agents/hooks.json` only if verification finds a defect.
+
+Validate the existing matcher, Windows command path, and Antigravity provider. Preserve other local hooks.
+
+- [ ] Parse the local JSON, check that the script exists, and verify safe allowed and blocked examples with a synthetic target. Confirm no Git repository contains a new user-specific config.
+
+### Checkpoint D — CI and local policy
+
+- [ ] Verify optional status reporting on GitHub in all four repos and verify the local Antigravity hook. Inspect existing workflows for collateral changes.
+
+## Task 13 — Run the verification matrix
+
+> **Model:** `gpt-6.2-sol` | **Effort:** `high`
+> **Reason:** End-to-end four-repo re-execution and exact verification matrix compilation across all local, SAST, audit, diff-gate, test, build, and CI checks.
+
+**Dependencies** — 10a, 10b, 10c, and 12 to gather results, 11 for rollout completion. **Scope** — Reporting. **Files** — Quality-gates verification record in the issue or linked implementation PRs.
+
+Capture exact commands, output, exit codes, clean checks, pre-existing violations per tool and repository, and verification blockers. Include Lefthook results and timings, the two temporary fixture results and cleanup, Biome, ESLint, the actual TypeScript project check, Knip, Ruff lint and format, Pyright, Vulture, dependency audits, Opengrep, tracked source-comments, the PR diff gate, and PR test and build results.
+
+- [ ] Re-run the [module verification commands](../QUALITY-GATES-CAPABILITY-MAP.md) and existing regression checks. Confirm optional CI reporting in all four repos and fixture cleanup before declaring the rollout complete.
+
+---
+
 # Parallel hybrid name search checklist
 
 Use the [implementation plan](plan.md) for architecture and tradeoffs. Run commands from Scrapy-API with Node 24. For every task run npm run typecheck and npm run build, then verify the stated behavior at runtime.
