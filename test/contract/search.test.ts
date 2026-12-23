@@ -13,10 +13,12 @@ import { matchesStoredCandidate } from '../../src/search/candidates.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import { createGeminiQueryEmbedder } from '../../src/search/query-embedder.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
+import { createCohereReranker } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
 import { createSemanticSearch } from '../../src/search/semantic-search.ts';
 
 const NOW = new Date('2026-10-31T12:00:00.000Z');
+const cohereConfig = { model: 'rerank-v5.0-fast', apiKey: 'test-rerank-key', timeoutMs: 5_000 };
 
 function config(): AppConfig {
   return createTestConfig({ logLevel: 'info' });
@@ -162,13 +164,14 @@ for (const keywordFirst of [true, false]) {
               return [];
             },
           }]]),
-          async rerank(query, passages) {
+          rerank: createCohereReranker(cohereConfig, async (_url, init) => {
             assert.equal(activeSnapshots, 0);
+            const { query, documents } = JSON.parse(String(init?.body));
             assert.match(query, /Alternative wording: milk/);
-            assert.deepEqual(passages, ['oat milk', 'barista drink']);
+            assert.deepEqual(documents, ['oat milk', 'barista drink']);
             events.push('rerank');
-            return [1, 3];
-          },
+            return Response.json({ results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.2 }] });
+          }),
         }),
       },
     });
@@ -204,7 +207,7 @@ for (const keywordFirst of [true, false]) {
       assert.equal(result.statusCode, 200, result.body);
       assert.deepEqual(events.slice(-2), ['live:milk', 'rerank']);
       assert.deepEqual(result.json().map(({ itemCode, score }: { itemCode: string; score: number }) => [itemCode, score]), [
-        ['second', 3], ['0123', 1],
+        ['second', 0.9], ['0123', 0.2],
       ]);
       assert.equal(snapshots, 2);
     } finally {
@@ -395,7 +398,7 @@ test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT pr
       hybridSearch: createHybridSearch({
         catalog, logger, chainCap: 6, rerankCap: 60, resultLimit: 2,
         async searchVectors() { return [{ documentId: '2', similarity: 0.91 }]; },
-        async rerank() { throw new Error('Reranker failed (nvidia/nemotron-3.5-rerank-1b): HTTP 404'); },
+        rerank: createCohereReranker(cohereConfig, async () => new Response(null, { status: 429 })),
       }),
     },
   });
@@ -418,7 +421,7 @@ test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT pr
   assert.equal(fallbackWarn.meta.fallbackResultCount, 2);
   assert.deepEqual(fallbackWarn.meta.err, {
     name: 'Error',
-    message: 'Reranker failed (nvidia/nemotron-3.5-rerank-1b): HTTP 404',
+    message: 'Cohere reranker failed (rerank-v5.0-fast): HTTP 429',
   });
 
   const searchLog = memory.records.find((record) => record.message === 'search');

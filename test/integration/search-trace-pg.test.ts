@@ -162,7 +162,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     ...baseEnv,
     EMBEDDING_API_KEY: SECRETS.embeddingApiKey,
     RERANK_API_KEY: SECRETS.rerankApiKey,
-    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    RERANK_MODEL: 'rerank-v5.0-fast',
     EMBEDDING_MODEL: 'gemini-embedding-2',
     EMBEDDING_DIMENSIONS: '1536',
     ZILLIZ_URI: 'https://127.0.0.1:4443',
@@ -176,12 +176,12 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
   const disabledSemanticConfig = loadConfig({
     ...baseEnv,
     RERANK_API_KEY: SECRETS.rerankApiKey,
-    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    RERANK_MODEL: 'rerank-v5.0-fast',
   });
   const disabledTraceConfigSnapshot = buildSearchTraceConfigSnapshot(disabledSemanticConfig);
   assert.equal(disabledTraceConfigSnapshot.embeddingModel, null);
   assert.equal(disabledTraceConfigSnapshot.vectorDimensions, null);
-  assert.equal(disabledTraceConfigSnapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+  assert.equal(disabledTraceConfigSnapshot.rerankModel, 'rerank-v5.0-fast');
 
   const markets = createMarketRegistry([
     { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
@@ -510,7 +510,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     assert.equal(disabledRow.status, 'ok');
     assert.equal(disabledRow.config_snapshot.embeddingModel, null);
     assert.equal(disabledRow.config_snapshot.vectorDimensions, null);
-    assert.equal(disabledRow.config_snapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+    assert.equal(disabledRow.config_snapshot.rerankModel, 'rerank-v5.0-fast');
     assert.deepEqual(disabledRow.stage_outputs.vectorRawHits, []);
     assert.deepEqual(disabledRow.stage_outputs.vectorResolved, []);
     assertTraceRedacted('disabled semantic trace row', disabledRow);

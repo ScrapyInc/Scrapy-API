@@ -2,32 +2,31 @@ import { compareSourceRows, type RerankRow } from './fusion.ts';
 import type { SearchQuery } from './rank.ts';
 import { toSearchResult, type SearchResult } from './row-result.ts';
 
-const MAX_PASSAGES = 512;
+const COHERE_RERANK_URL = 'https://api.cohere.com/v2/rerank';
+const COHERE_BATCH_SIZE = 1_000;
 export type Reranker = (query: string, passages: readonly string[]) => Promise<readonly number[]>;
 
-export function createNvidiaReranker(
+export function createCohereReranker(
   config: { model: string; apiKey: string; timeoutMs: number },
   request: typeof fetch = fetch,
 ): Reranker {
-  if (!/^nvidia\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.model)) throw new Error('Invalid NVIDIA reranker model');
-  const endpoint = `https://ai.api.nvidia.com/v1/retrieval/${config.model}/reranking`;
   return async (query, passages) => {
     const signal = AbortSignal.timeout(config.timeoutMs);
     const scores: number[] = [];
-    for (let offset = 0; offset < passages.length; offset += MAX_PASSAGES) {
-      const batch = passages.slice(offset, offset + MAX_PASSAGES);
-      const response = await request(endpoint, {
+    for (let offset = 0; offset < passages.length; offset += COHERE_BATCH_SIZE) {
+      const documents = passages.slice(offset, offset + COHERE_BATCH_SIZE);
+      const response = await request(COHERE_RERANK_URL, {
         method: 'POST',
         headers: { authorization: `Bearer ${config.apiKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: config.model, query: { text: query }, passages: batch.map((text) => ({ text })) }),
+        body: JSON.stringify({ model: config.model, query, documents }),
         redirect: 'error',
         signal,
       });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`Reranker failed (${config.model}): HTTP ${response.status}`);
+        throw new Error(`Cohere reranker failed (${config.model}): HTTP ${response.status}`);
       }
-      scores.push(...readScores(await response.json(), batch.length));
+      scores.push(...readScores(await response.json(), documents.length));
     }
     return scores;
   };
@@ -61,16 +60,16 @@ export async function rerankProducts(
 }
 
 function readScores(response: unknown, count: number): number[] {
-  const rankings = response && typeof response === 'object' && 'rankings' in response ? response.rankings : undefined;
-  if (!Array.isArray(rankings) || rankings.length !== count) throw new Error('Invalid NVIDIA reranker response');
+  const results = response && typeof response === 'object' && 'results' in response ? response.results : undefined;
+  if (!Array.isArray(results) || results.length !== count) throw new Error('Invalid Cohere reranker response');
   const scores = new Map<number, number>();
-  for (const entry of rankings) {
-    const { index, logit } = entry ?? {};
+  for (const entry of results) {
+    const { index, relevance_score: relevanceScore } = entry ?? {};
     if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count ||
-      scores.has(index) || typeof logit !== 'number' || !Number.isFinite(logit)) {
-      throw new Error('Invalid NVIDIA reranker response');
+      scores.has(index) || typeof relevanceScore !== 'number' || !Number.isFinite(relevanceScore)) {
+      throw new Error('Invalid Cohere reranker response');
     }
-    scores.set(index, logit);
+    scores.set(index, relevanceScore);
   }
   return Array.from({ length: count }, (_, index) => scores.get(index)!);
 }

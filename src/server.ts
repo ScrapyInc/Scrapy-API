@@ -13,7 +13,7 @@ import { PgServiceStore } from './db/service/store.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createHybridSearch } from './search/hybrid-search.ts';
 import { createGeminiQueryEmbedder } from './search/query-embedder.ts';
-import { createNvidiaReranker } from './search/rerank.ts';
+import { createCohereReranker } from './search/rerank.ts';
 import { createSemanticSearch } from './search/semantic-search.ts';
 import { createPgSearchTraceSink } from './search/trace-sink.ts';
 
@@ -72,7 +72,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
   const hybridSearch = config.reranker ? createHybridSearch({
     catalog, logger, chainCap: config.chainShortlistCap, rerankCap: config.rerankLenCap,
     resultLimit: config.rerankResultLimit,
-    rerank: createNvidiaReranker(config.reranker),
+    rerank: createCohereReranker(config.reranker),
     onTiming: (event) => logger.debug('search timing', { ...event }),
     searchVectors: semanticSearch && embedQuery
       ? createSemanticSearch(semanticSearch, embedQuery, fetch, (event) => {

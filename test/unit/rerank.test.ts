@@ -1,39 +1,45 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createNvidiaReranker, rerankProducts } from '../../src/search/rerank.ts';
+import { createCohereReranker, rerankProducts } from '../../src/search/rerank.ts';
 
 const RERANK_KEY = 'fixture-reranker-key-a1b2c3';
 const EMBEDDING_KEY = 'fixture-embedding-key-d4e5f6';
-const config = { model: 'nvidia/nemotron-3.5-rerank-1b', apiKey: RERANK_KEY, timeoutMs: 500 };
+const config = { model: 'rerank-v5.0-fast', apiKey: RERANK_KEY, timeoutMs: 500 };
 
-test('NVIDIA receives the selected model and remaps unordered scores to the submitted rows', async () => {
-  const rerank = createNvidiaReranker(config, async (url, init) => {
-    assert.equal(String(url), 'https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-1b/reranking');
+test('Cohere receives the entire shortlist and maps ranked scores back to the submitted rows', async () => {
+  const rerank = createCohereReranker(config, async (url, init) => {
+    assert.equal(String(url), 'https://api.cohere.com/v2/rerank');
+    assert.equal(init?.method, 'POST');
+    assert.equal(init?.redirect, 'error');
     assert.deepEqual(init?.headers, { authorization: `Bearer ${RERANK_KEY}`, 'content-type': 'application/json' });
-    const body = JSON.parse(String(init?.body));
-    assert.equal(body.model, config.model);
-    assert.deepEqual(body.query, { text: 'OTLY BRST 1L' });
-    assert.deepEqual(body.passages, [{ text: 'Barista oat milk 1L' }, { text: 'Oat milk 500 ml' }]);
-    return Response.json({ rankings: [{ index: 1, logit: 2 }, { index: 0, logit: -1 }] });
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      model: config.model,
+      query: 'OTLY BRST 1L',
+      documents: ['Barista oat milk 1L', 'Oat milk 500 ml'],
+    });
+    return Response.json({ results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }] });
   });
-  assert.deepEqual(await rerank('OTLY BRST 1L', ['Barista oat milk 1L', 'Oat milk 500 ml']), [-1, 2]);
+  assert.deepEqual(await rerank('OTLY BRST 1L', ['Barista oat milk 1L', 'Oat milk 500 ml']), [0.1, 0.9]);
 });
 
-test('only the reranker apiKey is sent to NVIDIA; the embedding key never appears', async () => {
-  const rerank = createNvidiaReranker(config, async (_url, init) => {
+test('only the reranker API key is sent to Cohere', async () => {
+  const rerank = createCohereReranker(config, async (_url, init) => {
     const serialized = JSON.stringify({ headers: init?.headers, body: init?.body });
     assert.equal(serialized.includes(RERANK_KEY), true);
     assert.equal(serialized.includes(EMBEDDING_KEY), false);
-    return Response.json({ rankings: [{ index: 0, logit: 1 }] });
+    return Response.json({ results: [{ index: 0, relevance_score: 1 }] });
   });
   await rerank('oat milk', ['Oat milk 500 ml']);
 });
 
-test('NVIDIA response with a missing or repeated passage index fails', async () => {
-  const rerank = createNvidiaReranker(config, async () =>
-    Response.json({ rankings: [{ index: 0, logit: 1 }, { index: 0, logit: 2 }] }));
-  await assert.rejects(rerank('oat milk', ['first', 'second']), /Invalid NVIDIA reranker response/);
+test('Cohere responses with missing or repeated document indexes fail', async () => {
+  const first = { index: 0, relevance_score: 0.9 };
+  const repeated = { index: 0, relevance_score: 0.1 };
+  for (const results of [[first], [first, repeated]]) {
+    const rerank = createCohereReranker(config, async () => Response.json({ results }));
+    await assert.rejects(rerank('oat milk', ['first', 'second']), /Invalid Cohere reranker response/);
+  }
 });
 
 test('final reranking keeps the winning source row and its own price', async () => {

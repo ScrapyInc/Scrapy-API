@@ -475,7 +475,7 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
       return [{ documentId: 'doc-1', similarity: 0.77 }];
     },
     async rerank() {
-      throw new Error('NVIDIA reranker (nvidia/test) returned HTTP 404');
+      throw new Error('Cohere reranker failed (rerank-v5.0-fast): HTTP 404');
     },
   });
 
@@ -499,7 +499,7 @@ const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
   vectorTopK: 100,
   similarityThreshold: 0.45,
   zillizCollection: 'products_v1',
-  rerankModel: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+  rerankModel: 'rerank-v5.0-fast',
 };
 
 function makeCatalog(rows: StoredProduct[], fail = false) {
@@ -575,7 +575,7 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
     EMBEDDING_MODEL: 'gemini-embedding-2',
     EMBEDDING_DIMENSIONS: '1536',
-    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    RERANK_MODEL: 'rerank-v5.0-fast',
     ZILLIZ_URI: 'https://cluster.example',
     ZILLIZ_TOKEN: TRACE_SECRETS.zillizToken,
     ZILLIZ_COLLECTION: 'products_v1',
@@ -659,13 +659,13 @@ test('disabled semantic traces capture null vectorDimensions', async () => {
   const config = loadConfig({
     ...traceConfigBaseEnv(),
     RERANK_API_KEY: TRACE_SECRETS.rerankApiKey,
-    RERANK_MODEL: 'nvidia/llama-3.2-nv-rerankqa-1b-v2',
+    RERANK_MODEL: 'rerank-v5.0-fast',
   });
   assert.equal(config.semanticSearch, undefined);
   const snapshot = buildSearchTraceConfigSnapshot(config);
   assert.equal(snapshot.embeddingModel, null);
   assert.equal(snapshot.vectorDimensions, null);
-  assert.equal(snapshot.rerankModel, 'nvidia/llama-3.2-nv-rerankqa-1b-v2');
+  assert.equal(snapshot.rerankModel, 'rerank-v5.0-fast');
 
   const markets = createMarketRegistry([
     { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
