@@ -259,6 +259,22 @@ Independent log samples matched the Wave 10 baselines: API Biome 753 errors and 
 
 Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Task 13 still has to re-run the module verification commands and compile the final matrix.
 
+### Wave 12 verification
+
+Task 13 compiled the verification matrix and posted it to [Scrapy-API #31](https://github.com/ScrapyInc/Scrapy-API/issues/31#issuecomment-8014824166). There was no `qg/t13-matrix` code branch to merge. HQ SHAs stayed Scrapy-API `fc99c53`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Independent Wave Gate 12 re-runs matched the posted matrix. Temporary comment fixtures and isolated clones were removed. HQ worktrees stayed clean.
+
+| Check | Independent result |
+| --- | --- |
+| Scrapy-API JS | Biome 759 errors, 5 warnings, 2 infos, exit 1. ESLint 3356 problems, exit 1. Typecheck and build exit 0. Knip 2 unused devDependencies, 32 unused exports, 46 unused exported types, exit 1. `npm audit --audit-level=high` exit 0 with 8 moderate findings. Unit tests 507 passed. Contract tests remain covered by Wave 11 CI because local Docker is stopped. |
+| Scrapy-Dev JS | Biome 109 errors, 8 warnings, 1 info, exit 1. `tsc -b --noEmit` exit 0. Knip 1 unused devDependency, 8 unused exports, 16 unused exported types, exit 1. Audit exit 1 with 7 high and 1 critical. Tests 170 passed. Build succeeded with the existing >500 kB chunk warning. Strict ESLint remains blocked: `eslint` is not installed and TypeScript is 7.0.2. |
+| Scrapy-Evals Python | Locked sync of 39 packages succeeded. Ruff 46 errors, exit 1. Format exit 0. Pyright 567 errors, exit 1. Vulture 5 findings, exit 3. `pip-audit` found no known vulnerabilities. Tests 134 passed, 3 skipped. Wheel and sdist built. |
+| Scrapy-Scraper Python | Locked sync of 33 packages with `dev` and `probe` succeeded. Ruff 129 errors, exit 1. Format exit 0. Pyright 5528 errors with `--extra probe`, exit 1. Vulture 4 findings, exit 3. `pip-audit` found no known vulnerabilities. Local unit tests 525 passed, 13 failed. Wheel and sdist built. Existing CI `verify` still fails at baseline Ruff. |
+| Source comments | `--all` exit 1 in all four repos: API 232, Dev 89, Evals 65, Scraper 157. Inside-`src/` fixtures exited 1 with the expected diagnostic. Outside-`src/` fixtures exited 0. Fixtures were deleted. |
+| Lefthook | Isolated clones used Lefthook 2.3.3. Clean staged files passed. Comment fixtures failed with the prescribed `fail_text`. Independent clean times: API 10.63s, Dev 2.39s, Evals 3.17s, Scraper 2.31s. API remains above the ~5s target because of ESLint. |
+| CI and hook | Wave 11 closed PRs still show optional passing and failing quality checks, and `gh pr checks --required` still reports no required checks. The workspace hook still allows README, `.env.example`, and `git status`, and denies synthetic `.env` paths without reading a real environment file. |
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Evals still skips 3 Postgres tests without `EVALS_TEST_DATABASE_URL`. Baseline language, comment, audit, and SAST debt stays visible. HQ is not merged to `main`.
+
 ---
 
 # Parallel hybrid name search

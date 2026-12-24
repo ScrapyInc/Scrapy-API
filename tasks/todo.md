@@ -214,7 +214,7 @@ Validate the existing matcher, Windows command path, and Antigravity provider. P
 
 Capture exact commands, output, exit codes, clean checks, pre-existing violations per tool and repository, and verification blockers. Include Lefthook results and timings, the two temporary fixture results and cleanup, Biome, ESLint, the actual TypeScript project check, Knip, Ruff lint and format, Pyright, Vulture, dependency audits, Opengrep, tracked source-comments, the PR diff gate, and PR test and build results.
 
-- [ ] Re-run the [module verification commands](../QUALITY-GATES-CAPABILITY-MAP.md) and existing regression checks. Confirm optional CI reporting in all four repos and fixture cleanup before declaring the rollout complete.
+- [x] Re-run the [module verification commands](../QUALITY-GATES-CAPABILITY-MAP.md) and existing regression checks. Confirm optional CI reporting in all four repos and fixture cleanup before declaring the rollout complete. See the [Wave 12 verification record](plan.md#wave-12-verification) and the [Task 13 matrix in #31](https://github.com/ScrapyInc/Scrapy-API/issues/31#issuecomment-8014824166).
 
 ---
 
