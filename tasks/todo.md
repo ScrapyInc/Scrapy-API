@@ -188,7 +188,7 @@ Exercise the authored workflows in Scrapy-Evals and Scrapy-Scraper. Keep finding
 
 Exercise the workflows with passing and failing PR runs. Verify that each quality check reports as an optional status with the expected result.
 
-- [ ] Use `gh pr checks <number> --repo ScrapyInc/<repo>` and the Actions run output to verify an actual passing check and a visible failing check in each repo. Close disposable PRs after collecting evidence.
+- [x] Use `gh pr checks <number> --repo ScrapyInc/<repo>` and the Actions run output to verify an actual passing check and a visible failing check in each repo. Close disposable PRs after collecting evidence. API #38, Dev #12, Evals #6, and Scraper #15 each showed passing and failing optional quality checks. `gh pr checks --required` reported no required checks. The PRs were closed without merge. See the [Wave 11 verification record](plan.md#wave-11-verification).
 
 ## Task 12 — Verify the local Antigravity hook
 
@@ -203,7 +203,7 @@ Validate the existing matcher, Windows command path, and Antigravity provider. P
 
 ### Checkpoint D — CI and local policy
 
-- [ ] Verify optional status reporting on GitHub in all four repos and verify the local Antigravity hook. Inspect existing workflows for collateral changes.
+- [x] Verify optional status reporting on GitHub in all four repos and verify the local Antigravity hook. Inspect existing workflows for collateral changes. Wave 11 confirmed optional passing and failing statuses. Wave 9 recorded the local hook. Existing Scraper CI remained in place.
 
 ## Task 13 — Run the verification matrix
 

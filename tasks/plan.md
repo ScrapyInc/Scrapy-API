@@ -242,7 +242,22 @@ Tasks 10b and 10c exercised the authored workflows on disposable PRs. HQ SHAs st
 | Tests and builds | API 193 contract + 507 unit with disposable Postgres and Redis. Dev 170 tests. Evals 134 passed, 3 skipped without `EVALS_TEST_DATABASE_URL`. API, Dev, and Evals builds succeeded. Scraper `ci.yml` still contains Actionlint, Ruff, config validation, Postgres tests, and distribution build, and currently stops at baseline Ruff. |
 | Baseline language/comments | API and Dev `quality-js` and both JS/Python `quality-source-comments` jobs fail on existing debt. Evals `quality-python`: Ruff 46, Pyright 567, Vulture exit 3. Scraper `quality-python`: Ruff 129, Pyright 5528, Vulture exit 3. |
 
-Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Optional status reporting across all four repos remains Task 11.
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Optional status reporting across all four repos was verified in Task 11.
+
+### Wave 11 verification
+
+Task 11 opened disposable draft PRs from the HQ SHAs: Scrapy-API `4af4b6d`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Each PR reported at least one passing quality check and at least one failing quality check. `gh pr checks --required` exited 1 with `no required checks reported`. The PRs were closed without merge and the disposable branches were deleted.
+
+| Repo | PR | Run | Passing quality checks | Failing quality checks |
+| --- | --- | --- | --- | --- |
+| Scrapy-API | [#38](https://github.com/ScrapyInc/Scrapy-API/pull/38) | [51471113147](https://github.com/ScrapyInc/Scrapy-API/actions/runs/51471113147) | `quality-build`, `quality-dependency-audit`, `quality-sast`, `quality-test`, `quality-workflow-lint` | `quality-diff-integrity`, `quality-js`, `quality-source-comments` |
+| Scrapy-Dev | [#12](https://github.com/ScrapyInc/Scrapy-Dev/pull/12) | [51471117682](https://github.com/ScrapyInc/Scrapy-Dev/actions/runs/51471117682) | `quality-build`, `quality-test`, `quality-workflow-lint` | `quality-dependency-audit`, `quality-diff-integrity`, `quality-js`, `quality-sast`, `quality-source-comments` |
+| Scrapy-Evals | [#6](https://github.com/ScrapyInc/Scrapy-Evals/pull/6) | [51471117997](https://github.com/ScrapyInc/Scrapy-Evals/actions/runs/51471117997) | `quality-build`, `quality-dependency-audit`, `quality-sast`, `quality-test`, `quality-workflow-lint` | `quality-diff-integrity`, `quality-python`, `quality-source-comments` |
+| Scrapy-Scraper | [#15](https://github.com/ScrapyInc/Scrapy-Scraper/pull/15) | [51471113499](https://github.com/ScrapyInc/Scrapy-Scraper/actions/runs/51471113499) | `quality-dependency-audit`, `quality-sast` | `quality-diff-integrity`, `quality-python`, `quality-source-comments` |
+
+Independent log samples matched the Wave 10 baselines: API Biome 753 errors and ESLint 3356 problems; Dev SAST still reports `functions/api-proxy.ts`; Evals tests 134 passed and 3 skipped; Evals Ruff 46 / Pyright 567 / Vulture exit 3; Scraper Ruff 129 / Pyright 5528 / Vulture exit 3; Scraper SAST `no findings`. Scraper's existing `verify` job still fails on both the branch push and the PR. Dev also showed the unrelated `Cloudflare Pages` check as pass.
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Task 13 still has to re-run the module verification commands and compile the final matrix.
 
 ---
 
