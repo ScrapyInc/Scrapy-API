@@ -3,15 +3,21 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ConfigError, loadConfig } from '../config.ts';
 import { createServicePool } from '../db/pool.ts';
-import { PgPaddleStore, type PaddleStore } from '../db/service/paddle-store.ts';
-import type { PaddleEnvironment, PaddleEventInboxRow } from '../db/service/types.ts';
+import { type PaddleStore, PgPaddleStore } from '../db/service/paddle-store.ts';
+import type {
+  PaddleEnvironment,
+  PaddleEventInboxRow,
+} from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import { createLoggerFactory } from '../logger/factory.ts';
 import { createConsoleTransport } from '../logger/transports/console.ts';
 import type { Logger } from '../logger/types.ts';
 import { PaddleHttpError } from './paddle-http.ts';
 import { requirePaddleEnvironment } from './paddle-prices.ts';
-import { createPaddleProjector, PaddleProjectionConflictError } from './paddle-projection.ts';
+import {
+  createPaddleProjector,
+  PaddleProjectionConflictError,
+} from './paddle-projection.ts';
 
 const POLL_INTERVAL_MS = 2_000;
 const INBOX_LIMIT = 10;
@@ -25,11 +31,17 @@ const PROVIDER_ID = /^[a-z0-9]+_[a-z0-9_]+$/;
 
 export interface BillingWorkerDeps {
   environment: PaddleEnvironment;
-  store: Pick<PaddleStore,
-    | 'leaseDuePaddleEvents' | 'markPaddleEventProcessed' | 'releasePaddleEventForRetry'
-    | 'findSubscriptionBySubscriptionId' | 'findSubscriptionByCustomerId'
-    | 'listDueSubscriptionReconciliations' | 'claimDueSubscriptionReconciliation'
-    | 'listDueCheckoutIntentReconciliations' | 'claimDueCheckoutIntentReconciliation'
+  store: Pick<
+    PaddleStore,
+    | 'leaseDuePaddleEvents'
+    | 'markPaddleEventProcessed'
+    | 'releasePaddleEventForRetry'
+    | 'findSubscriptionBySubscriptionId'
+    | 'findSubscriptionByCustomerId'
+    | 'listDueSubscriptionReconciliations'
+    | 'claimDueSubscriptionReconciliation'
+    | 'listDueCheckoutIntentReconciliations'
+    | 'claimDueCheckoutIntentReconciliation'
   >;
   projector: ReturnType<typeof createPaddleProjector>;
   logger: Pick<Logger, 'warn'>;
@@ -37,48 +49,87 @@ export interface BillingWorkerDeps {
 }
 
 function providerId(value: unknown, prefix: string): string | undefined {
-  if (typeof value === 'string' && value.startsWith(prefix) && PROVIDER_ID.test(value)) return value;
+  if (
+    typeof value === 'string' &&
+    value.startsWith(prefix) &&
+    PROVIDER_ID.test(value)
+  )
+    return value;
 }
 
-async function eventUser(store: BillingWorkerDeps['store'], event: PaddleEventInboxRow): Promise<string | undefined> {
+async function eventUser(
+  store: BillingWorkerDeps['store'],
+  event: PaddleEventInboxRow,
+): Promise<string | undefined> {
   const { environment, eventType, payload } = event;
   const customData = payload.custom_data;
-  if (customData && typeof customData === 'object' && 'user_id' in customData
-    && typeof customData.user_id === 'string' && USER_ID.test(customData.user_id)) {
+  if (
+    customData &&
+    typeof customData === 'object' &&
+    'user_id' in customData &&
+    typeof customData.user_id === 'string' &&
+    USER_ID.test(customData.user_id)
+  ) {
     return customData.user_id;
   }
-  const subscriptionRef = eventType.startsWith('subscription.') ? payload.id : payload.subscription_id;
+  const subscriptionRef = eventType.startsWith('subscription.')
+    ? payload.id
+    : payload.subscription_id;
   const subscriptionId = providerId(subscriptionRef, 'sub_');
   if (subscriptionId) {
-    const subscription = await store.findSubscriptionBySubscriptionId(environment, subscriptionId);
+    const subscription = await store.findSubscriptionBySubscriptionId(
+      environment,
+      subscriptionId,
+    );
     if (subscription) return subscription.userId;
   }
-  const customerRef = eventType.startsWith('customer.') ? payload.id : payload.customer_id;
+  const customerRef = eventType.startsWith('customer.')
+    ? payload.id
+    : payload.customer_id;
   const customerId = providerId(customerRef, 'ctm_');
   if (customerId) {
-    const subscription = await store.findSubscriptionByCustomerId(environment, customerId);
+    const subscription = await store.findSubscriptionByCustomerId(
+      environment,
+      customerId,
+    );
     return subscription?.userId;
   }
 }
 
 function eventTransaction(event: PaddleEventInboxRow): string | undefined {
   const { eventType, payload } = event;
-  if (eventType === 'subscription.created') return providerId(payload.transaction_id, 'txn_');
-  if (eventType.startsWith('transaction.')) return providerId(payload.id, 'txn_');
+  if (eventType === 'subscription.created')
+    return providerId(payload.transaction_id, 'txn_');
+  if (eventType.startsWith('transaction.'))
+    return providerId(payload.id, 'txn_');
 }
 
 function errorKind(error: unknown): string {
   if (error instanceof PaddleHttpError) return `paddle_http_${error.status}`;
-  if (error instanceof PaddleProjectionConflictError) return 'projection_conflict';
+  if (error instanceof PaddleProjectionConflictError)
+    return 'projection_conflict';
   return 'unexpected_error';
 }
 
-export async function runBillingWorkerTick({
-  environment, store, projector, logger, now = () => new Date(),
-}: BillingWorkerDeps, signal?: AbortSignal): Promise<void> {
+export async function runBillingWorkerTick(
+  {
+    environment,
+    store,
+    projector,
+    logger,
+    now = () => new Date(),
+  }: BillingWorkerDeps,
+  signal?: AbortSignal,
+): Promise<void> {
   for (let index = 0; index < INBOX_LIMIT && !signal?.aborted; index += 1) {
     const leaseToken = randomUUID();
-    const [event] = await store.leaseDuePaddleEvents(1, leaseToken, INBOX_LEASE_MS, now(), environment);
+    const [event] = await store.leaseDuePaddleEvents(
+      1,
+      leaseToken,
+      INBOX_LEASE_MS,
+      now(),
+      environment,
+    );
     if (!event) break;
 
     const { eventId, attempts } = event;
@@ -86,17 +137,42 @@ export async function runBillingWorkerTick({
       const userId = await eventUser(store, event);
       if (userId) {
         const transactionId = eventTransaction(event);
-        await projector.reconcileUserSubscription({ userId, environment, ...(transactionId ? { transactionId } : {}) });
+        await projector.reconcileUserSubscription({
+          userId,
+          environment,
+          ...(transactionId ? { transactionId } : {}),
+        });
       }
-      const marked = await store.markPaddleEventProcessed(environment, eventId, leaseToken, now());
-      if (!marked) logger.warn('Paddle event lease was lost', { environment, attempts });
+      const marked = await store.markPaddleEventProcessed(
+        environment,
+        eventId,
+        leaseToken,
+        now(),
+      );
+      if (!marked)
+        logger.warn('Paddle event lease was lost', { environment, attempts });
     } catch (error) {
-      const delay = Math.min(MAX_RETRY_MS, 1_000 * 2 ** Math.max(0, attempts - 1));
-      logger.warn('Paddle event reconciliation failed', { environment, attempts, failure: errorKind(error) });
+      const delay = Math.min(
+        MAX_RETRY_MS,
+        1_000 * 2 ** Math.max(0, attempts - 1),
+      );
+      logger.warn('Paddle event reconciliation failed', {
+        environment,
+        attempts,
+        failure: errorKind(error),
+      });
       try {
-        await store.releasePaddleEventForRetry(environment, eventId, leaseToken, new Date(now().getTime() + delay));
+        await store.releasePaddleEventForRetry(
+          environment,
+          eventId,
+          leaseToken,
+          new Date(now().getTime() + delay),
+        );
       } catch {
-        logger.warn('Paddle event retry could not be scheduled', { environment, attempts });
+        logger.warn('Paddle event retry could not be scheduled', {
+          environment,
+          attempts,
+        });
       }
     }
   }
@@ -104,48 +180,78 @@ export async function runBillingWorkerTick({
   if (signal?.aborted) return;
   const dueAt = now();
   const [subscriptions, checkouts] = await Promise.all([
-    store.listDueSubscriptionReconciliations(dueAt, RECONCILIATION_LIMIT, environment),
-    store.listDueCheckoutIntentReconciliations(dueAt, RECONCILIATION_LIMIT, environment),
+    store.listDueSubscriptionReconciliations(
+      dueAt,
+      RECONCILIATION_LIMIT,
+      environment,
+    ),
+    store.listDueCheckoutIntentReconciliations(
+      dueAt,
+      RECONCILIATION_LIMIT,
+      environment,
+    ),
   ]);
   for (const row of subscriptions) {
     if (signal?.aborted) return;
     try {
       const nextAt = new Date(now().getTime() + SUBSCRIPTION_RETRY_MS);
       if (await store.claimDueSubscriptionReconciliation(row, dueAt, nextAt)) {
-        await projector.reconcileUserSubscription({ userId: row.userId, environment });
+        await projector.reconcileUserSubscription({
+          userId: row.userId,
+          environment,
+        });
       }
     } catch (error) {
-      logger.warn('Paddle subscription reconciliation failed', { environment, failure: errorKind(error) });
+      logger.warn('Paddle subscription reconciliation failed', {
+        environment,
+        failure: errorKind(error),
+      });
     }
   }
   for (const row of checkouts) {
     if (signal?.aborted) return;
     try {
-      const delay = row.confirmationPending ? CHECKOUT_PENDING_RETRY_MS : MAX_RETRY_MS;
+      const delay = row.confirmationPending
+        ? CHECKOUT_PENDING_RETRY_MS
+        : MAX_RETRY_MS;
       const nextAt = new Date(now().getTime() + delay);
-      if (await store.claimDueCheckoutIntentReconciliation(row, dueAt, nextAt)) {
+      if (
+        await store.claimDueCheckoutIntentReconciliation(row, dueAt, nextAt)
+      ) {
         const transactionId = row.transactionId;
         await projector.reconcileUserSubscription({
-          userId: row.userId, environment, ...(transactionId ? { transactionId } : {}),
+          userId: row.userId,
+          environment,
+          ...(transactionId ? { transactionId } : {}),
         });
       }
     } catch (error) {
-      logger.warn('Paddle checkout reconciliation failed', { environment, failure: errorKind(error) });
+      logger.warn('Paddle checkout reconciliation failed', {
+        environment,
+        failure: errorKind(error),
+      });
     }
   }
 }
 
-export async function startBillingWorker(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function startBillingWorker(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
   const config = loadConfig(env);
   const { environment } = requirePaddleEnvironment(config.paddle);
   const factory = createLoggerFactory({
-    level: config.logLevel, environment: config.logEnv, version: config.appVersion,
+    level: config.logLevel,
+    environment: config.logEnv,
+    version: config.appVersion,
     transports: [createConsoleTransport()],
   });
   const logger = factory.create();
-  const databaseUrl = config.sandboxPayments?.serviceDatabaseUrl ?? config.serviceDatabaseUrl;
+  const databaseUrl =
+    config.sandboxPayments?.serviceDatabaseUrl ?? config.serviceDatabaseUrl;
   const pool = createServicePool(databaseUrl, config.dbQueryTimeoutMs);
-  pool.on('error', () => logger.warn('Paddle worker database connection failed', { environment }));
+  pool.on('error', () =>
+    logger.warn('Paddle worker database connection failed', { environment }),
+  );
   const store = new PgPaddleStore(pool);
   const projector = createPaddleProjector({ config: config.paddle, store });
   const controller = new AbortController();
@@ -156,9 +262,15 @@ export async function startBillingWorker(env: NodeJS.ProcessEnv = process.env): 
     logger.info('Paddle billing worker started', { environment });
     while (!controller.signal.aborted) {
       try {
-        await runBillingWorkerTick({ environment, store, projector, logger }, controller.signal);
+        await runBillingWorkerTick(
+          { environment, store, projector, logger },
+          controller.signal,
+        );
       } catch (error) {
-        logger.warn('Paddle worker poll failed', { environment, failure: errorKind(error) });
+        logger.warn('Paddle worker poll failed', {
+          environment,
+          failure: errorKind(error),
+        });
       }
       try {
         await sleep(POLL_INTERVAL_MS, undefined, { signal: controller.signal });
@@ -181,8 +293,10 @@ if (import.meta.main) {
   try {
     await startBillingWorker();
   } catch (error) {
-    const message = error instanceof ConfigError || error instanceof HttpError
-      ? error.message : 'Paddle billing worker failed';
+    const message =
+      error instanceof ConfigError || error instanceof HttpError
+        ? error.message
+        : 'Paddle billing worker failed';
     console.error(message);
     process.exitCode = 1;
   }

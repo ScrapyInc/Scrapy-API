@@ -23,7 +23,9 @@ test('mapError preserves the auth error codes and details', () => {
   ];
 
   for (const [statusCode, code] of codes) {
-    const mapped = mapError(new HttpError(statusCode, code, 'message', [{ path: 'email' }]));
+    const mapped = mapError(
+      new HttpError(statusCode, code, 'message', [{ path: 'email' }]),
+    );
     assert.equal(mapped.statusCode, statusCode);
     assert.equal(mapped.code, code);
     assert.equal(mapped.message, 'message');
@@ -55,7 +57,9 @@ test('mapError maps size and media-type failures to their own envelopes', () => 
 });
 
 test('errorBody keeps details and the request id', () => {
-  const mapped = mapError(new HttpError(409, 'CONFLICT', 'Conflict', [{ path: 'email' }]));
+  const mapped = mapError(
+    new HttpError(409, 'CONFLICT', 'Conflict', [{ path: 'email' }]),
+  );
   assert.deepEqual(errorBody(mapped, 'request-1'), {
     error: {
       code: 'CONFLICT',

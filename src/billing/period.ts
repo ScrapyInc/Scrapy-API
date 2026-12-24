@@ -5,12 +5,15 @@ export type BillingPeriod = (typeof BILLING_PERIODS)[number];
 export const DEFAULT_BILLING_PERIOD: BillingPeriod = '30d';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const ROLLING_DAY_COUNTS: Readonly<Record<Exclude<BillingPeriod, 'ytd'>, number>> = {
+const ROLLING_DAY_COUNTS: Readonly<
+  Record<Exclude<BillingPeriod, 'ytd'>, number>
+> = {
   '30d': 30,
   '60d': 60,
   '90d': 90,
 };
-const ISO_UTC_TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/;
+const ISO_UTC_TIMESTAMP_PATTERN =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/;
 
 export interface BillingWindowQuery {
   period?: unknown;
@@ -24,7 +27,10 @@ export interface BillingWindow {
   end: Date;
 }
 
-export function parseBillingWindow(query: BillingWindowQuery, now: Date): BillingWindow {
+export function parseBillingWindow(
+  query: BillingWindowQuery,
+  now: Date,
+): BillingWindow {
   const period = parseBillingPeriod(query.period);
   const asOf = parseAsOf(query.as_of, now);
   return {
@@ -38,9 +44,12 @@ export function parseBillingWindow(query: BillingWindowQuery, now: Date): Billin
 function parseBillingPeriod(value: unknown): BillingPeriod {
   if (value === undefined) return DEFAULT_BILLING_PERIOD;
   if (typeof value === 'string' && isBillingPeriod(value)) return value;
-  throw new HttpError(400, 'INVALID_PERIOD', 'period must be one of 30d, 60d, 90d, ytd', [
-    { path: 'period' },
-  ]);
+  throw new HttpError(
+    400,
+    'INVALID_PERIOD',
+    'period must be one of 30d, 60d, 90d, ytd',
+    [{ path: 'period' }],
+  );
 }
 
 function isBillingPeriod(value: string): value is BillingPeriod {

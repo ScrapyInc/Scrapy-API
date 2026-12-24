@@ -1,6 +1,6 @@
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 const { Pool } = pg;
@@ -34,7 +34,15 @@ async function migrateTestDatabases(): Promise<void> {
     throw new Error('SERVICE_DATABASE_URL is required');
   }
 
-  const schemaPath = join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql');
+  const schemaPath = join(
+    __dirname,
+    '..',
+    '..',
+    'src',
+    'db',
+    'service',
+    'schema.sql',
+  );
   const schema = readFileSync(schemaPath, 'utf-8');
 
   const servicePool = new Pool({
@@ -42,7 +50,9 @@ async function migrateTestDatabases(): Promise<void> {
     max: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
-    ssl: /(?:localhost|127\.0\.0\.1|\[::1\])/.test(serviceDatabaseUrl) ? undefined : { rejectUnauthorized: true },
+    ssl: /(?:localhost|127\.0\.0\.1|\[::1\])/.test(serviceDatabaseUrl)
+      ? undefined
+      : { rejectUnauthorized: true },
   });
 
   console.log('Dropping the disposable service schema...');

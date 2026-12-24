@@ -26,7 +26,10 @@ after(async () => {
 });
 
 test('GET /v1/billing/tiers is public and returns the full catalog', async () => {
-  const response = await app.inject({ method: 'GET', url: '/v1/billing/tiers' });
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/billing/tiers',
+  });
 
   assert.equal(response.statusCode, 200);
   const body = response.json<{
@@ -43,7 +46,7 @@ test('GET /v1/billing/tiers is public and returns the full catalog', async () =>
   assert.ok(Array.isArray(body.tiers));
   assert.deepEqual(
     body.tiers.map((tier) => tier.id),
-    ['free', 'paid_starter', 'paid_pro']
+    ['free', 'paid_starter', 'paid_pro'],
   );
 
   const byId = new Map(body.tiers.map((tier) => [tier.id, tier]));

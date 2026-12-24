@@ -6,14 +6,13 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import pg from 'pg';
-
+import { PreAuthContextService } from '../../src/auth/pre-auth-context.ts';
 import {
   digestSessionSecret,
   generateSessionSecret,
   SessionService,
   sessionTimes,
 } from '../../src/auth/session.ts';
-import { PreAuthContextService } from '../../src/auth/pre-auth-context.ts';
 import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { User } from '../../src/db/service/types.ts';
@@ -40,14 +39,17 @@ let counter = 0;
 
 async function newUser(): Promise<User> {
   counter += 1;
-  return store.createUser(`session-db-${process.pid}-${counter}@example.com`, null);
+  return store.createUser(
+    `session-db-${process.pid}-${counter}@example.com`,
+    null,
+  );
 }
 
 before(async () => {
   const catalogUrl = await localTestDatabase();
   const serviceUrl = catalogUrl.replace(
     '/supermarket_api_test',
-    '/supermarket_api_test_service'
+    '/supermarket_api_test_service',
   );
 
   const adminPool = new pg.Pool({
@@ -65,8 +67,8 @@ before(async () => {
     await schemaPool.query(
       readFileSync(
         path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
-        'utf-8'
-      )
+        'utf-8',
+      ),
     );
   } finally {
     await schemaPool.end();
@@ -96,17 +98,26 @@ test('a session resolves only with its own secret and stores a digest', async ()
   assert.equal(resolved?.user.id, user.id);
   assert.equal(resolved?.session.id, issued.session.id);
   assert.equal(resolved?.session.deviceLabel, 'Windows');
-  assert.equal(resolved?.session.idleExpiresAt.getTime(), BASE.getTime() + 7 * 24 * 60 * 60 * 1000);
-  assert.equal(resolved?.session.absoluteExpiresAt.getTime(), BASE.getTime() + 30 * 24 * 60 * 60 * 1000);
+  assert.equal(
+    resolved?.session.idleExpiresAt.getTime(),
+    BASE.getTime() + 7 * 24 * 60 * 60 * 1000,
+  );
+  assert.equal(
+    resolved?.session.absoluteExpiresAt.getTime(),
+    BASE.getTime() + 30 * 24 * 60 * 60 * 1000,
+  );
 
   assert.equal(await service.resolve(generateSessionSecret()), null);
   assert.equal(await service.resolve('not-a-session-secret'), null);
 
   const stored = await servicePool.query<{ secret_digest: string }>(
     'SELECT secret_digest FROM user_sessions WHERE id = $1',
-    [issued.session.id]
+    [issued.session.id],
   );
-  assert.equal(stored.rows[0]!.secret_digest, digestSessionSecret(issued.secret));
+  assert.equal(
+    stored.rows[0]!.secret_digest,
+    digestSessionSecret(issued.secret),
+  );
   assert.equal(stored.rows[0]!.secret_digest.length, 64);
   assert.notEqual(stored.rows[0]!.secret_digest, issued.secret);
 });
@@ -155,7 +166,7 @@ test('a security-version mismatch hides the session and its listing', async () =
 
   await servicePool.query(
     'UPDATE users SET security_version = security_version + 1 WHERE id = $1',
-    [user.id]
+    [user.id],
   );
   assert.equal(await service.resolve(issued.secret), null);
   assert.deepEqual(await service.list(user.id), []);
@@ -180,7 +191,10 @@ test('renewal is throttled, extends idle, and caps at the absolute deadline', as
   const renewed = await service.renew(resolved.session);
   assert.equal(renewed?.extended, true);
   assert.equal(renewed?.session.lastActivityAt.getTime(), now.getTime());
-  assert.equal(renewed?.session.idleExpiresAt.getTime(), now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  assert.equal(
+    renewed?.session.idleExpiresAt.getTime(),
+    now.getTime() + 7 * 24 * 60 * 60 * 1000,
+  );
 
   // A row whose absolute deadline is closer than the next idle window.
   const secret = generateSessionSecret();
@@ -211,7 +225,10 @@ test('revocation is idempotent and never crosses users', async () => {
     signInMethod: 'password',
   });
 
-  assert.equal(await service.revokeOwned(issued.session.id, other.id), 'not_found');
+  assert.equal(
+    await service.revokeOwned(issued.session.id, other.id),
+    'not_found',
+  );
   assert.deepEqual(await service.list(user.id), [issued.session]);
 
   assert.equal(await service.revokeCurrent(issued.session), 'revoked');
@@ -242,7 +259,7 @@ test('revokeAll bumps the version and invalidates every cookie', async () => {
 
   const updated = await servicePool.query<{ security_version: number }>(
     'SELECT security_version FROM users WHERE id = $1',
-    [user.id]
+    [user.id],
   );
   assert.equal(Number(updated.rows[0]!.security_version), 1);
 });
@@ -274,23 +291,32 @@ test('the live device list is ordered by latest activity and excludes dead sessi
   const listed = await service.list(user.id);
   assert.deepEqual(
     listed.map((session) => session.id),
-    [third.session.id, second.session.id, first.session.id]
+    [third.session.id, second.session.id, first.session.id],
   );
   assert.deepEqual(
     listed.map((session) => session.deviceLabel),
-    ['Linux', 'iPhone', 'Windows']
+    ['Linux', 'iPhone', 'Windows'],
   );
 
   await service.revokeCurrent(first.session);
   const afterRevoke = await service.list(user.id);
   assert.equal(afterRevoke.length, 2);
-  assert.equal(afterRevoke.some((session) => session.id === first.session.id), false);
+  assert.equal(
+    afterRevoke.some((session) => session.id === first.session.id),
+    false,
+  );
 });
 
 test('session times stay fixed for direct inserts', () => {
   const times = sessionTimes(BASE);
-  assert.equal(times.idleExpiresAt.getTime() - times.createdAt.getTime(), 7 * 24 * 60 * 60 * 1000);
-  assert.equal(times.absoluteExpiresAt.getTime() - times.createdAt.getTime(), 30 * 24 * 60 * 60 * 1000);
+  assert.equal(
+    times.idleExpiresAt.getTime() - times.createdAt.getTime(),
+    7 * 24 * 60 * 60 * 1000,
+  );
+  assert.equal(
+    times.absoluteExpiresAt.getTime() - times.createdAt.getTime(),
+    30 * 24 * 60 * 60 * 1000,
+  );
 });
 
 test('a pre-auth context lives for 30 minutes and is consumed once', async () => {
@@ -298,15 +324,21 @@ test('a pre-auth context lives for 30 minutes and is consumed once', async () =>
   const contexts = new PreAuthContextService(store, () => now);
   const created = await contexts.create();
 
-  const stored = await servicePool.query<{ secret_digest: string; expires_at: Date }>(
+  const stored = await servicePool.query<{
+    secret_digest: string;
+    expires_at: Date;
+  }>(
     'SELECT secret_digest, expires_at FROM pre_auth_contexts WHERE secret_digest = $1',
-    [digestSessionSecret(created.secret)]
+    [digestSessionSecret(created.secret)],
   );
   assert.equal(stored.rowCount, 1);
-  assert.equal(stored.rows[0]!.secret_digest, digestSessionSecret(created.secret));
+  assert.equal(
+    stored.rows[0]!.secret_digest,
+    digestSessionSecret(created.secret),
+  );
   assert.equal(
     new Date(stored.rows[0]!.expires_at).getTime(),
-    BASE.getTime() + 30 * 60 * 1000
+    BASE.getTime() + 30 * 60 * 1000,
   );
 
   now = new Date(BASE.getTime() + 29 * 60 * 1000);
@@ -315,9 +347,10 @@ test('a pre-auth context lives for 30 minutes and is consumed once', async () =>
   assert.equal(await contexts.isLive(created.secret), false);
   assert.equal(await contexts.consume(created.secret), false);
 
-  const remaining = await servicePool.query('SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1', [
-    digestSessionSecret(created.secret),
-  ]);
+  const remaining = await servicePool.query(
+    'SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1',
+    [digestSessionSecret(created.secret)],
+  );
   assert.equal(remaining.rowCount, 0);
 });
 
@@ -330,9 +363,10 @@ test('an expired pre-auth context is neither live nor consumable', async () => {
   assert.equal(await contexts.isLive(expired.secret), false);
   assert.equal(await contexts.consume(expired.secret), false);
 
-  const stored = await servicePool.query('SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1', [
-    digestSessionSecret(expired.secret),
-  ]);
+  const stored = await servicePool.query(
+    'SELECT 1 FROM pre_auth_contexts WHERE secret_digest = $1',
+    [digestSessionSecret(expired.secret)],
+  );
   assert.equal(stored.rowCount, 1);
 
   now = BASE;
@@ -345,7 +379,7 @@ test('hasGoogleIdentity reflects the unique identity row', async () => {
   await servicePool.query(
     `INSERT INTO google_identities (user_id, issuer, subject)
      VALUES ($1, 'https://accounts.google.com', $2)`,
-    [user.id, `subject-${user.id}`]
+    [user.id, `subject-${user.id}`],
   );
   assert.equal(await store.hasGoogleIdentity(user.id), true);
 

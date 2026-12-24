@@ -1,11 +1,20 @@
 import type { PreAuthContext } from '../db/service/types.ts';
 import { CONTEXT_TTL_MS } from '../http/cookies.ts';
-import { digestSessionSecret, generateSessionSecret, isSessionSecret } from './session.ts';
+import {
+  digestSessionSecret,
+  generateSessionSecret,
+  isSessionSecret,
+} from './session.ts';
 
 export interface PreAuthContextStore {
   createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
-  findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
-  findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null>;
+  findPreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<PreAuthContext | null>;
+  findPreAuthContextRecord(
+    secretDigest: string,
+  ): Promise<PreAuthContext | null>;
   consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
 }
 
@@ -30,7 +39,10 @@ export class PreAuthContextService {
     const secret = generateSessionSecret();
     const createdAt = this.now();
     const expiresAt = new Date(createdAt.getTime() + CONTEXT_TTL_MS);
-    await this.store.createPreAuthContext(digestSessionSecret(secret), expiresAt);
+    await this.store.createPreAuthContext(
+      digestSessionSecret(secret),
+      expiresAt,
+    );
     return { secret, createdAt, expiresAt };
   }
 
@@ -38,7 +50,7 @@ export class PreAuthContextService {
     if (secret === null || !isSessionSecret(secret)) return false;
     const context = await this.store.findPreAuthContext(
       digestSessionSecret(secret),
-      this.now()
+      this.now(),
     );
     return context !== null;
   }
@@ -46,7 +58,7 @@ export class PreAuthContextService {
   async status(secret: string): Promise<PreAuthContextStatus> {
     if (!isSessionSecret(secret)) return 'missing';
     const context = await this.store.findPreAuthContextRecord(
-      digestSessionSecret(secret)
+      digestSessionSecret(secret),
     );
     if (context === null) return 'missing';
     return context.expiresAt > this.now() ? 'live' : 'expired';
@@ -54,6 +66,9 @@ export class PreAuthContextService {
 
   async consume(secret: string | null): Promise<boolean> {
     if (secret === null || !isSessionSecret(secret)) return false;
-    return this.store.consumePreAuthContext(digestSessionSecret(secret), this.now());
+    return this.store.consumePreAuthContext(
+      digestSessionSecret(secret),
+      this.now(),
+    );
   }
 }

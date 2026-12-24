@@ -36,13 +36,32 @@ export async function readLiveCandidates(
     }, adapter.timeoutMs);
   });
   try {
-    const offers = await Promise.race([adapter.search(query, country, controller.signal), deadline]);
+    const offers = await Promise.race([
+      adapter.search(query, country, controller.signal),
+      deadline,
+    ]);
     return offers
-      .filter((offer) => offer.countryCode === country && offer.chainId.trim() && offer.rowId.trim())
-      .filter((offer) => query.queryType !== 'sku' || offer.retailerSku === query.q)
+      .filter(
+        (offer) =>
+          offer.countryCode === country &&
+          offer.chainId.trim() &&
+          offer.rowId.trim(),
+      )
+      .filter(
+        (offer) => query.queryType !== 'sku' || offer.retailerSku === query.q,
+      )
       .map(({ chainId, retailerSku, rowId, data }) => ({
-        chainId, retailerSku, rowId, sourceId, sourcePriority,
-        data: { ...data, chainId, countryCode: country, itemCode: retailerSku ?? null },
+        chainId,
+        retailerSku,
+        rowId,
+        sourceId,
+        sourcePriority,
+        data: {
+          ...data,
+          chainId,
+          countryCode: country,
+          itemCode: retailerSku ?? null,
+        },
       }));
   } finally {
     clearTimeout(timer);

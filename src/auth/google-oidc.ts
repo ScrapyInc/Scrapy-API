@@ -3,19 +3,23 @@ import { createHash } from 'node:crypto';
 import {
   createRemoteJWKSet,
   decodeProtectedHeader,
-  jwtVerify,
   type JWTPayload,
   type JWTVerifyGetKey,
+  jwtVerify,
 } from 'jose';
 
 import type { AuthConfig } from '../config.ts';
 import { HttpError } from '../http/errors.ts';
 
-export const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+export const GOOGLE_AUTH_ENDPOINT =
+  'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 export const GOOGLE_JWKS_URI = 'https://www.googleapis.com/oauth2/v3/certs';
 export const GOOGLE_CANONICAL_ISSUER = 'https://accounts.google.com' as const;
-export const GOOGLE_ISSUERS = [GOOGLE_CANONICAL_ISSUER, 'accounts.google.com'] as const;
+export const GOOGLE_ISSUERS = [
+  GOOGLE_CANONICAL_ISSUER,
+  'accounts.google.com',
+] as const;
 export const GOOGLE_TOKEN_TIMEOUT_MS = 5_000;
 
 export interface GoogleIdentity {
@@ -60,14 +64,18 @@ function getDefaultJwks(): JWTVerifyGetKey {
 }
 
 function invalidGoogleProof(): HttpError {
-  return new HttpError(400, 'GOOGLE_PROOF_INVALID', 'Google verification failed');
+  return new HttpError(
+    400,
+    'GOOGLE_PROOF_INVALID',
+    'Google verification failed',
+  );
 }
 
 function googleUnavailable(): HttpError {
   return new HttpError(
     503,
     'SERVICE_UNAVAILABLE',
-    'Google sign-in is temporarily unavailable.'
+    'Google sign-in is temporarily unavailable.',
   );
 }
 
@@ -103,7 +111,7 @@ export function pkceChallenge(codeVerifier: string): string {
 
 export function buildGoogleAuthorizationUrl(
   config: Pick<AuthConfig, 'appOrigin' | 'googleClientId'>,
-  params: GoogleAuthorizationParams
+  params: GoogleAuthorizationParams,
 ): string {
   if (config.googleClientId.trim() === '') {
     throw new Error('GOOGLE_CLIENT_ID is required');
@@ -143,7 +151,11 @@ function sanitizePictureUrl(value: unknown): string | undefined {
   }
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    if (
+      url.protocol !== 'https:' ||
+      url.username !== '' ||
+      url.password !== ''
+    ) {
       return undefined;
     }
     return value;
@@ -159,7 +171,11 @@ function normalizeEmailClaim(value: unknown): string | undefined {
 }
 
 function readTokenErrorCode(payload: unknown): string | undefined {
-  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload)
+  ) {
     return undefined;
   }
   const error = (payload as Record<string, unknown>).error;
@@ -167,7 +183,11 @@ function readTokenErrorCode(payload: unknown): string | undefined {
 }
 
 function readIdToken(payload: unknown): string | undefined {
-  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload)
+  ) {
     return undefined;
   }
   const idToken = (payload as Record<string, unknown>).id_token;
@@ -181,7 +201,7 @@ async function fetchWithTimeout(
   fetchFn: typeof fetch,
   url: string,
   init: RequestInit,
-  timeoutMs: number
+  timeoutMs: number,
 ): Promise<Response> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
@@ -244,7 +264,7 @@ export class GoogleOidcClient {
           body: body.toString(),
           redirect: 'manual',
         },
-        this.tokenTimeoutMs
+        this.tokenTimeoutMs,
       );
     } catch {
       throw googleUnavailable();
@@ -262,7 +282,10 @@ export class GoogleOidcClient {
     }
 
     if (!response.ok) {
-      if (response.status === 400 && readTokenErrorCode(payload) === 'invalid_grant') {
+      if (
+        response.status === 400 &&
+        readTokenErrorCode(payload) === 'invalid_grant'
+      ) {
         throw invalidGoogleProof();
       }
       throw googleUnavailable();
@@ -275,7 +298,10 @@ export class GoogleOidcClient {
     return idToken;
   }
 
-  async verifyIdToken(idToken: string, expectedNonce: string): Promise<GoogleIdentity> {
+  async verifyIdToken(
+    idToken: string,
+    expectedNonce: string,
+  ): Promise<GoogleIdentity> {
     if (
       typeof idToken !== 'string' ||
       idToken.trim().length === 0 ||
@@ -317,7 +343,10 @@ export class GoogleOidcClient {
       throw invalidGoogleProof();
     }
 
-    if (payload.azp !== undefined && payload.azp !== this.config.googleClientId) {
+    if (
+      payload.azp !== undefined &&
+      payload.azp !== this.config.googleClientId
+    ) {
       throw invalidGoogleProof();
     }
 

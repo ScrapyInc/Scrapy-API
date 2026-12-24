@@ -49,9 +49,15 @@ export interface RunStatus {
 }
 
 export interface RefreshStore {
-  admit(chains: readonly ChainId[]): Promise<AdmittedRun | { conflicts: ActiveConflict[] }>;
+  admit(
+    chains: readonly ChainId[],
+  ): Promise<AdmittedRun | { conflicts: ActiveConflict[] }>;
   recordDispatch(runId: string, outcome: DispatchOutcome): Promise<void>;
-  getRun(runId: string, now: Date, staleAfterHours: number): Promise<RunStatus | null>;
+  getRun(
+    runId: string,
+    now: Date,
+    staleAfterHours: number,
+  ): Promise<RunStatus | null>;
   listChains(now: Date, staleAfterHours: number): Promise<ChainStatusRow[]>;
 }
 
@@ -62,7 +68,9 @@ export class PgRefreshStore implements RefreshStore {
     this.pool = pool;
   }
 
-  async admit(chains: readonly ChainId[]): Promise<AdmittedRun | { conflicts: ActiveConflict[] }> {
+  async admit(
+    chains: readonly ChainId[],
+  ): Promise<AdmittedRun | { conflicts: ActiveConflict[] }> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -71,7 +79,10 @@ export class PgRefreshStore implements RefreshStore {
         'SELECT id FROM public.chains WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE',
         [chains],
       );
-      const conflicts = await client.query<{ chain_id: string; run_id: string }>(
+      const conflicts = await client.query<{
+        chain_id: string;
+        run_id: string;
+      }>(
         `SELECT chain_id, run_id FROM public.chain_leases
          WHERE chain_id = ANY($1::text[]) AND expires_at > clock_timestamp()`,
         [chains],
@@ -79,7 +90,10 @@ export class PgRefreshStore implements RefreshStore {
       if (conflicts.rows.length > 0) {
         await client.query('ROLLBACK');
         return {
-          conflicts: conflicts.rows.map((row) => ({ chainId: row.chain_id, runId: row.run_id })),
+          conflicts: conflicts.rows.map((row) => ({
+            chainId: row.chain_id,
+            runId: row.run_id,
+          })),
         };
       }
       const runId = randomUUID();
@@ -101,14 +115,23 @@ export class PgRefreshStore implements RefreshStore {
            VALUES ($1, $2, $3, clock_timestamp() + interval '30 minutes', clock_timestamp())`,
           [chainId, runId, owner],
         );
-        await client.query('UPDATE public.chains SET current_run_id = $1 WHERE id = $2', [runId, chainId]);
+        await client.query(
+          'UPDATE public.chains SET current_run_id = $1 WHERE id = $2',
+          [runId, chainId],
+        );
       }
       await client.query('COMMIT');
       return { runId };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
     } finally {
       client.release();
     }
@@ -144,20 +167,36 @@ export class PgRefreshStore implements RefreshStore {
            WHERE run_id = $1 AND status = 'PENDING'`,
           [runId],
         );
-        await client.query('UPDATE public.chains SET current_run_id = NULL WHERE current_run_id = $1', [runId]);
-        await client.query('DELETE FROM public.chain_leases WHERE run_id = $1', [runId]);
+        await client.query(
+          'UPDATE public.chains SET current_run_id = NULL WHERE current_run_id = $1',
+          [runId],
+        );
+        await client.query(
+          'DELETE FROM public.chain_leases WHERE run_id = $1',
+          [runId],
+        );
       }
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
     } finally {
       client.release();
     }
   }
 
-  async getRun(runId: string, now: Date, staleAfterHours: number): Promise<RunStatus | null> {
+  async getRun(
+    runId: string,
+    now: Date,
+    staleAfterHours: number,
+  ): Promise<RunStatus | null> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -217,13 +256,22 @@ export class PgRefreshStore implements RefreshStore {
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
     } finally {
       client.release();
     }
   }
 
-  async listChains(now: Date, staleAfterHours: number): Promise<ChainStatusRow[]> {
+  async listChains(
+    now: Date,
+    staleAfterHours: number,
+  ): Promise<ChainStatusRow[]> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -257,14 +305,23 @@ export class PgRefreshStore implements RefreshStore {
         productCount: row.product_count,
         catalogUpdatedAt: row.catalog_updated_at?.toISOString() ?? null,
         sourceUpdatedAt: row.source_updated_at?.toISOString() ?? null,
-        isStale: row.source_updated_at !== null && now.getTime() - row.source_updated_at.getTime() > staleAfterHours * 60 * 60 * 1000,
+        isStale:
+          row.source_updated_at !== null &&
+          now.getTime() - row.source_updated_at.getTime() >
+            staleAfterHours * 60 * 60 * 1000,
         latestStatus: row.latest_status,
         activeRunId: row.active_run_id,
       }));
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
     } finally {
       client.release();
     }
@@ -280,7 +337,10 @@ export class PgRefreshStore implements RefreshStore {
     await client.query(
       `UPDATE public.chains c SET current_run_id = NULL
        WHERE (c.current_run_id, c.id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
-      [expired.rows.map((row) => row.run_id), expired.rows.map((row) => row.chain_id)],
+      [
+        expired.rows.map((row) => row.run_id),
+        expired.rows.map((row) => row.chain_id),
+      ],
     );
     const runIds = [...new Set(expired.rows.map((row) => row.run_id))];
     await client.query(

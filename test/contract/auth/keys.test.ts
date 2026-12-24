@@ -5,13 +5,23 @@ import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
-import { digestSessionSecret, generateSessionSecret } from '../../../src/auth/session.ts';
+import {
+  digestSessionSecret,
+  generateSessionSecret,
+} from '../../../src/auth/session.ts';
 import type { CatalogStore } from '../../../src/db/catalog.ts';
-import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import type { RefreshStore } from '../../../src/refresh/store.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import { testSearchConfig } from '../../fixtures/search-config.ts';
 import { FakeAuthStore } from './fake-store.ts';
 
@@ -48,7 +58,11 @@ async function harness(store = new FakeAuthStore()): Promise<Harness> {
   return { app, store };
 }
 
-function seedSession(store: FakeAuthStore, user: User, secret: string): UserSession {
+function seedSession(
+  store: FakeAuthStore,
+  user: User,
+  secret: string,
+): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: '00000000-0000-4000-8000-000000000010',
     createdAt: NOW,
@@ -58,7 +72,10 @@ function seedSession(store: FakeAuthStore, user: User, secret: string): UserSess
   });
 }
 
-function sessionHeaders(secret: string, extra: Record<string, string> = {}): Record<string, string> {
+function sessionHeaders(
+  secret: string,
+  extra: Record<string, string> = {},
+): Record<string, string> {
   return {
     origin: LOCAL_ORIGIN,
     cookie: `scrapy-session-local=${secret}`,
@@ -72,7 +89,9 @@ function fakeServicePool(): pg.Pool {
     async query() {
       return { rows: [] };
     },
-    release() {},
+    release() {
+      return undefined;
+    },
   };
   return {
     async connect() {
@@ -88,7 +107,9 @@ const refreshStore: RefreshStore = {
   async admit() {
     return { runId: '00000000-0000-4000-8000-000000000001' };
   },
-  async recordDispatch() {},
+  recordDispatch() {
+    return Promise.resolve();
+  },
   async getRun() {
     return null;
   },
@@ -205,7 +226,10 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   const badType = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
+    headers: {
+      ...sessionHeaders(ownerSecret),
+      'content-type': 'application/json',
+    },
     payload: { key_type: 'admin' },
   });
   assert.equal(badType.statusCode, 400);
@@ -214,8 +238,14 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   const past = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
-    payload: { key_type: 'live', expires_at: new Date(NOW.getTime() - DAY).toISOString() },
+    headers: {
+      ...sessionHeaders(ownerSecret),
+      'content-type': 'application/json',
+    },
+    payload: {
+      key_type: 'live',
+      expires_at: new Date(NOW.getTime() - DAY).toISOString(),
+    },
   });
   assert.equal(past.statusCode, 400);
   assert.equal(past.json().error.code, 'INVALID_EXPIRES_AT');
@@ -238,20 +268,29 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   assert.equal(createdBody.expires_at, expiresAt);
   assert.match(createdBody.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
   assert.equal(createdBody.plaintext.endsWith(createdBody.key_last4), true);
-  assert.equal(JSON.stringify(store.apiKeys).includes(createdBody.plaintext), false);
+  assert.equal(
+    JSON.stringify(store.apiKeys).includes(createdBody.plaintext),
+    false,
+  );
   assert.equal(store.apiKeys[0]?.userId, owner.id);
 
   const second = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
+    headers: {
+      ...sessionHeaders(ownerSecret),
+      'content-type': 'application/json',
+    },
     payload: { key_type: 'live' },
   });
   assert.equal(second.statusCode, 201);
   const third = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
-    headers: { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' },
+    headers: {
+      ...sessionHeaders(ownerSecret),
+      'content-type': 'application/json',
+    },
     payload: { key_type: 'live' },
   });
   assert.equal(third.statusCode, 201);
@@ -287,7 +326,10 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   });
   assert.equal(foreign.statusCode, 404);
   assert.equal(foreign.json().error.code, 'KEY_NOT_FOUND');
-  assert.equal(store.apiKeys.find((key) => key.id === createdBody.id)?.isActive, true);
+  assert.equal(
+    store.apiKeys.find((key) => key.id === createdBody.id)?.isActive,
+    true,
+  );
 
   const revoked = await app.inject({
     method: 'POST',
@@ -296,7 +338,10 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   });
   assert.equal(revoked.statusCode, 204);
   assert.equal(revoked.body, '');
-  assert.equal(store.apiKeys.find((key) => key.id === createdBody.id)?.isActive, false);
+  assert.equal(
+    store.apiKeys.find((key) => key.id === createdBody.id)?.isActive,
+    false,
+  );
 
   const again = await app.inject({
     method: 'POST',
@@ -311,7 +356,10 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
     headers: sessionHeaders(otherSecret),
   });
   assert.equal(rotatedForeign.statusCode, 404);
-  assert.equal(store.apiKeys.find((key) => key.id === second.json().id)?.isActive, true);
+  assert.equal(
+    store.apiKeys.find((key) => key.id === second.json().id)?.isActive,
+    true,
+  );
 
   const rotated = await app.inject({
     method: 'POST',
@@ -324,9 +372,18 @@ test('key create, list, revoke, and rotate stay on the owning session', async ()
   assert.equal(rotatedBody.expires_at, null);
   assert.notEqual(rotatedBody.key_id, second.json().key_id);
   assert.match(rotatedBody.plaintext, /^sk_live_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
-  assert.equal(store.apiKeys.find((key) => key.id === second.json().id)?.isActive, false);
-  assert.equal(store.apiKeys.find((key) => key.id === rotatedBody.id)?.isActive, true);
-  assert.equal(JSON.stringify(store.apiKeys).includes(rotatedBody.plaintext), false);
+  assert.equal(
+    store.apiKeys.find((key) => key.id === second.json().id)?.isActive,
+    false,
+  );
+  assert.equal(
+    store.apiKeys.find((key) => key.id === rotatedBody.id)?.isActive,
+    true,
+  );
+  assert.equal(
+    JSON.stringify(store.apiKeys).includes(rotatedBody.plaintext),
+    false,
+  );
 
   const keyCountAfterRotation = store.apiKeys.length;
   const repeated = await app.inject({
@@ -351,18 +408,38 @@ test('rotation resolves the replacement expiry and preserves the original key me
   const later = new Date(NOW.getTime() + 2 * DAY);
   const scenarios = [
     { original: future, payload: {}, expected: future },
-    { original: future, payload: { expires_at: later.toISOString() }, expected: later },
+    {
+      original: future,
+      payload: { expires_at: later.toISOString() },
+      expected: later,
+    },
     { original: future, payload: { expires_at: null }, expected: null },
     { original: NOW, payload: { expires_at: null }, expected: null },
-    { original: NOW, payload: { expires_at: later.toISOString() }, expected: later },
-    { original: null, payload: { expires_at: '2026-12-11T12:00:00+02:00' }, expected: later },
+    {
+      original: NOW,
+      payload: { expires_at: later.toISOString() },
+      expected: later,
+    },
+    {
+      original: null,
+      payload: { expires_at: '2026-12-11T12:00:00+02:00' },
+      expected: later,
+    },
   ];
 
   for (const [index, { original, payload, expected }] of scenarios.entries()) {
-    const key = await store.createApiKey(owner.id, `old-${index}`, 'test', 'abcd', 'hash', original, {
-      label: 'Integration',
-      description: 'Checkout service',
-    });
+    const key = await store.createApiKey(
+      owner.id,
+      `old-${index}`,
+      'test',
+      'abcd',
+      'hash',
+      original,
+      {
+        label: 'Integration',
+        description: 'Checkout service',
+      },
+    );
     const response = await app.inject({
       method: 'POST',
       url: `/v1/auth/keys/${key.id}/rotate`,
@@ -378,7 +455,10 @@ test('rotation resolves the replacement expiry and preserves the original key me
     assert.equal(replacement.description, key.description);
     assert.equal(replacement.key_hash, undefined);
     assert.match(replacement.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
-    assert.equal(store.apiKeys.find(({ id }) => id === replacement.id)?.userId, owner.id);
+    assert.equal(
+      store.apiKeys.find(({ id }) => id === replacement.id)?.userId,
+      owner.id,
+    );
     assert.deepEqual(key.expiresAt, original);
     assert.ok(key.revokedAt);
   }
@@ -402,7 +482,14 @@ test('rotation rejects invalid bodies and requires an expiry choice when the old
   const owner = store.addUser();
   const secret = generateSessionSecret();
   seedSession(store, owner, secret);
-  const key = await store.createApiKey(owner.id, 'expired', 'live', 'abcd', 'hash', NOW);
+  const key = await store.createApiKey(
+    owner.id,
+    'expired',
+    'live',
+    'abcd',
+    'hash',
+    NOW,
+  );
   const url = `/v1/auth/keys/${key.id}/rotate`;
   const headers = sessionHeaders(secret);
 
@@ -439,7 +526,12 @@ test('rotation rejects invalid bodies and requires an expiry choice when the old
     { expires_at: NOW.toISOString() },
     { expires_at: '2020-01-01T00:00:00Z' },
   ]) {
-    const response = await app.inject({ method: 'POST', url, headers, payload });
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers,
+      payload,
+    });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().error.code, 'INVALID_EXPIRES_AT');
   }
@@ -453,7 +545,10 @@ test('key creation stores trimmed metadata and exposes it in create and list vie
   const owner = store.addUser();
   const secret = generateSessionSecret();
   seedSession(store, owner, secret);
-  const headers = { ...sessionHeaders(secret), 'content-type': 'application/json' };
+  const headers = {
+    ...sessionHeaders(secret),
+    'content-type': 'application/json',
+  };
   const emoji = '\u{1F600}';
 
   const labelled = await app.inject({
@@ -513,7 +608,9 @@ test('key creation stores trimmed metadata and exposes it in create and list vie
     headers: { cookie: `scrapy-session-local=${secret}` },
   });
   assert.equal(list.statusCode, 200);
-  const listed = list.json().keys.find((key: { id: string }) => key.id === labelledBody.id);
+  const listed = list
+    .json()
+    .keys.find((key: { id: string }) => key.id === labelledBody.id);
   assert.equal(listed.label, emoji.repeat(80));
   assert.equal(listed.description, 'Used by the checkout service');
   for (const key of list.json().keys) {
@@ -531,7 +628,10 @@ test('key creation rejects invalid or oversized metadata without creating a key'
   const owner = store.addUser();
   const secret = generateSessionSecret();
   seedSession(store, owner, secret);
-  const headers = { ...sessionHeaders(secret), 'content-type': 'application/json' };
+  const headers = {
+    ...sessionHeaders(secret),
+    'content-type': 'application/json',
+  };
   const emoji = '\u{1F600}';
 
   const cases: Array<{ payload: Record<string, unknown>; path: string }> = [
@@ -539,15 +639,33 @@ test('key creation rejects invalid or oversized metadata without creating a key'
     { payload: { key_type: 'live', label: emoji.repeat(81) }, path: 'label' },
     { payload: { key_type: 'live', label: 7 }, path: 'label' },
     { payload: { key_type: 'live', label: ['x'] }, path: 'label' },
-    { payload: { key_type: 'live', description: 'd'.repeat(501) }, path: 'description' },
-    { payload: { key_type: 'live', description: emoji.repeat(501) }, path: 'description' },
+    {
+      payload: { key_type: 'live', description: 'd'.repeat(501) },
+      path: 'description',
+    },
+    {
+      payload: { key_type: 'live', description: emoji.repeat(501) },
+      path: 'description',
+    },
     { payload: { key_type: 'live', description: false }, path: 'description' },
-    { payload: { key_type: 'live', description: { text: 'x' } }, path: 'description' },
+    {
+      payload: { key_type: 'live', description: { text: 'x' } },
+      path: 'description',
+    },
   ];
 
   for (const { payload, path } of cases) {
-    const response = await app.inject({ method: 'POST', url: '/v1/auth/keys', headers, payload });
-    assert.equal(response.statusCode, 400, JSON.stringify(payload).slice(0, 60));
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/keys',
+      headers,
+      payload,
+    });
+    assert.equal(
+      response.statusCode,
+      400,
+      JSON.stringify(payload).slice(0, 60),
+    );
     const body = response.json();
     assert.equal(body.error.code, 'VALIDATION_ERROR');
     assert.deepEqual(body.error.details, [{ path }]);
@@ -558,7 +676,11 @@ test('key creation rejects invalid or oversized metadata without creating a key'
     method: 'POST',
     url: '/v1/auth/keys',
     headers,
-    payload: { key_type: 'live', label: 'a'.repeat(80), description: 'd'.repeat(500) },
+    payload: {
+      key_type: 'live',
+      label: 'a'.repeat(80),
+      description: 'd'.repeat(500),
+    },
   });
   assert.equal(atLimit.statusCode, 201);
   assert.equal(store.apiKeys.length, 1);
@@ -571,7 +693,10 @@ test('PATCH /v1/auth/keys/:id updates and clears owned metadata while preserving
   const owner = store.addUser();
   const secret = generateSessionSecret();
   seedSession(store, owner, secret);
-  const headers = { ...sessionHeaders(secret), 'content-type': 'application/json' };
+  const headers = {
+    ...sessionHeaders(secret),
+    'content-type': 'application/json',
+  };
   const expiresAt = new Date(NOW.getTime() + 7 * DAY).toISOString();
   const emoji = '\u{1F600}';
 
@@ -666,8 +791,14 @@ test('PATCH /v1/auth/keys/:id updates and clears owned metadata while preserving
   assert.equal(storedAfter.keyHash, storedBefore.keyHash);
   assert.equal(storedAfter.isActive, storedBefore.isActive);
   assert.equal(storedAfter.revokedAt, storedBefore.revokedAt);
-  assert.equal(storedAfter.expiresAt?.toISOString(), storedBefore.expiresAt?.toISOString());
-  assert.equal(storedAfter.createdAt.toISOString(), storedBefore.createdAt.toISOString());
+  assert.equal(
+    storedAfter.expiresAt?.toISOString(),
+    storedBefore.expiresAt?.toISOString(),
+  );
+  assert.equal(
+    storedAfter.createdAt.toISOString(),
+    storedBefore.createdAt.toISOString(),
+  );
 
   // Updating metadata on a revoked key preserves its revoked state
   const revoked = await app.inject({
@@ -706,8 +837,14 @@ test('PATCH /v1/auth/keys/:id enforces session, CSRF, ownership, and strict vali
     absoluteExpiresAt: new Date(NOW.getTime() + 30 * DAY),
   });
 
-  const ownerHeaders = { ...sessionHeaders(ownerSecret), 'content-type': 'application/json' };
-  const otherHeaders = { ...sessionHeaders(otherSecret), 'content-type': 'application/json' };
+  const ownerHeaders = {
+    ...sessionHeaders(ownerSecret),
+    'content-type': 'application/json',
+  };
+  const otherHeaders = {
+    ...sessionHeaders(otherSecret),
+    'content-type': 'application/json',
+  };
   const created = await app.inject({
     method: 'POST',
     url: '/v1/auth/keys',
@@ -811,7 +948,10 @@ test('PATCH /v1/auth/keys/:id enforces session, CSRF, ownership, and strict vali
   const invalidPayloads: Array<{ payload: unknown; path: string }> = [
     { payload: {}, path: '' },
     { payload: [], path: '' },
-    { payload: { expires_at: new Date(NOW.getTime() + DAY).toISOString() }, path: 'expires_at' },
+    {
+      payload: { expires_at: new Date(NOW.getTime() + DAY).toISOString() },
+      path: 'expires_at',
+    },
     { payload: { label: 'Valid', expires_at: null }, path: 'expires_at' },
     { payload: { user_id: other.id }, path: 'user_id' },
     { payload: { extra: 'nope' }, path: 'extra' },
@@ -832,7 +972,11 @@ test('PATCH /v1/auth/keys/:id enforces session, CSRF, ownership, and strict vali
       headers: ownerHeaders,
       payload: JSON.stringify(payload),
     });
-    assert.equal(response.statusCode, 400, JSON.stringify(payload).slice(0, 60));
+    assert.equal(
+      response.statusCode,
+      400,
+      JSON.stringify(payload).slice(0, 60),
+    );
     assert.equal(response.headers['cache-control'], 'no-store');
     const body = response.json();
     assert.equal(body.error.code, 'VALIDATION_ERROR');

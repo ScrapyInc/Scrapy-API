@@ -1,11 +1,22 @@
 import type { FastifyInstance } from 'fastify';
 
 import { parseUpdateKeyMetadataBody } from '../../auth/validation.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
-import { keyNotFound, readKeyRecordId, toPublicKey, type KeyRouteDeps } from './key-view.ts';
+import {
+  type KeyRouteDeps,
+  keyNotFound,
+  readKeyRecordId,
+  toPublicKey,
+} from './key-view.ts';
 
-export function registerUpdateKey(app: FastifyInstance, deps: KeyRouteDeps): void {
+export function registerUpdateKey(
+  app: FastifyInstance,
+  deps: KeyRouteDeps,
+): void {
   app.patch(
     '/v1/auth/keys/:id',
     {
@@ -22,12 +33,12 @@ export function registerUpdateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
       const result = await deps.store.updateOwnedApiKeyMetadata(
         auth.user.id,
         readKeyRecordId(request.params),
-        patch
+        patch,
       );
       if (result.outcome === 'not_found') {
         throw keyNotFound();
       }
       return reply.code(200).send(toPublicKey(result.key));
-    }
+    },
   );
 }

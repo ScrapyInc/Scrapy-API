@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-
-import {
-  SignInLimiter,
-  signInAccountKey,
-} from '../../../src/auth/signin-limiter.ts';
 import {
   CredentialWriteLimiter,
   credentialWriteKey,
 } from '../../../src/auth/credential-write-limiter.ts';
+import {
+  SignInLimiter,
+  signInAccountKey,
+} from '../../../src/auth/signin-limiter.ts';
 import { createRedisClient } from '../../../src/db/redis.ts';
 
-const REDIS_URL = process.env.AUTH_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379/15';
+const REDIS_URL =
+  process.env.AUTH_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379/15';
 const SECRET = 'r'.repeat(32);
 const NOW = 1_800_000_000_000;
 
@@ -35,7 +35,7 @@ async function expectHttpError(
   promise: Promise<unknown>,
   status: number,
   code: string,
-  message: string
+  message: string,
 ): Promise<void> {
   await assert.rejects(
     promise,
@@ -45,7 +45,7 @@ async function expectHttpError(
       error.statusCode === status &&
       'code' in error &&
       error.code === code &&
-      error.message === message
+      error.message === message,
   );
 }
 
@@ -61,12 +61,15 @@ test('the 10th account attempt is allowed and the 11th is denied without adding'
     limiter.reserve(email, ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many sign-in attempts.'
+    'Too many sign-in attempts.',
   );
 
   const accountKey = signInAccountKey(email, SECRET);
   assert.equal(await redis.zcard(accountKey), 10);
-  assert.equal(await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.10'), 10);
+  assert.equal(
+    await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.10'),
+    10,
+  );
 
   const keys = await redis.keys('scrapy:auth:{signin:v1}:account:*');
   assert.equal(keys.length, 1);
@@ -88,10 +91,13 @@ test('the 60th IP attempt is allowed and the 61st is denied', async () => {
     limiter.reserve('ip-limit-61@example.com', ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many sign-in attempts.'
+    'Too many sign-in attempts.',
   );
 
-  assert.equal(await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.20'), 60);
+  assert.equal(
+    await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.20'),
+    60,
+  );
   const accountKeys = await redis.keys('scrapy:auth:{signin:v1}:account:*');
   assert.equal(accountKeys.length, 60);
 });
@@ -111,12 +117,15 @@ test('a successful sign-in releases the account slot but not the IP slot', async
     limiter.reserve(email, ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many sign-in attempts.'
+    'Too many sign-in attempts.',
   );
 
   const accountKey = signInAccountKey(email, SECRET);
   assert.equal(await redis.zcard(accountKey), 10);
-  assert.equal(await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.30'), 11);
+  assert.equal(
+    await redis.zcard('scrapy:auth:{signin:v1}:ip:198.51.100.30'),
+    11,
+  );
 });
 
 test('two app instances share the same account limit', async () => {
@@ -132,7 +141,7 @@ test('two app instances share the same account limit', async () => {
     second.reserve(email, ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many sign-in attempts.'
+    'Too many sign-in attempts.',
   );
 });
 
@@ -149,7 +158,7 @@ test('entries older than five minutes leave the window', async () => {
     limiter.reserve(email, ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many sign-in attempts.'
+    'Too many sign-in attempts.',
   );
 
   now += 5 * 60 * 1000;
@@ -160,14 +169,14 @@ test('entries older than five minutes leave the window', async () => {
 test('a Redis outage is a 503 and never becomes an in-memory allow', async () => {
   const outage = createRedisClient('redis://127.0.0.1:1/15');
   outage.removeAllListeners('error');
-  outage.on('error', () => {});
+  outage.on('error', () => undefined);
   try {
     const limiter = new SignInLimiter(outage, SECRET, { timeoutMs: 250 });
     await expectHttpError(
       limiter.reserve('outage@example.com', '198.51.100.60'),
       503,
       'SERVICE_UNAVAILABLE',
-      'Sign-in is temporarily unavailable.'
+      'Sign-in is temporarily unavailable.',
     );
   } finally {
     outage.disconnect();
@@ -185,7 +194,7 @@ test('credential writes allow 12 per IP per minute and deny the 13th', async () 
     limiter.take(ip),
     429,
     'RATE_LIMIT_EXCEEDED',
-    'Too many credential-write attempts.'
+    'Too many credential-write attempts.',
   );
 
   const key = credentialWriteKey(ip);
@@ -200,14 +209,14 @@ test('credential writes allow 12 per IP per minute and deny the 13th', async () 
 test('the credential-write limiter fails closed during an outage', async () => {
   const outage = createRedisClient('redis://127.0.0.1:1/15');
   outage.removeAllListeners('error');
-  outage.on('error', () => {});
+  outage.on('error', () => undefined);
   try {
     const limiter = new CredentialWriteLimiter(outage, { timeoutMs: 250 });
     await expectHttpError(
       limiter.take('198.51.100.72'),
       503,
       'SERVICE_UNAVAILABLE',
-      'Credential changes are temporarily unavailable.'
+      'Credential changes are temporarily unavailable.',
     );
   } finally {
     outage.disconnect();

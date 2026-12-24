@@ -1,5 +1,4 @@
-import type { ServiceStore } from '../db/service/types.ts';
-import type { MockPaymentOutcome } from '../db/service/types.ts';
+import type { MockPaymentOutcome, ServiceStore } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import { getCreditPack } from './credit-packs.ts';
 
@@ -31,18 +30,24 @@ export function simulateMockOutcome(referenceId: string): MockPaymentOutcome {
   return 'approved';
 }
 
-export function createMockPaymentService(store: ServiceStore): MockPaymentService {
+export function createMockPaymentService(
+  store: ServiceStore,
+): MockPaymentService {
   return {
     async pay(input: MockPaymentInput): Promise<MockPaymentResponse> {
       const pack = getCreditPack(input.packId);
       if (!pack) {
-        throw new HttpError(400, 'INVALID_PACK', `Unknown credit pack: ${input.packId}`);
+        throw new HttpError(
+          400,
+          'INVALID_PACK',
+          `Unknown credit pack: ${input.packId}`,
+        );
       }
       if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(input.referenceId)) {
         throw new HttpError(
           400,
           'INVALID_REFERENCE_ID',
-          'reference_id must be 1-128 characters of letters, digits, _, ., :, or -'
+          'reference_id must be 1-128 characters of letters, digits, _, ., :, or -',
         );
       }
 
@@ -57,10 +62,18 @@ export function createMockPaymentService(store: ServiceStore): MockPaymentServic
       });
 
       if (result.outcome === 'declined') {
-        throw new HttpError(402, 'PAYMENT_DECLINED', 'Mock payment was declined');
+        throw new HttpError(
+          402,
+          'PAYMENT_DECLINED',
+          'Mock payment was declined',
+        );
       }
       if (result.outcome === 'failed') {
-        throw new HttpError(503, 'PAYMENT_UNAVAILABLE', 'Mock payment simulator is unavailable');
+        throw new HttpError(
+          503,
+          'PAYMENT_UNAVAILABLE',
+          'Mock payment simulator is unavailable',
+        );
       }
 
       return {

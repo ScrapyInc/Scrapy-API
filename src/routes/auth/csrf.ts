@@ -20,7 +20,10 @@ export interface CsrfRouteDeps {
   contexts: PreAuthContextService;
 }
 
-export function registerCsrfRoute(app: FastifyInstance, deps: CsrfRouteDeps): void {
+export function registerCsrfRoute(
+  app: FastifyInstance,
+  deps: CsrfRouteDeps,
+): void {
   app.post('/v1/auth/csrf', async (request, reply) => {
     setNoStore(reply);
     assertAllowedOrigin(request, deps.config);
@@ -40,7 +43,10 @@ export function registerCsrfRoute(app: FastifyInstance, deps: CsrfRouteDeps): vo
     }
 
     const created = await deps.contexts.create();
-    appendSetCookie(reply, contextCookie(deps.config, created.secret, created.createdAt));
+    appendSetCookie(
+      reply,
+      contextCookie(deps.config, created.secret, created.createdAt),
+    );
     return reply.send({ token: csrfProof(created.secret, 'context') });
   });
 }

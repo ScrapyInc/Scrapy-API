@@ -6,7 +6,9 @@ import type {
 } from '../../src/config.ts';
 
 /** Complete auth settings for tests that never exercise real providers. */
-export function createTestAuthConfig(overrides: Partial<AuthConfig> = {}): AuthConfig {
+export function createTestAuthConfig(
+  overrides: Partial<AuthConfig> = {},
+): AuthConfig {
   return {
     appOrigin: 'http://localhost:5173',
     trustProxy: false,
@@ -42,7 +44,9 @@ export function createTestPlaygroundConfig(
  * Single source of AppConfig defaults for tests. Callers override only the
  * fields their suite actually cares about.
  */
-export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+export function createTestConfig(
+  overrides: Partial<AppConfig> = {},
+): AppConfig {
   return {
     port: 3000,
     host: '0.0.0.0',
@@ -51,12 +55,14 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     appVersion: 'test',
     staleAfterHours: 48,
     databaseUrl:
-      process.env.DATABASE_URL ?? 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
+      process.env.DATABASE_URL ??
+      'postgresql://app@127.0.0.1:5432/supermarket_api_test',
     serviceDatabaseUrl:
       process.env.SERVICE_DATABASE_URL ??
       'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
     redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-    apiKeyPepper: process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
+    apiKeyPepper:
+      process.env.API_KEY_PEPPER ?? 'test-pepper-32-characters-minimum-length',
     githubRepository: '',
     githubWorkflowId: '',
     githubRef: '',

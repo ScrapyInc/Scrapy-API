@@ -6,11 +6,18 @@ export interface StoredCandidate {
   nameTokens: readonly string[];
 }
 
-export function matchesStoredCandidate(product: StoredCandidate, query: string): boolean {
+export function matchesStoredCandidate(
+  product: StoredCandidate,
+  query: string,
+): boolean {
   const q = query.trim();
   if (q.length === 0) return false;
   if (product.itemCode === q) return true;
-  if (product.itemName !== null && normalizeQuery(product.itemName) === normalizeQuery(q)) return true;
+  if (
+    product.itemName !== null &&
+    normalizeQuery(product.itemName) === normalizeQuery(q)
+  )
+    return true;
   return tokenize(q).some((token) => product.nameTokens.includes(token));
 }
 
@@ -35,14 +42,16 @@ export function nameCandidatesBatchSql(phraseCount: number): string {
     const code = param++;
     const name = param++;
     const tokens = param++;
-    branches.push([
-      `SELECT *, ${index} AS phrase_idx`,
-      'FROM public.products',
-      'WHERE country_code = $1 AND chain_id = ANY($2::text[])',
-      `AND (item_code = $${code}`,
-      `   OR lower(btrim(item_name)) = $${name}`,
-      `   OR name_tokens && $${tokens}::text[])`,
-    ].join('\n'));
+    branches.push(
+      [
+        `SELECT *, ${index} AS phrase_idx`,
+        'FROM public.products',
+        'WHERE country_code = $1 AND chain_id = ANY($2::text[])',
+        `AND (item_code = $${code}`,
+        `   OR lower(btrim(item_name)) = $${name}`,
+        `   OR name_tokens && $${tokens}::text[])`,
+      ].join('\n'),
+    );
   }
   return branches.join('\nUNION ALL\n');
 }

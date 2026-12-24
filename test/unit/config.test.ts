@@ -6,8 +6,10 @@ import { ConfigError, loadConfig } from '../../src/config.ts';
 
 function baseEnv(): Record<string, string> {
   return {
-    DATABASE_URL: 'postgresql://app:app-password@db.example:5432/postgres?sslmode=require',
-    SERVICE_DATABASE_URL: 'postgresql://app:app-password@db.example:5432/service_db?sslmode=require',
+    DATABASE_URL:
+      'postgresql://app:app-password@db.example:5432/postgres?sslmode=require',
+    SERVICE_DATABASE_URL:
+      'postgresql://app:app-password@db.example:5432/service_db?sslmode=require',
     REDIS_URL: 'rediss://:password@db.example:6379',
     API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
     APP_ORIGIN: 'https://scrapy-dev.pages.dev',
@@ -19,39 +21,62 @@ function baseEnv(): Record<string, string> {
   };
 }
 
-const manifestPath = fileURLToPath(new URL('../../contracts/fixtures/market-identities.json', import.meta.url));
+const manifestPath = fileURLToPath(
+  new URL('../../contracts/fixtures/market-identities.json', import.meta.url),
+);
 const marketBindings = [
-  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour'] },
-  { country: 'ES', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour-es'] },
+  {
+    country: 'IL',
+    kind: 'local',
+    adapterId: 'catalog',
+    enabled: true,
+    chainIds: ['carrefour'],
+  },
+  {
+    country: 'ES',
+    kind: 'local',
+    adapterId: 'catalog',
+    enabled: true,
+    chainIds: ['carrefour-es'],
+  },
   { country: 'ES', kind: 'live', adapterId: 'fixture-live', enabled: true },
   { country: 'US', kind: 'live', adapterId: 'fixture-live', enabled: true },
 ];
 const adapters = { catalog: 'local', 'fixture-live': 'live' } as const;
 
 test('market config resolves each enabled local and live source in its own country', () => {
-  const config = loadConfig({
-    ...baseEnv(),
-    CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
-    SEARCH_MARKET_BINDINGS: JSON.stringify(marketBindings),
-  }, adapters);
+  const config = loadConfig(
+    {
+      ...baseEnv(),
+      CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
+      SEARCH_MARKET_BINDINGS: JSON.stringify(marketBindings),
+    },
+    adapters,
+  );
 
   assert.deepEqual(config.searchMarkets.supportedCountries, ['ES', 'IL', 'US']);
   assert.deepEqual(config.searchMarkets.sourcesFor('IL'), [marketBindings[0]]);
-  assert.deepEqual(config.searchMarkets.sourcesFor('ES'), marketBindings.slice(1, 3));
+  assert.deepEqual(
+    config.searchMarkets.sourcesFor('ES'),
+    marketBindings.slice(1, 3),
+  );
   assert.deepEqual(config.searchMarkets.sourcesFor('US'), [marketBindings[3]]);
   assert.deepEqual(config.searchMarkets.sourcesFor('FR'), []);
   assert.equal(config.chainShortlistCap, 6);
 });
 
 test('live-only configuration needs no catalog manifest and disabled sources do not enable a country', () => {
-  const config = loadConfig({
-    ...baseEnv(),
-    SEARCH_MARKET_BINDINGS: JSON.stringify([
-      marketBindings[3],
-      { ...marketBindings[2], enabled: false },
-    ]),
-    CHAIN_SHORTLIST_CAP: '8',
-  }, adapters);
+  const config = loadConfig(
+    {
+      ...baseEnv(),
+      SEARCH_MARKET_BINDINGS: JSON.stringify([
+        marketBindings[3],
+        { ...marketBindings[2], enabled: false },
+      ]),
+      CHAIN_SHORTLIST_CAP: '8',
+    },
+    adapters,
+  );
 
   assert.deepEqual(config.searchMarkets.supportedCountries, ['US']);
   assert.equal(config.chainShortlistCap, 8);
@@ -70,32 +95,54 @@ test('market config rejects duplicate, malformed, cross-market, and unregistered
   ];
 
   for (const bindings of badBindings) {
-    assert.throws(() => loadConfig({
-      ...baseEnv(),
-      CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
-      SEARCH_MARKET_BINDINGS: JSON.stringify(bindings),
-    }, adapters), (error: unknown) => error instanceof ConfigError &&
-      error.invalid.includes('SEARCH_MARKET_BINDINGS'));
+    assert.throws(
+      () =>
+        loadConfig(
+          {
+            ...baseEnv(),
+            CATALOG_IDENTITY_MANIFEST_PATH: manifestPath,
+            SEARCH_MARKET_BINDINGS: JSON.stringify(bindings),
+          },
+          adapters,
+        ),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('SEARCH_MARKET_BINDINGS'),
+    );
   }
 
-  assert.throws(() => loadConfig({
-    ...baseEnv(),
-    SEARCH_MARKET_BINDINGS: JSON.stringify([marketBindings[0]]),
-  }), (error: unknown) => error instanceof ConfigError &&
-    error.missing.includes('CATALOG_IDENTITY_MANIFEST_PATH'));
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        SEARCH_MARKET_BINDINGS: JSON.stringify([marketBindings[0]]),
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError &&
+      error.missing.includes('CATALOG_IDENTITY_MANIFEST_PATH'),
+  );
 });
 
 test('startup rejects a manifest without a supported schema and a cap that is not a positive integer', () => {
-  const unrelatedJson = fileURLToPath(new URL('../../package.json', import.meta.url));
+  const unrelatedJson = fileURLToPath(
+    new URL('../../package.json', import.meta.url),
+  );
   assert.throws(
-    () => loadConfig({ ...baseEnv(), CATALOG_IDENTITY_MANIFEST_PATH: unrelatedJson }),
-    (error: unknown) => error instanceof ConfigError &&
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        CATALOG_IDENTITY_MANIFEST_PATH: unrelatedJson,
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError &&
       error.invalid.includes('CATALOG_IDENTITY_MANIFEST_PATH'),
   );
   for (const cap of ['0', '-1', '1.5', 'not-a-number', '9007199254740992']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), CHAIN_SHORTLIST_CAP: cap }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('CHAIN_SHORTLIST_CAP'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('CHAIN_SHORTLIST_CAP'),
     );
   }
 });
@@ -116,7 +163,10 @@ test('hybrid settings use the selected models and default retrieval budgets', ()
   assert.equal(cfg.reranker?.apiKey, 'fixture-rerank-key');
   assert.equal(cfg.semanticSearch?.embeddingModel, 'gemini-embedding-2');
   assert.equal(cfg.semanticSearch?.embeddingApiKey, 'fixture-embedding-key');
-  assert.equal(cfg.semanticSearch?.embeddingBaseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+  assert.equal(
+    cfg.semanticSearch?.embeddingBaseUrl,
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
   assert.equal(cfg.semanticSearch?.dimensions, 768);
   assert.equal(cfg.semanticSearch?.topK, 100);
   assert.equal(cfg.semanticSearch?.similarityThreshold, undefined);
@@ -171,20 +221,28 @@ test('rerank-only mode requires RERANK_API_KEY but not EMBEDDING_API_KEY', () =>
 
 test('legacy NVIDIA_API_KEY does not satisfy RERANK_API_KEY', () => {
   assert.throws(
-    () => loadConfig({
-      ...baseEnv(),
-      NVIDIA_API_KEY: 'legacy-nvidia-key',
-      RERANK_MODEL: 'rerank-v5.0-fast',
-    }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('RERANK_API_KEY'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        NVIDIA_API_KEY: 'legacy-nvidia-key',
+        RERANK_MODEL: 'rerank-v5.0-fast',
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.missing.includes('RERANK_API_KEY'),
   );
 });
 
 test('RERANK_MODEL must be a Cohere rerank model', () => {
   for (const model of ['nvidia/nemotron-3.5-rerank-1b', 'gemini-embedding-2']) {
     assert.throws(
-      () => loadConfig({ ...baseEnv(), RERANK_MODEL: model, RERANK_API_KEY: 'fixture-rerank-key' }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('RERANK_MODEL'),
+      () =>
+        loadConfig({
+          ...baseEnv(),
+          RERANK_MODEL: model,
+          RERANK_API_KEY: 'fixture-rerank-key',
+        }),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('RERANK_MODEL'),
     );
   }
 });
@@ -237,14 +295,26 @@ test('vector mode requires all ZILLIZ vars, EMBEDDING_API_KEY, RERANK_MODEL, and
     () => loadConfig({ ...baseEnv(), ZILLIZ_URI: 'https://cluster.example' }),
     (error: unknown) => {
       assert.ok(error instanceof ConfigError);
-      for (const name of ['ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION', 'EMBEDDING_API_KEY', 'RERANK_MODEL', 'RERANK_API_KEY']) {
+      for (const name of [
+        'ZILLIZ_TOKEN',
+        'ZILLIZ_COLLECTION',
+        'EMBEDDING_API_KEY',
+        'RERANK_MODEL',
+        'RERANK_API_KEY',
+      ]) {
         assert.ok(error.missing.includes(name), `expected missing ${name}`);
       }
       return true;
     },
   );
 
-  for (const missingName of ['ZILLIZ_URI', 'ZILLIZ_TOKEN', 'ZILLIZ_COLLECTION', 'EMBEDDING_API_KEY', 'RERANK_API_KEY'] as const) {
+  for (const missingName of [
+    'ZILLIZ_URI',
+    'ZILLIZ_TOKEN',
+    'ZILLIZ_COLLECTION',
+    'EMBEDDING_API_KEY',
+    'RERANK_API_KEY',
+  ] as const) {
     const env: Record<string, string> = {
       ...baseEnv(),
       ZILLIZ_URI: 'https://cluster.example',
@@ -257,21 +327,24 @@ test('vector mode requires all ZILLIZ vars, EMBEDDING_API_KEY, RERANK_MODEL, and
     delete env[missingName];
     assert.throws(
       () => loadConfig(env),
-      (error: unknown) => error instanceof ConfigError && error.missing.includes(missingName),
+      (error: unknown) =>
+        error instanceof ConfigError && error.missing.includes(missingName),
       `expected missing ${missingName}`,
     );
   }
 
   assert.throws(
-    () => loadConfig({
-      ...baseEnv(),
-      ZILLIZ_URI: 'https://cluster.example',
-      ZILLIZ_TOKEN: 'fixture-token',
-      ZILLIZ_COLLECTION: 'products',
-      EMBEDDING_API_KEY: 'fixture-embedding-key',
-      RERANK_API_KEY: 'fixture-rerank-key',
-    }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('RERANK_MODEL'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        ZILLIZ_URI: 'https://cluster.example',
+        ZILLIZ_TOKEN: 'fixture-token',
+        ZILLIZ_COLLECTION: 'products',
+        EMBEDDING_API_KEY: 'fixture-embedding-key',
+        RERANK_API_KEY: 'fixture-rerank-key',
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.missing.includes('RERANK_MODEL'),
   );
 });
 
@@ -292,7 +365,9 @@ test('EMBEDDING_DIMENSIONS accepts the 128..3072 range and rejects out-of-range 
   for (const value of ['0', '127', '3073', '1.5', 'abc', '', '-128']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), EMBEDDING_DIMENSIONS: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_DIMENSIONS'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('EMBEDDING_DIMENSIONS'),
       value,
     );
   }
@@ -308,15 +383,28 @@ test('EMBEDDING_MODEL defaults to gemini-embedding-2 and requires a bare slug', 
     RERANK_API_KEY: 'fixture-rerank-key',
     RERANK_MODEL: 'rerank-v5.0-fast',
   };
-  assert.equal(loadConfig(withVector).semanticSearch?.embeddingModel, 'gemini-embedding-2');
   assert.equal(
-    loadConfig({ ...withVector, EMBEDDING_MODEL: 'gemini-embedding-001' }).semanticSearch?.embeddingModel,
+    loadConfig(withVector).semanticSearch?.embeddingModel,
+    'gemini-embedding-2',
+  );
+  assert.equal(
+    loadConfig({ ...withVector, EMBEDDING_MODEL: 'gemini-embedding-001' })
+      .semanticSearch?.embeddingModel,
     'gemini-embedding-001',
   );
-  for (const value of ['nvidia/nemotron-3.5-embed-8b', 'models/gemini-embedding-2', '/leading', '-leading', 'white space', '']) {
+  for (const value of [
+    'nvidia/nemotron-3.5-embed-8b',
+    'models/gemini-embedding-2',
+    '/leading',
+    '-leading',
+    'white space',
+    '',
+  ]) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), EMBEDDING_MODEL: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_MODEL'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('EMBEDDING_MODEL'),
       value,
     );
   }
@@ -337,12 +425,17 @@ test('EMBEDDING_BASE_URL defaults, strips a trailing slash, and rejects unsafe U
     'https://generativelanguage.googleapis.com/v1beta',
   );
   assert.equal(
-    loadConfig({ ...withVector, EMBEDDING_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/' })
-      .semanticSearch?.embeddingBaseUrl,
+    loadConfig({
+      ...withVector,
+      EMBEDDING_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/',
+    }).semanticSearch?.embeddingBaseUrl,
     'https://generativelanguage.googleapis.com/v1beta',
   );
   assert.equal(
-    loadConfig({ ...withVector, EMBEDDING_BASE_URL: 'https://ai.example.com/custom/' }).semanticSearch?.embeddingBaseUrl,
+    loadConfig({
+      ...withVector,
+      EMBEDDING_BASE_URL: 'https://ai.example.com/custom/',
+    }).semanticSearch?.embeddingBaseUrl,
     'https://ai.example.com/custom',
   );
   for (const value of [
@@ -356,7 +449,9 @@ test('EMBEDDING_BASE_URL defaults, strips a trailing slash, and rejects unsafe U
   ]) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), EMBEDDING_BASE_URL: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('EMBEDDING_BASE_URL'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('EMBEDDING_BASE_URL'),
       value,
     );
   }
@@ -364,59 +459,91 @@ test('EMBEDDING_BASE_URL defaults, strips a trailing slash, and rejects unsafe U
 
 test('vectorization failures aggregate every missing and invalid variable without leaking secrets', () => {
   assert.throws(
-    () => loadConfig({
-      ...baseEnv(),
-      ZILLIZ_URI: 'http://cluster.example',
-      ZILLIZ_COLLECTION: 'bad-collection-name!',
-      EMBEDDING_DIMENSIONS: '9999',
-      EMBEDDING_MODEL: 'nvidia/nemotron-3.5-embed-8b',
-      EMBEDDING_API_KEY: 'super-secret-embedding-key-11111',
-      RERANK_API_KEY: 'super-secret-rerank-key-22222',
-    }),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        ZILLIZ_URI: 'http://cluster.example',
+        ZILLIZ_COLLECTION: 'bad-collection-name!',
+        EMBEDDING_DIMENSIONS: '9999',
+        EMBEDDING_MODEL: 'nvidia/nemotron-3.5-embed-8b',
+        EMBEDDING_API_KEY: 'super-secret-embedding-key-11111',
+        RERANK_API_KEY: 'super-secret-rerank-key-22222',
+      }),
     (error: unknown) => {
       assert.ok(error instanceof ConfigError);
       assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
       assert.ok(error.missing.includes('RERANK_MODEL'));
-      for (const name of ['ZILLIZ_URI', 'ZILLIZ_COLLECTION', 'EMBEDDING_DIMENSIONS', 'EMBEDDING_MODEL']) {
+      for (const name of [
+        'ZILLIZ_URI',
+        'ZILLIZ_COLLECTION',
+        'EMBEDDING_DIMENSIONS',
+        'EMBEDDING_MODEL',
+      ]) {
         assert.ok(error.invalid.includes(name), `expected invalid ${name}`);
       }
-      assert.equal(error.message.includes('super-secret-embedding-key-11111'), false);
-      assert.equal(error.message.includes('super-secret-rerank-key-22222'), false);
+      assert.equal(
+        error.message.includes('super-secret-embedding-key-11111'),
+        false,
+      );
+      assert.equal(
+        error.message.includes('super-secret-rerank-key-22222'),
+        false,
+      );
       return true;
     },
   );
 });
 
 test('reranked result limit accepts a positive integer override', () => {
-  assert.equal(loadConfig({ ...baseEnv(), RERANK_RESULT_LIMIT: '3' }).rerankResultLimit, 3);
+  assert.equal(
+    loadConfig({ ...baseEnv(), RERANK_RESULT_LIMIT: '3' }).rerankResultLimit,
+    3,
+  );
   for (const limit of ['0', '-1', '1.5', '', '9007199254740992']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), RERANK_RESULT_LIMIT: limit }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('RERANK_RESULT_LIMIT'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('RERANK_RESULT_LIMIT'),
     );
   }
 });
 
 test('hybrid settings reject invalid caps or thresholds and incomplete credentials', () => {
-  assert.throws(() => loadConfig({
-    ...baseEnv(), RERANK_LEN_CAP: '0', VECTOR_SEARCH_TOP_K: '1.5',
-    VECTOR_SIMILARITY_THRESHOLD: '1.2', ZILLIZ_URI: 'http://cluster.example',
-  }), (error: unknown) => {
-    assert.ok(error instanceof ConfigError);
-    assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
-    assert.ok(error.missing.includes('ZILLIZ_COLLECTION'));
-    assert.ok(error.missing.includes('EMBEDDING_API_KEY'));
-    assert.ok(error.missing.includes('RERANK_MODEL'));
-    assert.ok(error.missing.includes('RERANK_API_KEY'));
-    for (const name of ['RERANK_LEN_CAP', 'VECTOR_SEARCH_TOP_K', 'VECTOR_SIMILARITY_THRESHOLD', 'ZILLIZ_URI']) {
-      assert.ok(error.invalid.includes(name));
-    }
-    return true;
-  });
+  assert.throws(
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        RERANK_LEN_CAP: '0',
+        VECTOR_SEARCH_TOP_K: '1.5',
+        VECTOR_SIMILARITY_THRESHOLD: '1.2',
+        ZILLIZ_URI: 'http://cluster.example',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.ok(error.missing.includes('ZILLIZ_TOKEN'));
+      assert.ok(error.missing.includes('ZILLIZ_COLLECTION'));
+      assert.ok(error.missing.includes('EMBEDDING_API_KEY'));
+      assert.ok(error.missing.includes('RERANK_MODEL'));
+      assert.ok(error.missing.includes('RERANK_API_KEY'));
+      for (const name of [
+        'RERANK_LEN_CAP',
+        'VECTOR_SEARCH_TOP_K',
+        'VECTOR_SIMILARITY_THRESHOLD',
+        'ZILLIZ_URI',
+      ]) {
+        assert.ok(error.invalid.includes(name));
+      }
+      return true;
+    },
+  );
 });
 
 test('loadConfig accepts a database CA certificate path', () => {
-  const config = loadConfig({ ...baseEnv(), DATABASE_SSLROOTCERT: 'certs/database.crt' });
+  const config = loadConfig({
+    ...baseEnv(),
+    DATABASE_SSLROOTCERT: 'certs/database.crt',
+  });
   assert.equal(config.databaseSslRootCert, 'certs/database.crt');
   assert.equal(loadConfig(baseEnv()).databaseSslRootCert, undefined);
 });
@@ -440,17 +567,31 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
 
 test('LAST_USED_SPACER defaults to 60000 ms and accepts zero and positive integers', () => {
   assert.equal(loadConfig(baseEnv()).lastUsedSpacerMs, 60_000);
-  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '' }).lastUsedSpacerMs, 60_000);
-  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '0' }).lastUsedSpacerMs, 0);
-  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '120' }).lastUsedSpacerMs, 120);
-  assert.equal(loadConfig({ ...baseEnv(), LAST_USED_SPACER: '300000' }).lastUsedSpacerMs, 300_000);
+  assert.equal(
+    loadConfig({ ...baseEnv(), LAST_USED_SPACER: '' }).lastUsedSpacerMs,
+    60_000,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), LAST_USED_SPACER: '0' }).lastUsedSpacerMs,
+    0,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), LAST_USED_SPACER: '120' }).lastUsedSpacerMs,
+    120,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), LAST_USED_SPACER: '300000' }).lastUsedSpacerMs,
+    300_000,
+  );
 });
 
 test('LAST_USED_SPACER rejects negative, non-integer, and non-numeric values', () => {
   for (const value of ['-1', '1.5', 'abc', ' ', '\t']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), LAST_USED_SPACER: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('LAST_USED_SPACER'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('LAST_USED_SPACER'),
       value,
     );
   }
@@ -479,7 +620,11 @@ test('loadConfig names a missing DATABASE_URL and no secret', () => {
 });
 
 test('production cannot keep a debug log level', () => {
-  const config = loadConfig({ ...baseEnv(), LOG_ENV: 'production', LOG_LEVEL: 'debug' });
+  const config = loadConfig({
+    ...baseEnv(),
+    LOG_ENV: 'production',
+    LOG_LEVEL: 'debug',
+  });
   assert.equal(config.logLevel, 'info');
 });
 
@@ -488,9 +633,11 @@ test('a remote database URL cannot disable TLS', () => {
     () =>
       loadConfig({
         ...baseEnv(),
-        DATABASE_URL: 'postgresql://app:app-password@db.example:5432/postgres?sslmode=disable',
+        DATABASE_URL:
+          'postgresql://app:app-password@db.example:5432/postgres?sslmode=disable',
       }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('DATABASE_URL'),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('DATABASE_URL'),
   );
 });
 
@@ -515,7 +662,8 @@ test('refresh dispatch settings are accepted together and rejected when incomple
   assert.equal(config.githubRef, 'refs/heads/main');
 
   assert.throws(
-    () => loadConfig({ ...baseEnv(), GITHUB_REPOSITORY: 'osherz80/Scrapy-API' }),
+    () =>
+      loadConfig({ ...baseEnv(), GITHUB_REPOSITORY: 'osherz80/Scrapy-API' }),
     (error: unknown) =>
       error instanceof ConfigError &&
       error.missing.includes('GITHUB_WORKFLOW_ID') &&
@@ -526,8 +674,14 @@ test('refresh dispatch settings are accepted together and rejected when incomple
 
 test('loadConfig requires SERVICE_DATABASE_URL', () => {
   assert.throws(
-    () => loadConfig({ ...baseEnv(), SERVICE_DATABASE_URL: undefined as unknown as string }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('SERVICE_DATABASE_URL'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        SERVICE_DATABASE_URL: undefined as unknown as string,
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError &&
+      error.missing.includes('SERVICE_DATABASE_URL'),
   );
 });
 
@@ -538,14 +692,18 @@ test('loadConfig validates SERVICE_DATABASE_URL format', () => {
         ...baseEnv(),
         SERVICE_DATABASE_URL: 'mysql://user:pass@host/db',
       }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('SERVICE_DATABASE_URL'),
+    (error: unknown) =>
+      error instanceof ConfigError &&
+      error.invalid.includes('SERVICE_DATABASE_URL'),
   );
 });
 
 test('loadConfig requires REDIS_URL', () => {
   assert.throws(
-    () => loadConfig({ ...baseEnv(), REDIS_URL: undefined as unknown as string }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('REDIS_URL'),
+    () =>
+      loadConfig({ ...baseEnv(), REDIS_URL: undefined as unknown as string }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.missing.includes('REDIS_URL'),
   );
 });
 
@@ -556,7 +714,8 @@ test('loadConfig validates REDIS_URL format and requires rediss for remote', () 
         ...baseEnv(),
         REDIS_URL: 'redis://user:pass@host:6379',
       }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('REDIS_URL'),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('REDIS_URL'),
   );
 
   assert.throws(
@@ -565,7 +724,8 @@ test('loadConfig validates REDIS_URL format and requires rediss for remote', () 
         ...baseEnv(),
         REDIS_URL: 'http://localhost:6379',
       }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('REDIS_URL'),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('REDIS_URL'),
   );
 });
 
@@ -587,8 +747,13 @@ test('loadConfig accepts local rediss without password', () => {
 
 test('loadConfig requires API_KEY_PEPPER', () => {
   assert.throws(
-    () => loadConfig({ ...baseEnv(), API_KEY_PEPPER: undefined as unknown as string }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('API_KEY_PEPPER'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        API_KEY_PEPPER: undefined as unknown as string,
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.missing.includes('API_KEY_PEPPER'),
   );
 });
 
@@ -599,13 +764,17 @@ test('loadConfig validates API_KEY_PEPPER minimum length', () => {
         ...baseEnv(),
         API_KEY_PEPPER: 'short',
       }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('API_KEY_PEPPER'),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('API_KEY_PEPPER'),
   );
 });
 
 test('loadConfig returns new config fields', () => {
   const config = loadConfig(baseEnv());
-  assert.equal(config.serviceDatabaseUrl, 'postgresql://app:app-password@db.example:5432/service_db?sslmode=require');
+  assert.equal(
+    config.serviceDatabaseUrl,
+    'postgresql://app:app-password@db.example:5432/service_db?sslmode=require',
+  );
   assert.equal(config.redisUrl, 'rediss://:password@db.example:6379');
   assert.equal(config.apiKeyPepper, 'test-pepper-32-characters-minimum-length');
 });
@@ -613,7 +782,8 @@ test('loadConfig returns new config fields', () => {
 test('sandbox payments are disabled by default and when explicitly turned off', () => {
   assert.equal(loadConfig(baseEnv()).sandboxPayments, undefined);
   assert.equal(
-    loadConfig({ ...baseEnv(), PAYMENT_SANDBOX_ENABLED: 'false' }).sandboxPayments,
+    loadConfig({ ...baseEnv(), PAYMENT_SANDBOX_ENABLED: 'false' })
+      .sandboxPayments,
     undefined,
   );
 });
@@ -622,7 +792,8 @@ test('enabled sandbox payments require a separate service database', () => {
   const config = loadConfig({
     ...baseEnv(),
     PAYMENT_SANDBOX_ENABLED: 'true',
-    SANDBOX_SERVICE_DATABASE_URL: 'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
+    SANDBOX_SERVICE_DATABASE_URL:
+      'postgresql://app:app-password@db.example:5432/sandbox_db?sslmode=require',
   });
   assert.deepEqual(config.sandboxPayments, {
     enabled: true,
@@ -702,26 +873,44 @@ test('auth config parses origin, proxy, secrets, and a hex flow key', () => {
   const config = loadConfig(baseEnv());
   assert.equal(config.auth?.appOrigin, 'https://scrapy-dev.pages.dev');
   assert.equal(config.auth?.trustProxy, 1);
-  assert.equal(config.auth?.authRateLimitKeySecret, 'test-rate-limit-key-32-characters-minimum');
+  assert.equal(
+    config.auth?.authRateLimitKeySecret,
+    'test-rate-limit-key-32-characters-minimum',
+  );
   assert.equal(config.auth?.googleClientId, 'test-google-client-id');
   assert.equal(config.auth?.googleClientSecret, 'test-google-client-secret');
   assert.equal(config.auth?.googleOAuthFlowKey.length, 32);
 });
 
 test('development defaults APP_ORIGIN to the local console origin', () => {
-  const config = loadConfig({ ...baseEnv(), APP_ORIGIN: undefined as unknown as string });
+  const config = loadConfig({
+    ...baseEnv(),
+    APP_ORIGIN: undefined as unknown as string,
+  });
   assert.equal(config.auth?.appOrigin, 'http://localhost:5173');
   assert.equal(config.auth?.trustProxy, 1);
 });
 
 test('production requires an HTTPS APP_ORIGIN', () => {
   assert.throws(
-    () => loadConfig({ ...baseEnv(), APP_ORIGIN: undefined as unknown as string, LOG_ENV: 'production' }),
-    (error: unknown) => error instanceof ConfigError && error.missing.includes('APP_ORIGIN'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        APP_ORIGIN: undefined as unknown as string,
+        LOG_ENV: 'production',
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.missing.includes('APP_ORIGIN'),
   );
   assert.throws(
-    () => loadConfig({ ...baseEnv(), APP_ORIGIN: 'http://localhost:5173', LOG_ENV: 'production' }),
-    (error: unknown) => error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        APP_ORIGIN: 'http://localhost:5173',
+        LOG_ENV: 'production',
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
   );
 });
 
@@ -736,20 +925,30 @@ test('APP_ORIGIN rejects paths, credentials, query strings, and trailing slashes
   ]) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), APP_ORIGIN: origin }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('APP_ORIGIN'),
       origin,
     );
   }
 });
 
 test('TRUST_PROXY accepts only false, true, 0, or 1', () => {
-  for (const [value, expected] of [['false', false], ['0', false], ['true', true], ['1', 1]] as const) {
-    assert.equal(loadConfig({ ...baseEnv(), TRUST_PROXY: value }).auth?.trustProxy, expected);
+  for (const [value, expected] of [
+    ['false', false],
+    ['0', false],
+    ['true', true],
+    ['1', 1],
+  ] as const) {
+    assert.equal(
+      loadConfig({ ...baseEnv(), TRUST_PROXY: value }).auth?.trustProxy,
+      expected,
+    );
   }
   for (const value of ['2', 'yes', 'localhost']) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), TRUST_PROXY: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('TRUST_PROXY'),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('TRUST_PROXY'),
     );
   }
 });
@@ -757,24 +956,45 @@ test('TRUST_PROXY accepts only false, true, 0, or 1', () => {
 test('GOOGLE_OAUTH_FLOW_KEY accepts canonical 32-byte hex and base64url', () => {
   const base64url = Buffer.alloc(32, 7).toString('base64url');
   assert.equal(base64url.length, 43);
-  assert.equal(loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: 'AB'.repeat(32) }).auth?.googleOAuthFlowKey.length, 32);
-  assert.equal(loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: base64url }).auth?.googleOAuthFlowKey.length, 32);
+  assert.equal(
+    loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: 'AB'.repeat(32) }).auth
+      ?.googleOAuthFlowKey.length,
+    32,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: base64url }).auth
+      ?.googleOAuthFlowKey.length,
+    32,
+  );
 });
 
 test('GOOGLE_OAUTH_FLOW_KEY rejects wrong lengths, non-canonical base64url, and blank Google fields', () => {
   const nonCanonicalBase64url = `${Buffer.alloc(32, 7).toString('base64url').slice(0, 42)}B`;
-  for (const value of ['a'.repeat(63), 'z'.repeat(64), `${'a'.repeat(42)}!`, nonCanonicalBase64url, 'short']) {
+  for (const value of [
+    'a'.repeat(63),
+    'z'.repeat(64),
+    `${'a'.repeat(42)}!`,
+    nonCanonicalBase64url,
+    'short',
+  ]) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('GOOGLE_OAUTH_FLOW_KEY'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('GOOGLE_OAUTH_FLOW_KEY'),
       value,
     );
   }
 
-  for (const field of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_FLOW_KEY'] as const) {
+  for (const field of [
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+    'GOOGLE_OAUTH_FLOW_KEY',
+  ] as const) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), [field]: '   ' }),
-      (error: unknown) => error instanceof ConfigError && error.missing.includes(field),
+      (error: unknown) =>
+        error instanceof ConfigError && error.missing.includes(field),
       field,
     );
   }
@@ -784,7 +1004,9 @@ test('AUTH_RATE_LIMIT_KEY_SECRET rejects short values and whitespace', () => {
   for (const value of ['short', `${'a'.repeat(32)} `, `a b${'a'.repeat(32)}`]) {
     assert.throws(
       () => loadConfig({ ...baseEnv(), AUTH_RATE_LIMIT_KEY_SECRET: value }),
-      (error: unknown) => error instanceof ConfigError && error.invalid.includes('AUTH_RATE_LIMIT_KEY_SECRET'),
+      (error: unknown) =>
+        error instanceof ConfigError &&
+        error.invalid.includes('AUTH_RATE_LIMIT_KEY_SECRET'),
     );
   }
 });
@@ -792,29 +1014,39 @@ test('AUTH_RATE_LIMIT_KEY_SECRET rejects short values and whitespace', () => {
 test('BILLING_MOCK_TOPUP_ENABLED defaults to false and requires explicit enablement in eligible environments', () => {
   assert.equal(loadConfig(baseEnv()).billing.mockTopUpEnabled, false);
   assert.equal(
-    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: undefined as unknown as string }).billing
+    loadConfig({
+      ...baseEnv(),
+      BILLING_MOCK_TOPUP_ENABLED: undefined as unknown as string,
+    }).billing.mockTopUpEnabled,
+    false,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'false' }).billing
       .mockTopUpEnabled,
     false,
   );
   assert.equal(
-    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: 'false' }).billing.mockTopUpEnabled,
-    false,
-  );
-  assert.equal(
-    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '0' }).billing.mockTopUpEnabled,
+    loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: '0' }).billing
+      .mockTopUpEnabled,
     false,
   );
 
   for (const logEnv of ['development', 'local', 'test', 'staging', 'sandbox']) {
     assert.equal(
-      loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: 'true' }).billing
-        .mockTopUpEnabled,
+      loadConfig({
+        ...baseEnv(),
+        LOG_ENV: logEnv,
+        BILLING_MOCK_TOPUP_ENABLED: 'true',
+      }).billing.mockTopUpEnabled,
       true,
       `${logEnv} with true`,
     );
     assert.equal(
-      loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: '1' }).billing
-        .mockTopUpEnabled,
+      loadConfig({
+        ...baseEnv(),
+        LOG_ENV: logEnv,
+        BILLING_MOCK_TOPUP_ENABLED: '1',
+      }).billing.mockTopUpEnabled,
       true,
       `${logEnv} with 1`,
     );
@@ -840,8 +1072,11 @@ test('BILLING_MOCK_TOPUP_ENABLED is always blocked in live production and inelig
   for (const logEnv of ['production', 'PRODUCTION', 'prod', 'live']) {
     for (const flag of ['true', '1']) {
       assert.equal(
-        loadConfig({ ...baseEnv(), LOG_ENV: logEnv, BILLING_MOCK_TOPUP_ENABLED: flag }).billing
-          .mockTopUpEnabled,
+        loadConfig({
+          ...baseEnv(),
+          LOG_ENV: logEnv,
+          BILLING_MOCK_TOPUP_ENABLED: flag,
+        }).billing.mockTopUpEnabled,
         false,
         `${logEnv} with ${flag}`,
       );
@@ -854,14 +1089,21 @@ test('BILLING_MOCK_TOPUP_ENABLED rejects any other value with ConfigError', () =
     assert.throws(
       () => loadConfig({ ...baseEnv(), BILLING_MOCK_TOPUP_ENABLED: value }),
       (error: unknown) =>
-        error instanceof ConfigError && error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
+        error instanceof ConfigError &&
+        error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
       value,
     );
   }
   assert.throws(
-    () => loadConfig({ ...baseEnv(), LOG_ENV: 'production', BILLING_MOCK_TOPUP_ENABLED: 'yes' }),
+    () =>
+      loadConfig({
+        ...baseEnv(),
+        LOG_ENV: 'production',
+        BILLING_MOCK_TOPUP_ENABLED: 'yes',
+      }),
     (error: unknown) =>
-      error instanceof ConfigError && error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
+      error instanceof ConfigError &&
+      error.invalid.includes('BILLING_MOCK_TOPUP_ENABLED'),
   );
 });
 
@@ -953,12 +1195,15 @@ test('paddle config rejects invalid PADDLE_CHECKOUT_ENVIRONMENT', () => {
   assert.throws(
     () => loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: 'staging' }),
     (error: unknown) =>
-      error instanceof ConfigError && error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
+      error instanceof ConfigError &&
+      error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
   );
   assert.throws(
-    () => loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: 'production' }),
+    () =>
+      loadConfig({ ...baseEnv(), PADDLE_CHECKOUT_ENVIRONMENT: 'production' }),
     (error: unknown) =>
-      error instanceof ConfigError && error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
+      error instanceof ConfigError &&
+      error.invalid.includes('PADDLE_CHECKOUT_ENVIRONMENT'),
   );
 });
 
@@ -1108,7 +1353,8 @@ test('paddle config rejects invalid BILLING_SUBSCRIPTIONS_ENABLED value', () => 
     assert.throws(
       () => loadConfig({ ...baseEnv(), BILLING_SUBSCRIPTIONS_ENABLED: value }),
       (error: unknown) =>
-        error instanceof ConfigError && error.invalid.includes('BILLING_SUBSCRIPTIONS_ENABLED'),
+        error instanceof ConfigError &&
+        error.invalid.includes('BILLING_SUBSCRIPTIONS_ENABLED'),
       `value: ${value}`,
     );
   }
@@ -1165,7 +1411,8 @@ test('playground honors an explicit enable switch in both directions', () => {
     );
   }
   assert.equal(
-    loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: 'false' }).playground.enabled,
+    loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: 'false' }).playground
+      .enabled,
     false,
   );
 });
@@ -1189,7 +1436,8 @@ test('explicit playground enablement without a Turnstile secret raises ConfigErr
         PLAYGROUND_ENABLED: 'true',
         PLAYGROUND_TURNSTILE_SECRET_KEY: '   ',
       }),
-    (error: unknown) => error instanceof ConfigError &&
+    (error: unknown) =>
+      error instanceof ConfigError &&
       error.missing.includes('PLAYGROUND_TURNSTILE_SECRET_KEY'),
   );
 });
@@ -1215,7 +1463,8 @@ test('playground rejects invalid enable switch values', () => {
     assert.throws(
       () => loadConfig({ ...baseEnv(), PLAYGROUND_ENABLED: value }),
       (error: unknown) =>
-        error instanceof ConfigError && error.invalid.includes('PLAYGROUND_ENABLED'),
+        error instanceof ConfigError &&
+        error.invalid.includes('PLAYGROUND_ENABLED'),
       value,
     );
   }
@@ -1263,7 +1512,8 @@ test('playground admission limits reject out-of-range and malformed values', () 
     for (const value of values) {
       assert.throws(
         () => loadConfig({ ...baseEnv(), [name]: value }),
-        (error: unknown) => error instanceof ConfigError && error.invalid.includes(name),
+        (error: unknown) =>
+          error instanceof ConfigError && error.invalid.includes(name),
         `${name}=${value}`,
       );
     }
@@ -1279,7 +1529,8 @@ test('production rejects Cloudflare dummy Turnstile secrets', () => {
           LOG_ENV: 'production',
           PLAYGROUND_TURNSTILE_SECRET_KEY: secret,
         }),
-      (error: unknown) => error instanceof ConfigError &&
+      (error: unknown) =>
+        error instanceof ConfigError &&
         error.invalid.includes('PLAYGROUND_TURNSTILE_SECRET_KEY'),
       secret,
     );

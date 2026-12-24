@@ -15,8 +15,12 @@ const SECRET = 'a'.repeat(43);
 const OTHER_SECRET = 'b'.repeat(43);
 const SESSION_PROOF = 'V7zn3oGdCqwJ1jvX6vO4rYq0o8m5oQ8kKj2o1w0h8xE';
 
-function requestWithProof(value: string | string[] | undefined): FastifyRequest {
-  return { headers: value === undefined ? {} : { 'x-csrf-token': value } } as unknown as FastifyRequest;
+function requestWithProof(
+  value: string | string[] | undefined,
+): FastifyRequest {
+  return {
+    headers: value === undefined ? {} : { 'x-csrf-token': value },
+  } as unknown as FastifyRequest;
 }
 
 test('the proof is a 43-character base64url HMAC of the cookie secret and kind', () => {
@@ -49,11 +53,16 @@ test('malformed proofs are rejected before any constant-time comparison', () => 
   assert.equal(verifyCsrfProof(SECRET, 'session', 'a'.repeat(42)), false);
   assert.equal(verifyCsrfProof(SECRET, 'session', 'a'.repeat(44)), false);
   assert.equal(verifyCsrfProof(SECRET, 'session', `${'a'.repeat(42)}=`), false);
-  assert.equal(verifyCsrfProof('not-a-secret', 'session', SESSION_PROOF), false);
+  assert.equal(
+    verifyCsrfProof('not-a-secret', 'session', SESSION_PROOF),
+    false,
+  );
 });
 
 test('assertCsrfProof fails closed with the generic 403 envelope', () => {
-  assert.doesNotThrow(() => assertCsrfProof(SECRET, 'session', csrfProof(SECRET, 'session')));
+  assert.doesNotThrow(() =>
+    assertCsrfProof(SECRET, 'session', csrfProof(SECRET, 'session')),
+  );
   assert.throws(
     () => assertCsrfProof(SECRET, 'session', null),
     (error: unknown) =>
@@ -62,12 +71,15 @@ test('assertCsrfProof fails closed with the generic 403 envelope', () => {
       error.statusCode === 403 &&
       'code' in error &&
       error.code === 'FORBIDDEN' &&
-      error.message === 'Invalid CSRF proof'
+      error.message === 'Invalid CSRF proof',
   );
 });
 
 test('only a single string CSRF header is read', () => {
   assert.equal(readCsrfProof(requestWithProof(SESSION_PROOF)), SESSION_PROOF);
   assert.equal(readCsrfProof(requestWithProof(undefined)), null);
-  assert.equal(readCsrfProof(requestWithProof([SESSION_PROOF, SESSION_PROOF])), null);
+  assert.equal(
+    readCsrfProof(requestWithProof([SESSION_PROOF, SESSION_PROOF])),
+    null,
+  );
 });

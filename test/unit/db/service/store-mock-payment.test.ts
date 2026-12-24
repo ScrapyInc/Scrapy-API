@@ -31,18 +31,24 @@ interface MockTransaction {
 
 function createMockLogger(): Logger {
   return {
-    debug: () => {},
-    info: () => {},
-    warn: () => {},
-    error: () => {},
-    fatal: () => {},
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+    fatal: () => undefined,
     child: () => createMockLogger(),
   };
 }
 
-function copyState(balances: Map<string, MockBalance>, payments: MockPayment[], transactions: MockTransaction[]) {
+function copyState(
+  balances: Map<string, MockBalance>,
+  payments: MockPayment[],
+  transactions: MockTransaction[],
+) {
   return {
-    balances: new Map([...balances.entries()].map(([key, value]) => [key, { ...value }])),
+    balances: new Map(
+      [...balances.entries()].map(([key, value]) => [key, { ...value }]),
+    ),
     payments: payments.map((row) => ({ ...row })),
     transactions: transactions.map((row) => ({ ...row })),
   };
@@ -87,15 +93,21 @@ function createMockPool() {
         return { rows: [] };
       }
 
-      if (normalized.includes('from credit_balances') && normalized.includes('for update')) {
+      if (
+        normalized.includes('from credit_balances') &&
+        normalized.includes('for update')
+      ) {
         const balance = balances.get(params?.[0] as string);
         return { rows: balance ? [{ balance: balance.balance }] : [] };
       }
 
-      if (normalized.startsWith('select') && normalized.includes('from sandbox_payments')) {
+      if (
+        normalized.startsWith('select') &&
+        normalized.includes('from sandbox_payments')
+      ) {
         const [userId, referenceId] = params ?? [];
         const payment = payments.find(
-          (row) => row.userId === userId && row.referenceId === referenceId
+          (row) => row.userId === userId && row.referenceId === referenceId,
         );
         return {
           rows: payment
@@ -114,7 +126,11 @@ function createMockPool() {
 
       if (normalized.startsWith('insert into sandbox_payments')) {
         const [userId, referenceId, packId, credits, status] = params ?? [];
-        if (payments.some((row) => row.userId === userId && row.referenceId === referenceId)) {
+        if (
+          payments.some(
+            (row) => row.userId === userId && row.referenceId === referenceId,
+          )
+        ) {
           throw new Error('duplicate key value violates unique constraint');
         }
         payments.push({
@@ -132,7 +148,7 @@ function createMockPool() {
       if (normalized.startsWith('update sandbox_payments')) {
         const [previousBalance, newBalance, userId, referenceId] = params ?? [];
         const payment = payments.find(
-          (row) => row.userId === userId && row.referenceId === referenceId
+          (row) => row.userId === userId && row.referenceId === referenceId,
         );
         if (payment) {
           payment.previousBalance = previousBalance as number;
@@ -191,7 +207,7 @@ function createMockPool() {
 
       return { rows: [] };
     },
-    release: () => {},
+    release: () => undefined,
   };
 
   return {
@@ -249,7 +265,11 @@ test('applyMockPayment returns the prior result for an identical replay', async 
 
   assert.deepEqual(replay, first);
   assert.equal(pool.payments.length, 1);
-  assert.equal(pool.transactions.filter((row) => row.referenceId === 'mock:mock-ref-1').length, 1);
+  assert.equal(
+    pool.transactions.filter((row) => row.referenceId === 'mock:mock-ref-1')
+      .length,
+    1,
+  );
   assert.equal(pool.balances.get('user-1')?.balance, 9000);
 });
 
@@ -284,7 +304,7 @@ test('applyMockPayment rejects a reference reused for a different pack', async (
       assert.equal(error.statusCode, 409);
       assert.equal(error.code, 'PAYMENT_REFERENCE_CONFLICT');
       return true;
-    }
+    },
   );
 
   assert.equal(pool.payments.length, 1);
@@ -333,7 +353,7 @@ test('applyMockPayment rolls back the payment record when the ledger insert fail
       assert.equal(error.statusCode, 503);
       assert.equal(error.code, 'UNAVAILABLE');
       return true;
-    }
+    },
   );
 
   assert.equal(pool.payments.length, 0);

@@ -1,4 +1,4 @@
-import { toSearchResult, type SearchResult } from './row-result.ts';
+import { type SearchResult, toSearchResult } from './row-result.ts';
 import { acceptsScore, scoreMatch } from './score.ts';
 
 export interface StoredProduct {
@@ -16,9 +16,13 @@ export interface SearchQuery {
   alternativeQuery?: string;
 }
 
-export function searchPhrases(query: Pick<SearchQuery, 'q' | 'alternativeQuery'>): string[] {
+export function searchPhrases(
+  query: Pick<SearchQuery, 'q' | 'alternativeQuery'>,
+): string[] {
   const { q, alternativeQuery } = query;
-  return alternativeQuery && alternativeQuery !== q ? [q, alternativeQuery] : [q];
+  return alternativeQuery && alternativeQuery !== q
+    ? [q, alternativeQuery]
+    : [q];
 }
 
 export interface Scored {
@@ -26,8 +30,14 @@ export interface Scored {
   score: number;
 }
 
-export function rankKeywordCandidates(products: readonly StoredProduct[], phrase: string): Scored[] {
-  const hits = products.map((product) => ({ product, score: scoreKeyword(product, phrase) }));
+export function rankKeywordCandidates(
+  products: readonly StoredProduct[],
+  phrase: string,
+): Scored[] {
+  const hits = products.map((product) => ({
+    product,
+    score: scoreKeyword(product, phrase),
+  }));
   return hits.filter(({ score }) => acceptsScore(score)).sort(compareGlobal);
 }
 
@@ -62,24 +72,35 @@ export function createRanker(limitPerChain: number): {
     finish() {
       const selected = [...byChain.values()].flat();
       selected.sort(compareGlobal);
-      return selected.map(({ product, score }) => toSearchResult(product, score));
+      return selected.map(({ product, score }) =>
+        toSearchResult(product, score),
+      );
     },
   };
 }
 
 function scoreOf(product: StoredProduct, query: SearchQuery): number {
-  if (query.queryType === 'sku') return product.itemCode === query.q ? 10000 : 0;
+  if (query.queryType === 'sku')
+    return product.itemCode === query.q ? 10000 : 0;
   const primaryScore = scoreKeyword(product, query.q);
   if (!query.alternativeQuery) return primaryScore;
   return Math.max(primaryScore, scoreKeyword(product, query.alternativeQuery));
 }
 
 function scoreKeyword(product: StoredProduct, phrase: string): number {
-  return scoreMatch(product.itemName ?? '', product.itemCode, product.manufactureName ?? '', phrase);
+  return scoreMatch(
+    product.itemName ?? '',
+    product.itemCode,
+    product.manufactureName ?? '',
+    phrase,
+  );
 }
 
 function compareWithinChain(left: Scored, right: Scored): number {
-  return right.score - left.score || left.product.itemCode.localeCompare(right.product.itemCode);
+  return (
+    right.score - left.score ||
+    left.product.itemCode.localeCompare(right.product.itemCode)
+  );
 }
 
 function compareGlobal(left: Scored, right: Scored): number {

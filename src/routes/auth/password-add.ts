@@ -5,10 +5,16 @@ import { clearSessionCookie } from '../../auth/session-http.ts';
 import { parsePasswordAddBody } from '../../auth/validation.ts';
 import type { AuthConfig } from '../../config.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
 import type { WriteLimiter } from './signup.ts';
 
@@ -23,7 +29,7 @@ export interface PasswordAddRouteDeps {
 
 export function registerPasswordAddRoute(
   app: FastifyInstance,
-  deps: PasswordAddRouteDeps
+  deps: PasswordAddRouteDeps,
 ): void {
   app.post(
     '/v1/auth/password/add',
@@ -41,7 +47,11 @@ export function registerPasswordAddRoute(
       await deps.writeLimiter.take(request.ip);
 
       if (auth.user.passwordHash !== null) {
-        throw new HttpError(409, 'PASSWORD_ALREADY_SET', 'Password is already set');
+        throw new HttpError(
+          409,
+          'PASSWORD_ALREADY_SET',
+          'Password is already set',
+        );
       }
 
       const passwordHash = await hashPassword(input.newPassword);
@@ -54,7 +64,11 @@ export function registerPasswordAddRoute(
       });
 
       if (result.outcome === 'password_already_set') {
-        throw new HttpError(409, 'PASSWORD_ALREADY_SET', 'Password is already set');
+        throw new HttpError(
+          409,
+          'PASSWORD_ALREADY_SET',
+          'Password is already set',
+        );
       }
       if (result.outcome === 'session_changed') {
         appendSetCookie(reply, clearSessionCookie(deps.config));
@@ -62,6 +76,6 @@ export function registerPasswordAddRoute(
       }
 
       return reply.code(204).send();
-    }
+    },
   );
 }

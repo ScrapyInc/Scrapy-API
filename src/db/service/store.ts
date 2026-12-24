@@ -3,9 +3,21 @@ import type pg from 'pg';
 import { tryParseEmail } from '../../auth/validation.ts';
 import { HttpError } from '../../http/errors.ts';
 import type { Logger } from '../../logger/types.ts';
+import { camelizeRow } from '../rows.ts';
+import { PgReader } from './reader.ts';
+import {
+  asResolvedSession,
+  asUserSession,
+  RESOLVED_SESSION_USER_COLUMNS,
+  SESSION_COLUMNS,
+  SESSION_COLUMNS_QUALIFIED,
+} from './session-row.ts';
 import type {
   AddPasswordInput,
   AddPasswordOutcome,
+  ApiKey,
+  ApiKeyMetadata,
+  ApiKeyMetadataPatch,
   ChangePasswordInput,
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
@@ -18,49 +30,37 @@ import type {
   ConsumeGoogleCompletionOutcome,
   CreateGoogleAttemptInput,
   CreateGoogleAttemptOutcome,
-  GoogleCompletionProof,
-  PublishGoogleCompletionInput,
-  PublishGoogleCompletionOutcome,
-  ServiceReader,
-  ServiceStore,
-  UnlinkGoogleInput,
-  UnlinkGoogleOutcome,
-  User,
-  ApiKey,
-  ApiKeyMetadata,
-  ApiKeyMetadataPatch,
-  IssuedApiKeyMaterial,
-  RotateOwnedApiKeyOptions,
-  RotateOwnedApiKeyResult,
-  UpdateOwnedApiKeyMetadataResult,
   CreditBalance,
-  CreditMutationResult,
   CreditDeductionResult,
+  CreditMutationResult,
   CreditTransaction,
   CreditTransactionReason,
+  GoogleCompletionProof,
+  IssuedApiKeyMaterial,
   MockPaymentOutcome,
   MockPaymentRequest,
   MockPaymentResult,
   NewSession,
   PreAuthContext,
+  PublishGoogleCompletionInput,
+  PublishGoogleCompletionOutcome,
   ResolvedSession,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
+  ServiceReader,
+  ServiceStore,
   SessionRevocationReason,
   SessionRevokeResult,
   SignInOutcome,
   SignInPasswordInput,
   SignupOutcome,
   SignupPasswordInput,
+  UnlinkGoogleInput,
+  UnlinkGoogleOutcome,
+  UpdateOwnedApiKeyMetadataResult,
+  User,
   UserSession,
 } from './types.ts';
-import { PgReader } from './reader.ts';
-import { camelizeRow } from '../rows.ts';
-import {
-  asResolvedSession,
-  asUserSession,
-  RESOLVED_SESSION_USER_COLUMNS,
-  SESSION_COLUMNS,
-  SESSION_COLUMNS_QUALIFIED,
-} from './session-row.ts';
 
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
@@ -95,9 +95,13 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
   const rawAmountCents = row.amount_cents;
   const amountCents =
-    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+    rawAmountCents === null || rawAmountCents === undefined
+      ? null
+      : Number(rawAmountCents);
   const createdAt =
-    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+    row.created_at instanceof Date
+      ? row.created_at
+      : new Date(row.created_at as string);
   return {
     id: row.id as string,
     userId: row.user_id as string,
@@ -113,7 +117,11 @@ function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
 function assertValidAmountCents(amountCents: number | null): void {
   if (amountCents === null) return;
   if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
-    throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid transaction amount in cents');
+    throw new HttpError(
+      500,
+      'INTERNAL_ERROR',
+      'Invalid transaction amount in cents',
+    );
   }
 }
 
@@ -154,7 +162,7 @@ export class PgServiceStore implements ServiceStore {
     const result = await this.pool.query(
       `INSERT INTO users (email, password_hash) VALUES ($1, $2)
        RETURNING ${USER_COLUMNS}`,
-      [email, passwordHash]
+      [email, passwordHash],
     );
     return asUser(result.rows[0]);
   }
@@ -171,7 +179,7 @@ export class PgServiceStore implements ServiceStore {
           `SELECT 1 FROM pre_auth_contexts
            WHERE secret_digest = $1 AND expires_at > $2
            FOR UPDATE`,
-          [input.contextDigest, input.now]
+          [input.contextDigest, input.now],
         );
         if (!context.rowCount) {
           await client.query('ROLLBACK');
@@ -184,7 +192,7 @@ export class PgServiceStore implements ServiceStore {
          VALUES ($1, $2, $3)
          ON CONFLICT (email) DO NOTHING
          RETURNING ${USER_COLUMNS}`,
-        [input.email, input.passwordHash, input.fullName]
+        [input.email, input.passwordHash, input.fullName],
       );
       if (!inserted.rowCount) {
         await client.query('ROLLBACK');
@@ -195,7 +203,7 @@ export class PgServiceStore implements ServiceStore {
       if (input.contextDigest !== null) {
         const consumed = await client.query(
           `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
-          [input.contextDigest]
+          [input.contextDigest],
         );
         if (!consumed.rowCount) {
           await client.query('ROLLBACK');
@@ -218,11 +226,15 @@ export class PgServiceStore implements ServiceStore {
           input.idleExpiresAt,
           input.absoluteExpiresAt,
           input.deviceLabel,
-        ]
+        ],
       );
 
       await client.query('COMMIT');
-      return { outcome: 'created', user, session: asUserSession(session.rows[0]) };
+      return {
+        outcome: 'created',
+        user,
+        session: asUserSession(session.rows[0]),
+      };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
@@ -236,7 +248,7 @@ export class PgServiceStore implements ServiceStore {
     try {
       const result = await this.pool.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
-        [email]
+        [email],
       );
       return result.rowCount ? asUser(result.rows[0]) : null;
     } catch (error) {
@@ -256,7 +268,7 @@ export class PgServiceStore implements ServiceStore {
           `SELECT 1 FROM pre_auth_contexts
            WHERE secret_digest = $1 AND expires_at > $2
            FOR UPDATE`,
-          [input.contextDigest, input.now]
+          [input.contextDigest, input.now],
         );
         if (!context.rowCount) {
           await client.query('ROLLBACK');
@@ -266,7 +278,7 @@ export class PgServiceStore implements ServiceStore {
 
       const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE email = $1 FOR UPDATE`,
-        [input.email]
+        [input.email],
       );
       if (!locked.rowCount) {
         await client.query('ROLLBACK');
@@ -296,13 +308,13 @@ export class PgServiceStore implements ServiceStore {
           input.idleExpiresAt,
           input.absoluteExpiresAt,
           input.deviceLabel,
-        ]
+        ],
       );
 
       if (input.contextDigest !== null) {
         const consumed = await client.query(
           `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
-          [input.contextDigest]
+          [input.contextDigest],
         );
         if (!consumed.rowCount) {
           await client.query('ROLLBACK');
@@ -311,7 +323,11 @@ export class PgServiceStore implements ServiceStore {
       }
 
       await client.query('COMMIT');
-      return { outcome: 'signed_in', user, session: asUserSession(session.rows[0]) };
+      return {
+        outcome: 'signed_in',
+        user,
+        session: asUserSession(session.rows[0]),
+      };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
@@ -329,7 +345,7 @@ export class PgServiceStore implements ServiceStore {
 
       const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
-        [input.userId]
+        [input.userId],
       );
       if (!locked.rowCount) {
         await client.query('ROLLBACK');
@@ -347,7 +363,7 @@ export class PgServiceStore implements ServiceStore {
            AND idle_expires_at > $3 AND absolute_expires_at > $3
            AND security_version = $4
          FOR UPDATE`,
-        [input.sessionId, input.userId, input.now, input.securityVersion]
+        [input.sessionId, input.userId, input.now, input.securityVersion],
       );
       if (!session.rowCount) {
         await client.query('ROLLBACK');
@@ -360,7 +376,7 @@ export class PgServiceStore implements ServiceStore {
 
       await client.query(
         `UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1`,
-        [input.userId, input.passwordHash, input.now]
+        [input.userId, input.passwordHash, input.now],
       );
       await client.query('COMMIT');
       return { outcome: 'added' };
@@ -372,7 +388,9 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
+  async changePassword(
+    input: ChangePasswordInput,
+  ): Promise<ChangePasswordOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -381,7 +399,7 @@ export class PgServiceStore implements ServiceStore {
 
       const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
-        [input.userId]
+        [input.userId],
       );
       if (!locked.rowCount) {
         await client.query('ROLLBACK');
@@ -403,7 +421,7 @@ export class PgServiceStore implements ServiceStore {
            AND idle_expires_at > $3 AND absolute_expires_at > $3
            AND security_version = $4
          FOR UPDATE`,
-        [input.sessionId, input.userId, input.now, input.securityVersion]
+        [input.sessionId, input.userId, input.now, input.securityVersion],
       );
       if (!session.rowCount) {
         await client.query('ROLLBACK');
@@ -415,13 +433,13 @@ export class PgServiceStore implements ServiceStore {
         `UPDATE users
          SET password_hash = $2, security_version = $3, updated_at = $4
          WHERE id = $1`,
-        [input.userId, input.passwordHash, securityVersion, input.now]
+        [input.userId, input.passwordHash, securityVersion, input.now],
       );
       await client.query(
         `UPDATE user_sessions
          SET revoked_at = $2, revocation_reason = 'password_change'
          WHERE user_id = $1 AND revoked_at IS NULL`,
-        [input.userId, input.now]
+        [input.userId, input.now],
       );
       const replacement = await client.query(
         `INSERT INTO user_sessions
@@ -438,7 +456,7 @@ export class PgServiceStore implements ServiceStore {
           input.idleExpiresAt,
           input.absoluteExpiresAt,
           input.deviceLabel,
-        ]
+        ],
       );
 
       await client.query('COMMIT');
@@ -461,30 +479,39 @@ export class PgServiceStore implements ServiceStore {
     keyLast4: string,
     keyHash: string,
     expiresAt: Date | null,
-    metadata: ApiKeyMetadata = { label: null, description: null }
+    metadata: ApiKeyMetadata = { label: null, description: null },
   ): Promise<ApiKey> {
-    const result = await this.pool.query(
-      INSERT_API_KEY,
-      [userId, keyId, keyType, keyLast4, keyHash, expiresAt, metadata.label, metadata.description]
-    );
+    const result = await this.pool.query(INSERT_API_KEY, [
+      userId,
+      keyId,
+      keyType,
+      keyLast4,
+      keyHash,
+      expiresAt,
+      metadata.label,
+      metadata.description,
+    ]);
     return asApiKey(result.rows[0]);
   }
 
   async revokeApiKey(keyId: string): Promise<void> {
     await this.pool.query(
       `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE key_id = $1`,
-      [keyId]
+      [keyId],
     );
   }
 
-  async revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'> {
+  async revokeOwnedApiKey(
+    userId: string,
+    id: string,
+  ): Promise<'revoked' | 'not_found'> {
     if (!isUuid(id)) return 'not_found';
     const result = await this.pool.query(
       `UPDATE api_keys
        SET is_active = false, revoked_at = now()
        WHERE id = $1 AND user_id = $2
        RETURNING id`,
-      [id, userId]
+      [id, userId],
     );
     if ((result.rowCount ?? 0) === 0) return 'not_found';
     return 'revoked';
@@ -493,7 +520,7 @@ export class PgServiceStore implements ServiceStore {
   async updateOwnedApiKeyMetadata(
     userId: string,
     id: string,
-    patch: ApiKeyMetadataPatch
+    patch: ApiKeyMetadataPatch,
   ): Promise<UpdateOwnedApiKeyMetadataResult> {
     if (!isUuid(id)) {
       return { outcome: 'not_found' };
@@ -505,14 +532,20 @@ export class PgServiceStore implements ServiceStore {
       params.push(patch.label);
       assignments.push(`label = $${params.length}`);
     }
-    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+    if (
+      Object.hasOwn(patch, 'description') &&
+      patch.description !== undefined
+    ) {
       params.push(patch.description);
       assignments.push(`description = $${params.length}`);
     }
     if (assignments.length === 0) {
-      throw new HttpError(400, 'VALIDATION_ERROR', 'At least one of label or description is required', [
-        { path: '' },
-      ]);
+      throw new HttpError(
+        400,
+        'VALIDATION_ERROR',
+        'At least one of label or description is required',
+        [{ path: '' }],
+      );
     }
 
     const started = Date.now();
@@ -522,7 +555,7 @@ export class PgServiceStore implements ServiceStore {
          SET ${assignments.join(', ')}
          WHERE id = $1 AND user_id = $2
          RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode`,
-        params
+        params,
       );
       const row = result.rows[0];
       if (row === undefined) {
@@ -538,7 +571,7 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     id: string,
     { now, expiresAt }: RotateOwnedApiKeyOptions,
-    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial,
   ): Promise<RotateOwnedApiKeyResult> {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
@@ -560,7 +593,7 @@ export class PgServiceStore implements ServiceStore {
          FROM api_keys
          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
          FOR UPDATE`,
-        [id, userId, now]
+        [id, userId, now],
       );
       const row = locked.rows[0];
       if (row === undefined) {
@@ -575,11 +608,12 @@ export class PgServiceStore implements ServiceStore {
         throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
       }
 
-      const replacementExpiry = expiresAt === undefined ? row.expiry_to_inherit : expiresAt;
+      const replacementExpiry =
+        expiresAt === undefined ? row.expiry_to_inherit : expiresAt;
       const issued = issue(row.key_type);
       await client.query(
         `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE id = $1`,
-        [id]
+        [id],
       );
       const inserted = await client.query(INSERT_API_KEY, [
         userId,
@@ -607,19 +641,22 @@ export class PgServiceStore implements ServiceStore {
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents: number | null = null
+    amountCents: number | null = null,
   ): Promise<CreditTransaction> {
     assertValidAmountCents(amountCents);
     const result = await this.pool.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
-      [userId, amount, reason, referenceId, amountCents]
+      [userId, amount, reason, referenceId, amountCents],
     );
     return asCreditTransaction(result.rows[0]);
   }
 
-  async updateCreditBalance(userId: string, amount: number): Promise<CreditBalance> {
+  async updateCreditBalance(
+    userId: string,
+    amount: number,
+  ): Promise<CreditBalance> {
     const result = await this.pool.query(
       `INSERT INTO credit_balances (user_id, balance, updated_at)
        VALUES ($1, $2, now())
@@ -627,7 +664,7 @@ export class PgServiceStore implements ServiceStore {
          balance = credit_balances.balance + EXCLUDED.balance,
          updated_at = now()
        RETURNING user_id, balance, updated_at`,
-      [userId, amount]
+      [userId, amount],
     );
     return asCreditBalance(result.rows[0]);
   }
@@ -637,7 +674,7 @@ export class PgServiceStore implements ServiceStore {
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents: number | null = null
+    amountCents: number | null = null,
   ): Promise<CreditMutationResult> {
     assertValidAmountCents(amountCents);
     let client: pg.PoolClient | undefined;
@@ -650,12 +687,12 @@ export class PgServiceStore implements ServiceStore {
         `INSERT INTO credit_balances (user_id, balance, updated_at)
          VALUES ($1, 0, now())
          ON CONFLICT (user_id) DO NOTHING`,
-        [userId]
+        [userId],
       );
 
       const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
-        [userId]
+        [userId],
       );
       const previousBalance = Number(balance.rows[0]?.balance ?? 0);
 
@@ -663,7 +700,7 @@ export class PgServiceStore implements ServiceStore {
         const duplicate = await client.query(
           `SELECT id, amount, amount_cents FROM credit_transactions
            WHERE user_id = $1 AND reason = $2 AND reference_id = $3 LIMIT 1`,
-          [userId, reason, referenceId]
+          [userId, reason, referenceId],
         );
         const existing = duplicate.rows[0];
         if (existing) {
@@ -673,14 +710,21 @@ export class PgServiceStore implements ServiceStore {
             rawExistingCents === null || rawExistingCents === undefined
               ? null
               : Number(rawExistingCents);
-          if (existingAmount !== amount || existingAmountCents !== amountCents) {
+          if (
+            existingAmount !== amount ||
+            existingAmountCents !== amountCents
+          ) {
             throw new HttpError(
               409,
               'PAYMENT_REFERENCE_CONFLICT',
-              'Reference was already used for a different purchase'
+              'Reference was already used for a different purchase',
             );
           }
-          throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'This transaction was already applied');
+          throw new HttpError(
+            409,
+            'DUPLICATE_TRANSACTION',
+            'This transaction was already applied',
+          );
         }
       }
 
@@ -688,14 +732,14 @@ export class PgServiceStore implements ServiceStore {
         `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
-        [userId, amount, reason, referenceId, amountCents]
+        [userId, amount, reason, referenceId, amountCents],
       );
 
       const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()
          WHERE user_id = $1
          RETURNING user_id, balance, updated_at`,
-        [userId, amount]
+        [userId, amount],
       );
 
       await client.query('COMMIT');
@@ -703,7 +747,9 @@ export class PgServiceStore implements ServiceStore {
       return {
         transaction: asCreditTransaction(transaction.rows[0]),
         previousBalance,
-        newBalance: Number(updated.rows[0]?.balance ?? previousBalance + amount),
+        newBalance: Number(
+          updated.rows[0]?.balance ?? previousBalance + amount,
+        ),
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
@@ -717,7 +763,7 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
     referenceId: string,
-    apiKeyId: string | null
+    apiKeyId: string | null,
   ): Promise<CreditDeductionResult> {
     if (!Number.isFinite(amount) || amount < 0) {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid metering cost');
@@ -733,19 +779,19 @@ export class PgServiceStore implements ServiceStore {
         `INSERT INTO credit_balances (user_id, balance, updated_at)
          VALUES ($1, 0, now())
          ON CONFLICT (user_id) DO NOTHING`,
-        [userId]
+        [userId],
       );
 
       const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
-        [userId]
+        [userId],
       );
       const previousBalance = Number(balance.rows[0]?.balance ?? 0);
 
       const duplicate = await client.query(
         `SELECT id FROM credit_transactions
          WHERE user_id = $1 AND reason = 'api_call' AND reference_id = $2 LIMIT 1`,
-        [userId, referenceId]
+        [userId, referenceId],
       );
       if (duplicate.rows.length > 0) {
         await client.query('COMMIT');
@@ -753,25 +799,31 @@ export class PgServiceStore implements ServiceStore {
       }
 
       if (previousBalance < amount) {
-        throw new HttpError(409, 'INSUFFICIENT_CREDITS', 'Insufficient credits at settlement');
+        throw new HttpError(
+          409,
+          'INSUFFICIENT_CREDITS',
+          'Insufficient credits at settlement',
+        );
       }
 
       await client.query(
         `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, api_key_id)
          VALUES ($1, $2, 'api_call', $3, $4)`,
-        [userId, -amount, referenceId, apiKeyId]
+        [userId, -amount, referenceId, apiKeyId],
       );
 
       const updated = await client.query(
         `UPDATE credit_balances SET balance = balance - $2, updated_at = now()
          WHERE user_id = $1
          RETURNING user_id, balance, updated_at`,
-        [userId, amount]
+        [userId, amount],
       );
       await client.query('COMMIT');
 
       return {
-        newBalance: Number(updated.rows[0]?.balance ?? previousBalance - amount),
+        newBalance: Number(
+          updated.rows[0]?.balance ?? previousBalance - amount,
+        ),
         duplicate: false,
       };
     } catch (error) {
@@ -782,7 +834,9 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult> {
+  async applyMockPayment(
+    request: MockPaymentRequest,
+  ): Promise<MockPaymentResult> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -793,18 +847,18 @@ export class PgServiceStore implements ServiceStore {
         `INSERT INTO credit_balances (user_id, balance, updated_at)
          VALUES ($1, 0, now())
          ON CONFLICT (user_id) DO NOTHING`,
-        [request.userId]
+        [request.userId],
       );
       const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
-        [request.userId]
+        [request.userId],
       );
       const currentBalance = Number(balance.rows[0]?.balance ?? 0);
 
       const previous = await client.query(
         `SELECT pack_id, credits, status, previous_balance, new_balance
          FROM sandbox_payments WHERE user_id = $1 AND reference_id = $2`,
-        [request.userId, request.referenceId]
+        [request.userId, request.referenceId],
       );
       const existing = previous.rows[0];
       if (existing) {
@@ -815,7 +869,7 @@ export class PgServiceStore implements ServiceStore {
           throw new HttpError(
             409,
             'PAYMENT_REFERENCE_CONFLICT',
-            'Reference was already used for a different pack'
+            'Reference was already used for a different pack',
           );
         }
         const outcome = existing.status as MockPaymentOutcome;
@@ -825,9 +879,13 @@ export class PgServiceStore implements ServiceStore {
           packId: request.packId,
           creditsAdded: Number(existing.credits),
           previousBalance:
-            existing.previous_balance === null ? currentBalance : Number(existing.previous_balance),
+            existing.previous_balance === null
+              ? currentBalance
+              : Number(existing.previous_balance),
           newBalance:
-            existing.new_balance === null ? currentBalance : Number(existing.new_balance),
+            existing.new_balance === null
+              ? currentBalance
+              : Number(existing.new_balance),
         };
         await client.query('COMMIT');
         return priorResult;
@@ -836,7 +894,13 @@ export class PgServiceStore implements ServiceStore {
       await client.query(
         `INSERT INTO sandbox_payments (user_id, reference_id, pack_id, credits, status)
          VALUES ($1, $2, $3, $4, $5)`,
-        [request.userId, request.referenceId, request.packId, request.credits, request.outcome]
+        [
+          request.userId,
+          request.referenceId,
+          request.packId,
+          request.credits,
+          request.outcome,
+        ],
       );
 
       if (request.outcome !== 'approved') {
@@ -855,19 +919,26 @@ export class PgServiceStore implements ServiceStore {
       await client.query(
         `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
          VALUES ($1, $2, 'x402_topup', $3, $4)`,
-        [request.userId, request.credits, `mock:${request.referenceId}`, request.amountCents]
+        [
+          request.userId,
+          request.credits,
+          `mock:${request.referenceId}`,
+          request.amountCents,
+        ],
       );
       const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()
          WHERE user_id = $1
          RETURNING balance`,
-        [request.userId, request.credits]
+        [request.userId, request.credits],
       );
-      const newBalance = Number(updated.rows[0]?.balance ?? currentBalance + request.credits);
+      const newBalance = Number(
+        updated.rows[0]?.balance ?? currentBalance + request.credits,
+      );
       await client.query(
         `UPDATE sandbox_payments SET previous_balance = $1, new_balance = $2
          WHERE user_id = $3 AND reference_id = $4`,
-        [currentBalance, newBalance, request.userId, request.referenceId]
+        [currentBalance, newBalance, request.userId, request.referenceId],
       );
 
       await client.query('COMMIT');
@@ -906,7 +977,7 @@ export class PgServiceStore implements ServiceStore {
           input.idleExpiresAt,
           input.absoluteExpiresAt,
           input.deviceLabel,
-        ]
+        ],
       );
       return asUserSession(result.rows[0]);
     } catch (error) {
@@ -914,7 +985,10 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+  async resolveSession(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null> {
     const started = Date.now();
     try {
       const result = await this.pool.query(
@@ -927,7 +1001,7 @@ export class PgServiceStore implements ServiceStore {
            AND s.absolute_expires_at > $2
            AND s.security_version = u.security_version
          LIMIT 1`,
-        [secretDigest, now]
+        [secretDigest, now],
       );
       return result.rows[0] ? asResolvedSession(result.rows[0]) : null;
     } catch (error) {
@@ -935,7 +1009,11 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null> {
+  async renewSession(
+    id: string,
+    now: Date,
+    idleExpiresAt: Date,
+  ): Promise<UserSession | null> {
     const started = Date.now();
     try {
       const result = await this.pool.query(
@@ -947,7 +1025,7 @@ export class PgServiceStore implements ServiceStore {
            AND s.absolute_expires_at > $2
            AND s.security_version = (SELECT security_version FROM users WHERE id = s.user_id)
          RETURNING ${SESSION_COLUMNS}`,
-        [id, now, idleExpiresAt]
+        [id, now, idleExpiresAt],
       );
       return result.rows[0] ? asUserSession(result.rows[0]) : null;
     } catch (error) {
@@ -959,7 +1037,7 @@ export class PgServiceStore implements ServiceStore {
     id: string,
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<SessionRevokeResult> {
     const started = Date.now();
     try {
@@ -968,13 +1046,13 @@ export class PgServiceStore implements ServiceStore {
          SET revoked_at = $3, revocation_reason = $4
          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
          RETURNING id`,
-        [id, userId, now, reason]
+        [id, userId, now, reason],
       );
       if (updated.rowCount) return 'revoked';
 
       const existing = await this.pool.query(
         `SELECT 1 FROM user_sessions WHERE id = $1 AND user_id = $2`,
-        [id, userId]
+        [id, userId],
       );
       return existing.rowCount ? 'already_revoked' : 'not_found';
     } catch (error) {
@@ -985,7 +1063,7 @@ export class PgServiceStore implements ServiceStore {
   async revokeAllSessions(
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<void> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -994,13 +1072,13 @@ export class PgServiceStore implements ServiceStore {
       await client.query('BEGIN');
       await client.query(
         `UPDATE users SET security_version = security_version + 1, updated_at = $2 WHERE id = $1`,
-        [userId, now]
+        [userId, now],
       );
       await client.query(
         `UPDATE user_sessions
          SET revoked_at = $2, revocation_reason = $3
          WHERE user_id = $1 AND revoked_at IS NULL`,
-        [userId, now, reason]
+        [userId, now, reason],
       );
       await client.query('COMMIT');
     } catch (error) {
@@ -1024,7 +1102,7 @@ export class PgServiceStore implements ServiceStore {
            AND s.absolute_expires_at > $2
            AND s.security_version = u.security_version
          ORDER BY s.last_activity_at DESC, s.id DESC`,
-        [userId, now]
+        [userId, now],
       );
       return result.rows.map(asUserSession);
     } catch (error) {
@@ -1032,43 +1110,60 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
+  async createPreAuthContext(
+    secretDigest: string,
+    expiresAt: Date,
+  ): Promise<void> {
     const started = Date.now();
     try {
       await this.pool.query(
         `INSERT INTO pre_auth_contexts (secret_digest, expires_at)
          VALUES ($1, $2)`,
-        [secretDigest, expiresAt]
+        [secretDigest, expiresAt],
       );
     } catch (error) {
       this.fail(started, true, error);
     }
   }
 
-  async findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null> {
+  async findPreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<{ secret_digest: string; expires_at: string }>(
+      const result = await this.pool.query<{
+        secret_digest: string;
+        expires_at: string;
+      }>(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2`,
-        [secretDigest, now]
+        [secretDigest, now],
       );
       const row = result.rows[0];
-      return row ? { secretDigest: row.secret_digest, expiresAt: new Date(row.expires_at) } : null;
+      return row
+        ? {
+            secretDigest: row.secret_digest,
+            expiresAt: new Date(row.expires_at),
+          }
+        : null;
     } catch (error) {
       return this.fail(started, true, error);
     }
   }
 
-  async consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean> {
+  async consumePreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<boolean> {
     const started = Date.now();
     try {
       const result = await this.pool.query(
         `DELETE FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2
          RETURNING secret_digest`,
-        [secretDigest, now]
+        [secretDigest, now],
       );
       return (result.rowCount ?? 0) > 0;
     } catch (error) {
@@ -1076,17 +1171,27 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null> {
+  async findPreAuthContextRecord(
+    secretDigest: string,
+  ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<{ secret_digest: string; expires_at: string }>(
+      const result = await this.pool.query<{
+        secret_digest: string;
+        expires_at: string;
+      }>(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1`,
-        [secretDigest]
+        [secretDigest],
       );
       const row = result.rows[0];
-      return row ? { secretDigest: row.secret_digest, expiresAt: new Date(row.expires_at) } : null;
+      return row
+        ? {
+            secretDigest: row.secret_digest,
+            expiresAt: new Date(row.expires_at),
+          }
+        : null;
     } catch (error) {
       return this.fail(started, true, error);
     }
@@ -1097,7 +1202,7 @@ export class PgServiceStore implements ServiceStore {
     try {
       const result = await this.pool.query(
         `SELECT 1 FROM google_identities WHERE user_id = $1 LIMIT 1`,
-        [userId]
+        [userId],
       );
       return (result.rowCount ?? 0) > 0;
     } catch (error) {
@@ -1106,7 +1211,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async createGoogleAttempt(
-    input: CreateGoogleAttemptInput
+    input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1119,19 +1224,21 @@ export class PgServiceStore implements ServiceStore {
           `SELECT expires_at FROM pre_auth_contexts
            WHERE secret_digest = $1 AND expires_at > $2
            FOR UPDATE`,
-          [input.binding.contextDigest, input.now]
+          [input.binding.contextDigest, input.now],
         );
         if (!context.rowCount) {
           await client.query('ROLLBACK');
           return { outcome: 'context_invalid' };
         }
         const bindingExpiry = new Date(context.rows[0]!.expires_at).getTime();
-        const attemptExpiry = new Date(Math.min(input.expiresAt.getTime(), bindingExpiry));
+        const attemptExpiry = new Date(
+          Math.min(input.expiresAt.getTime(), bindingExpiry),
+        );
 
         const count = await client.query<{ count: number }>(
           `SELECT COUNT(*)::int AS count FROM google_attempts
            WHERE context_digest = $1 AND expires_at > $2`,
-          [input.binding.contextDigest, input.now]
+          [input.binding.contextDigest, input.now],
         );
         if (Number(count.rows[0]?.count ?? 0) >= 3) {
           await client.query('ROLLBACK');
@@ -1148,7 +1255,7 @@ export class PgServiceStore implements ServiceStore {
             input.nonce,
             input.encryptedVerifier,
             attemptExpiry,
-          ]
+          ],
         );
         await client.query('COMMIT');
         return { outcome: 'created', expiresAt: attemptExpiry };
@@ -1159,13 +1266,16 @@ export class PgServiceStore implements ServiceStore {
         google_link_revision: number;
       }>(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId]
+        [input.binding.userId],
       );
       if (!userRes.rowCount) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
       }
-      if (Number(userRes.rows[0]!.security_version) !== input.binding.securityVersion) {
+      if (
+        Number(userRes.rows[0]!.security_version) !==
+        input.binding.securityVersion
+      ) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
       }
@@ -1184,27 +1294,34 @@ export class PgServiceStore implements ServiceStore {
           input.binding.userId,
           input.now,
           input.binding.securityVersion,
-        ]
+        ],
       );
       if (!sessionRes.rowCount) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
       }
-      if (Number(userRes.rows[0]!.google_link_revision) !== input.binding.linkRevision) {
+      if (
+        Number(userRes.rows[0]!.google_link_revision) !==
+        input.binding.linkRevision
+      ) {
         await client.query('ROLLBACK');
         return { outcome: 'revision_changed' };
       }
 
-      const idleExpiry = new Date(sessionRes.rows[0]!.idle_expires_at).getTime();
-      const absoluteExpiry = new Date(sessionRes.rows[0]!.absolute_expires_at).getTime();
+      const idleExpiry = new Date(
+        sessionRes.rows[0]!.idle_expires_at,
+      ).getTime();
+      const absoluteExpiry = new Date(
+        sessionRes.rows[0]!.absolute_expires_at,
+      ).getTime();
       const attemptExpiry = new Date(
-        Math.min(input.expiresAt.getTime(), idleExpiry, absoluteExpiry)
+        Math.min(input.expiresAt.getTime(), idleExpiry, absoluteExpiry),
       );
 
       const count = await client.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM google_attempts
          WHERE session_id = $1 AND expires_at > $2`,
-        [input.binding.sessionId, input.now]
+        [input.binding.sessionId, input.now],
       );
       if (Number(count.rows[0]?.count ?? 0) >= 3) {
         await client.query('ROLLBACK');
@@ -1222,7 +1339,7 @@ export class PgServiceStore implements ServiceStore {
           input.nonce,
           input.encryptedVerifier,
           attemptExpiry,
-        ]
+        ],
       );
       await client.query('COMMIT');
       return { outcome: 'created', expiresAt: attemptExpiry };
@@ -1235,7 +1352,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async claimGoogleAttempt(
-    input: ClaimGoogleAttemptInput
+    input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1248,7 +1365,7 @@ export class PgServiceStore implements ServiceStore {
           `SELECT expires_at FROM pre_auth_contexts
            WHERE secret_digest = $1 AND expires_at > $2
            FOR UPDATE`,
-          [input.binding.contextDigest, input.now]
+          [input.binding.contextDigest, input.now],
         );
         if (!context.rowCount) {
           await client.query('ROLLBACK');
@@ -1264,7 +1381,7 @@ export class PgServiceStore implements ServiceStore {
            FROM google_attempts
            WHERE state_digest = $1 AND context_digest = $2 AND expires_at > $3
            FOR UPDATE`,
-          [input.stateDigest, input.binding.contextDigest, input.now]
+          [input.stateDigest, input.binding.contextDigest, input.now],
         );
         const row = attempt.rows[0];
         if (!row || row.nonce === null || row.encrypted_verifier === null) {
@@ -1276,7 +1393,7 @@ export class PgServiceStore implements ServiceStore {
           `UPDATE google_attempts
            SET nonce = NULL, encrypted_verifier = NULL
            WHERE state_digest = $1`,
-          [input.stateDigest]
+          [input.stateDigest],
         );
         await client.query('COMMIT');
         return {
@@ -1293,7 +1410,7 @@ export class PgServiceStore implements ServiceStore {
         google_link_revision: number;
       }>(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId]
+        [input.binding.userId],
       );
       if (!userRes.rowCount) {
         await client.query('ROLLBACK');
@@ -1308,7 +1425,12 @@ export class PgServiceStore implements ServiceStore {
            AND idle_expires_at > $3 AND absolute_expires_at > $3
            AND security_version = $4
          FOR UPDATE`,
-        [input.binding.sessionId, input.binding.userId, input.now, userSecurityVersion]
+        [
+          input.binding.sessionId,
+          input.binding.userId,
+          input.now,
+          userSecurityVersion,
+        ],
       );
       if (!sessionRes.rowCount) {
         await client.query('ROLLBACK');
@@ -1325,7 +1447,7 @@ export class PgServiceStore implements ServiceStore {
          FROM google_attempts
          WHERE state_digest = $1 AND session_id = $2 AND expires_at > $3
          FOR UPDATE`,
-        [input.stateDigest, input.binding.sessionId, input.now]
+        [input.stateDigest, input.binding.sessionId, input.now],
       );
       const row = attempt.rows[0];
       if (
@@ -1346,7 +1468,7 @@ export class PgServiceStore implements ServiceStore {
         `UPDATE google_attempts
          SET nonce = NULL, encrypted_verifier = NULL
          WHERE state_digest = $1`,
-        [input.stateDigest]
+        [input.stateDigest],
       );
       await client.query('COMMIT');
       return {
@@ -1365,7 +1487,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async publishGoogleCompletion(
-    input: PublishGoogleCompletionInput
+    input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1381,7 +1503,7 @@ export class PgServiceStore implements ServiceStore {
            AND encrypted_verifier IS NULL
            AND completion_digest IS NULL
          FOR UPDATE`,
-        [input.stateDigest, input.now]
+        [input.stateDigest, input.now],
       );
       if (!locked.rowCount) {
         await client.query('ROLLBACK');
@@ -1398,7 +1520,7 @@ export class PgServiceStore implements ServiceStore {
            FROM google_identities g
            JOIN users u ON u.id = g.user_id
            WHERE g.issuer = $1 AND g.subject = $2`,
-          [input.identity.issuer, input.identity.subject]
+          [input.identity.issuer, input.identity.subject],
         );
         if (linked.rowCount) {
           observedLink = {
@@ -1424,7 +1546,7 @@ export class PgServiceStore implements ServiceStore {
           input.completionDigest,
           JSON.stringify(proof),
           input.completionExpiresAt,
-        ]
+        ],
       );
       await client.query('COMMIT');
       return {
@@ -1440,7 +1562,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async consumeGoogleCompletion(
-    input: ConsumeGoogleCompletionInput
+    input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1453,25 +1575,30 @@ export class PgServiceStore implements ServiceStore {
           `SELECT 1 FROM pre_auth_contexts
            WHERE secret_digest = $1 AND expires_at > $2
            FOR UPDATE`,
-          [input.binding.contextDigest, input.now]
+          [input.binding.contextDigest, input.now],
         );
         if (!context.rowCount) {
           await client.query('ROLLBACK');
           return { outcome: 'invalid' };
         }
 
-        const deleted = await client.query<{ completion_proof: GoogleCompletionProof }>(
+        const deleted = await client.query<{
+          completion_proof: GoogleCompletionProof;
+        }>(
           `DELETE FROM google_attempts
            WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
            RETURNING completion_proof`,
-          [input.completionDigest, input.binding.contextDigest, input.now]
+          [input.completionDigest, input.binding.contextDigest, input.now],
         );
         if (!deleted.rowCount) {
           await client.query('ROLLBACK');
           return { outcome: 'invalid' };
         }
         await client.query('COMMIT');
-        return { outcome: 'consumed', proof: deleted.rows[0]!.completion_proof };
+        return {
+          outcome: 'consumed',
+          proof: deleted.rows[0]!.completion_proof,
+        };
       }
 
       const userRes = await client.query<{
@@ -1479,11 +1606,12 @@ export class PgServiceStore implements ServiceStore {
         google_link_revision: number;
       }>(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId]
+        [input.binding.userId],
       );
       if (
         !userRes.rowCount ||
-        Number(userRes.rows[0]!.security_version) !== input.binding.securityVersion
+        Number(userRes.rows[0]!.security_version) !==
+          input.binding.securityVersion
       ) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
@@ -1500,7 +1628,7 @@ export class PgServiceStore implements ServiceStore {
           input.binding.userId,
           input.now,
           input.binding.securityVersion,
-        ]
+        ],
       );
       if (!sessionRes.rowCount) {
         await client.query('ROLLBACK');
@@ -1516,7 +1644,7 @@ export class PgServiceStore implements ServiceStore {
          FROM google_attempts
          WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
          FOR UPDATE`,
-        [input.completionDigest, input.binding.sessionId, input.now]
+        [input.completionDigest, input.binding.sessionId, input.now],
       );
       if (!attempt.rowCount) {
         await client.query('ROLLBACK');
@@ -1525,15 +1653,17 @@ export class PgServiceStore implements ServiceStore {
       const row = attempt.rows[0]!;
       if (
         Number(row.link_revision) !== input.binding.linkRevision ||
-        Number(userRes.rows[0]!.google_link_revision) !== input.binding.linkRevision
+        Number(userRes.rows[0]!.google_link_revision) !==
+          input.binding.linkRevision
       ) {
         await client.query('ROLLBACK');
         return { outcome: 'revision_changed' };
       }
 
-      await client.query(`DELETE FROM google_attempts WHERE state_digest = $1`, [
-        row.state_digest,
-      ]);
+      await client.query(
+        `DELETE FROM google_attempts WHERE state_digest = $1`,
+        [row.state_digest],
+      );
       await client.query('COMMIT');
       return { outcome: 'consumed', proof: row.completion_proof };
     } catch (error) {
@@ -1547,16 +1677,17 @@ export class PgServiceStore implements ServiceStore {
   async deleteGoogleAttempt(stateDigest: string): Promise<void> {
     const started = Date.now();
     try {
-      await this.pool.query(`DELETE FROM google_attempts WHERE state_digest = $1`, [
-        stateDigest,
-      ]);
+      await this.pool.query(
+        `DELETE FROM google_attempts WHERE state_digest = $1`,
+        [stateDigest],
+      );
     } catch (error) {
       this.fail(started, true, error);
     }
   }
 
   async completeGoogleSignIn(
-    input: CompleteGoogleSignInInput
+    input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1566,7 +1697,7 @@ export class PgServiceStore implements ServiceStore {
 
       const context = await client.query<{ expires_at: string }>(
         `SELECT expires_at FROM pre_auth_contexts WHERE secret_digest = $1 FOR UPDATE`,
-        [input.contextDigest]
+        [input.contextDigest],
       );
       if (!context.rowCount) {
         await client.query('ROLLBACK');
@@ -1577,11 +1708,13 @@ export class PgServiceStore implements ServiceStore {
         return { outcome: 'context_expired' };
       }
 
-      const deleted = await client.query<{ completion_proof: GoogleCompletionProof }>(
+      const deleted = await client.query<{
+        completion_proof: GoogleCompletionProof;
+      }>(
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
          RETURNING completion_proof`,
-        [input.completionDigest, input.contextDigest, input.now]
+        [input.completionDigest, input.contextDigest, input.now],
       );
       if (!deleted.rowCount) {
         await client.query('ROLLBACK');
@@ -1597,12 +1730,16 @@ export class PgServiceStore implements ServiceStore {
       if (proof.observedLink !== null) {
         const userRes = await client.query(
           `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
-          [proof.observedLink.userId]
+          [proof.observedLink.userId],
         );
         const identityRes = await client.query(
           `SELECT 1 FROM google_identities
            WHERE user_id = $1 AND issuer = $2 AND subject = $3`,
-          [proof.observedLink.userId, proof.identity.issuer, proof.identity.subject]
+          [
+            proof.observedLink.userId,
+            proof.identity.issuer,
+            proof.identity.subject,
+          ],
         );
         const existing = userRes.rowCount ? asUser(userRes.rows[0]!) : null;
         if (
@@ -1621,7 +1758,7 @@ export class PgServiceStore implements ServiceStore {
       } else {
         const subjectLinked = await client.query(
           `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
-          [proof.identity.issuer, proof.identity.subject]
+          [proof.identity.issuer, proof.identity.subject],
         );
         if (subjectLinked.rowCount) {
           await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
@@ -1649,12 +1786,12 @@ export class PgServiceStore implements ServiceStore {
             normalizedEmail,
             proof.identity.name ?? null,
             proof.identity.picture ?? null,
-          ]
+          ],
         );
         if (!insertedUser.rowCount) {
           const racedSubject = await client.query(
             `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
-            [proof.identity.issuer, proof.identity.subject]
+            [proof.identity.issuer, proof.identity.subject],
           );
           await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
           await client.query('RELEASE SAVEPOINT google_complete_account');
@@ -1670,7 +1807,7 @@ export class PgServiceStore implements ServiceStore {
            VALUES ($1, $2, $3)
            ON CONFLICT DO NOTHING
            RETURNING user_id`,
-          [user.id, proof.identity.issuer, proof.identity.subject]
+          [user.id, proof.identity.issuer, proof.identity.subject],
         );
         if (!insertedIdentity.rowCount) {
           await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
@@ -1697,11 +1834,11 @@ export class PgServiceStore implements ServiceStore {
           input.idleExpiresAt,
           input.absoluteExpiresAt,
           input.deviceLabel,
-        ]
+        ],
       );
       const consumedContext = await client.query(
         `DELETE FROM pre_auth_contexts WHERE secret_digest = $1`,
-        [input.contextDigest]
+        [input.contextDigest],
       );
       if (!consumedContext.rowCount) {
         await client.query('ROLLBACK');
@@ -1723,7 +1860,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async completeGoogleLink(
-    input: CompleteGoogleLinkInput
+    input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1736,7 +1873,7 @@ export class PgServiceStore implements ServiceStore {
         google_link_revision: number;
       }>(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.userId]
+        [input.userId],
       );
       if (
         !userRes.rowCount ||
@@ -1752,7 +1889,7 @@ export class PgServiceStore implements ServiceStore {
            AND idle_expires_at > $3 AND absolute_expires_at > $3
            AND security_version = $4
          FOR UPDATE`,
-        [input.sessionId, input.userId, input.now, input.securityVersion]
+        [input.sessionId, input.userId, input.now, input.securityVersion],
       );
       if (!sessionRes.rowCount) {
         await client.query('ROLLBACK');
@@ -1766,7 +1903,7 @@ export class PgServiceStore implements ServiceStore {
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
          RETURNING link_revision, completion_proof`,
-        [input.completionDigest, input.sessionId, input.now]
+        [input.completionDigest, input.sessionId, input.now],
       );
       if (!deleted.rowCount) {
         await client.query('ROLLBACK');
@@ -1775,22 +1912,30 @@ export class PgServiceStore implements ServiceStore {
 
       const row = deleted.rows[0]!;
       const userRevision = Number(userRes.rows[0]!.google_link_revision);
-      if (row.link_revision === null || Number(row.link_revision) !== userRevision) {
+      if (
+        row.link_revision === null ||
+        Number(row.link_revision) !== userRevision
+      ) {
         await client.query('COMMIT');
         return { outcome: 'flow_invalid' };
       }
 
       const proof = row.completion_proof;
-      const existingForUser = await client.query<{ issuer: string; subject: string }>(
-        `SELECT issuer, subject FROM google_identities WHERE user_id = $1`,
-        [input.userId]
-      );
+      const existingForUser = await client.query<{
+        issuer: string;
+        subject: string;
+      }>(`SELECT issuer, subject FROM google_identities WHERE user_id = $1`, [
+        input.userId,
+      ]);
       const current = existingForUser.rows[0];
       if (current !== undefined) {
         await client.query('COMMIT');
         const sameIdentity =
-          current.issuer === proof.identity.issuer && current.subject === proof.identity.subject;
-        return sameIdentity ? { outcome: 'linked' } : { outcome: 'link_conflict' };
+          current.issuer === proof.identity.issuer &&
+          current.subject === proof.identity.subject;
+        return sameIdentity
+          ? { outcome: 'linked' }
+          : { outcome: 'link_conflict' };
       }
 
       const inserted = await client.query(
@@ -1798,7 +1943,7 @@ export class PgServiceStore implements ServiceStore {
          VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING
          RETURNING user_id`,
-        [input.userId, proof.identity.issuer, proof.identity.subject]
+        [input.userId, proof.identity.issuer, proof.identity.subject],
       );
       if (!inserted.rowCount) {
         await client.query('COMMIT');
@@ -1809,7 +1954,7 @@ export class PgServiceStore implements ServiceStore {
         `UPDATE users
          SET google_link_revision = google_link_revision + 1, updated_at = $2
          WHERE id = $1`,
-        [input.userId, input.now]
+        [input.userId, input.now],
       );
       await client.query('COMMIT');
       return { outcome: 'linked' };
@@ -1833,7 +1978,7 @@ export class PgServiceStore implements ServiceStore {
         security_version: number;
       }>(
         `SELECT password_hash, security_version FROM users WHERE id = $1 FOR UPDATE`,
-        [input.userId]
+        [input.userId],
       );
       if (
         !userRes.rowCount ||
@@ -1849,7 +1994,7 @@ export class PgServiceStore implements ServiceStore {
            AND idle_expires_at > $3 AND absolute_expires_at > $3
            AND security_version = $4
          FOR UPDATE`,
-        [input.sessionId, input.userId, input.now, input.securityVersion]
+        [input.sessionId, input.userId, input.now, input.securityVersion],
       );
       if (!sessionRes.rowCount) {
         await client.query('ROLLBACK');
@@ -1863,14 +2008,14 @@ export class PgServiceStore implements ServiceStore {
 
       const deleted = await client.query(
         `DELETE FROM google_identities WHERE user_id = $1 RETURNING user_id`,
-        [input.userId]
+        [input.userId],
       );
       if (deleted.rowCount) {
         await client.query(
           `UPDATE users
            SET google_link_revision = google_link_revision + 1, updated_at = $2
            WHERE id = $1`,
-          [input.userId, input.now]
+          [input.userId, input.now],
         );
       }
 
@@ -1881,7 +2026,7 @@ export class PgServiceStore implements ServiceStore {
            AND id <> $3
            AND sign_in_method = 'google'
            AND revoked_at IS NULL`,
-        [input.userId, input.now, input.sessionId]
+        [input.userId, input.now, input.sessionId],
       );
 
       await client.query('COMMIT');
@@ -1894,24 +2039,40 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+  async touchApiKeyLastUsed(
+    id: string,
+    now: Date,
+    spacerMs: number,
+  ): Promise<void> {
     await this.pool.query(
       `UPDATE api_keys
        SET last_used_at = $2
        WHERE id = $1
          AND (last_used_at IS NULL OR last_used_at <= $2::timestamptz - ($3 * interval '1 millisecond'))`,
-      [id, now, spacerMs]
+      [id, now, spacerMs],
     );
   }
 
   private fail(started: number, connected: boolean, error: unknown): never {
-    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    const code =
+      error !== null && typeof error === 'object' && 'code' in error
+        ? error.code
+        : undefined;
     this.logger.error('Service database operation failed', {
       phase: connected ? 'query' : 'connect',
-      databaseCode: typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN',
+      databaseCode:
+        typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)
+          ? code
+          : 'UNKNOWN',
       databaseMs: Date.now() - started,
     });
     if (error instanceof HttpError) throw error;
-    throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+    throw new HttpError(
+      503,
+      'UNAVAILABLE',
+      'Database unavailable',
+      undefined,
+      5,
+    );
   }
 }

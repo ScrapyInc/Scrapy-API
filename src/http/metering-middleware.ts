@@ -1,8 +1,7 @@
-import type { FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-
-import { createServiceStore } from '../db/service/index.ts';
 import type { RedisInstance } from '../db/redis.ts';
+import { createServiceStore } from '../db/service/index.ts';
 import type { Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
@@ -41,7 +40,10 @@ declare module 'fastify' {
 }
 
 export function createMeteringMiddleware(deps: MeteringDeps) {
-  return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  return async function requireMetering(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> {
     const routeUrl = request.routeOptions?.url ?? request.url;
     if (routeUrl.startsWith('/v1/billing/')) {
       return;
@@ -49,16 +51,24 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
 
     const apiKeyUser = request.apiKeyUser;
     if (!apiKeyUser) {
-      throw new HttpError(401, 'UNAUTHORIZED', 'Missing or invalid authorization header');
+      throw new HttpError(
+        401,
+        'UNAUTHORIZED',
+        'Missing or invalid authorization header',
+      );
     }
 
     const store = createServiceStore(deps.servicePool, deps.logger);
-    const tier = await store.withSnapshot((reader) => reader.findTierById(apiKeyUser.tier));
+    const tier = await store.withSnapshot((reader) =>
+      reader.findTierById(apiKeyUser.tier),
+    );
     if (!tier) {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Tier not found');
     }
 
-    const balance = await store.withSnapshot((reader) => reader.getCreditBalance(apiKeyUser.id));
+    const balance = await store.withSnapshot((reader) =>
+      reader.getCreditBalance(apiKeyUser.id),
+    );
     const currentBalance = Number(balance?.balance ?? 0);
     const endpoint = request.routeOptions?.url ?? request.url;
     const cost = calculateCost(endpoint, tier);
@@ -90,7 +100,13 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
         requestId: request.id,
         error: error instanceof Error ? error.message : String(error),
       });
-      throw new HttpError(503, 'UNAVAILABLE', 'Metering unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Metering unavailable',
+        undefined,
+        5,
+      );
     }
 
     reply.header('x-tier-cap-remaining', String(counters.tierCapRemaining));
@@ -122,7 +138,11 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       if (deps.sandboxPaymentsEnabled) {
         reply.header('x-payment-mode', 'mock');
       }
-      throw new HttpError(429, 'INSUFFICIENT_CREDITS', 'Insufficient credits to complete this request');
+      throw new HttpError(
+        429,
+        'INSUFFICIENT_CREDITS',
+        'Insufficient credits to complete this request',
+      );
     }
 
     reply.header('x-credits-remaining', String(credits.creditsRemaining));

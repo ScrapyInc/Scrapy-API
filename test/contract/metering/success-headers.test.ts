@@ -32,7 +32,10 @@ test('quota-covered calls return headers and charge nothing', async () => {
   assert.equal(search.statusCode, 200);
   assert.equal(search.headers['x-credits-remaining'], '10');
   assert.equal(search.headers['x-tier-cap-remaining'], '4');
-  assert.match(String(search.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(
+    String(search.headers['x-tier-reset-at']),
+    /^\d{4}-\d{2}-\d{2}T/,
+  );
 
   assert.equal(await harness.balanceOf(developer.userId), 10);
   assert.deepEqual(await harness.transactionsOf(developer.userId), []);
@@ -56,12 +59,18 @@ test('over-quota calls deduct credits and write ledger entries', async () => {
   assert.equal(search.statusCode, 200);
   assert.equal(search.headers['x-credits-remaining'], '7');
   assert.equal(search.headers['x-tier-cap-remaining'], '0');
-  assert.match(String(search.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(
+    String(search.headers['x-tier-reset-at']),
+    /^\d{4}-\d{2}-\d{2}T/,
+  );
 
   assert.equal(await harness.balanceOf(developer.userId), 7);
   const transactions = await harness.transactionsOf(developer.userId);
   assert.equal(transactions.length, 1);
-  assert.deepEqual(transactions.map((transaction) => transaction.amount), [-3]);
+  assert.deepEqual(
+    transactions.map((transaction) => transaction.amount),
+    [-3],
+  );
   assert.equal(transactions[0]?.reason, 'api_call');
   assert.equal(transactions[0]?.referenceId, search.headers['x-request-id']);
 });

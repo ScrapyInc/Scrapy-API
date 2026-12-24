@@ -2,12 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
-import { testSearchConfig } from '../../fixtures/search-config.ts';
 import type { AppConfig } from '../../../src/config.ts';
 import type { CatalogStore } from '../../../src/db/catalog.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import { testSearchConfig } from '../../fixtures/search-config.ts';
 import {
   cleanupBillingTestData,
   createDeveloper,
@@ -36,21 +36,41 @@ export interface MeteringHarness {
   assignTier(userId: string, tierId: string): Promise<void>;
   setBalance(userId: string, balance: number): Promise<void>;
   balanceOf(userId: string): Promise<number | null>;
-  transactionsOf(userId: string): Promise<Array<{ amount: number; reason: string; referenceId: string | null }>>;
+  transactionsOf(
+    userId: string,
+  ): Promise<
+    Array<{ amount: number; reason: string; referenceId: string | null }>
+  >;
   cleanup(): Promise<void>;
   close(): Promise<void>;
 }
 
 function createRedis(): RedisInstance {
   const values = new Map<string, string>();
-  type Command = { cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string; seconds?: number };
+  type Command = {
+    cmd: 'incr' | 'decr' | 'get' | 'expire';
+    key: string;
+    seconds?: number;
+  };
   let commands: Command[] = [];
 
   const pipeline = {
-    incr(key: string) { commands.push({ cmd: 'incr', key }); return pipeline; },
-    decr(key: string) { commands.push({ cmd: 'decr', key }); return pipeline; },
-    get(key: string) { commands.push({ cmd: 'get', key }); return pipeline; },
-    expire(key: string, seconds: number) { commands.push({ cmd: 'expire', key, seconds }); return pipeline; },
+    incr(key: string) {
+      commands.push({ cmd: 'incr', key });
+      return pipeline;
+    },
+    decr(key: string) {
+      commands.push({ cmd: 'decr', key });
+      return pipeline;
+    },
+    get(key: string) {
+      commands.push({ cmd: 'get', key });
+      return pipeline;
+    },
+    expire(key: string, seconds: number) {
+      commands.push({ cmd: 'expire', key, seconds });
+      return pipeline;
+    },
     async exec() {
       const results: Array<[null, number | string | null]> = [];
       for (const command of commands) {
@@ -81,12 +101,26 @@ function createRedis(): RedisInstance {
       values.set(key, String(next));
       return next;
     },
-    async get(key: string) { return values.get(key) ?? null; },
-    async set(key: string, value: string) { values.set(key, value); return 'OK'; },
-    async expire() { return 1; },
-    async del(key: string) { values.delete(key); return 1; },
-    async quit() {},
-    on() {},
+    async get(key: string) {
+      return values.get(key) ?? null;
+    },
+    async set(key: string, value: string) {
+      values.set(key, value);
+      return 'OK';
+    },
+    async expire() {
+      return 1;
+    },
+    async del(key: string) {
+      values.delete(key);
+      return 1;
+    },
+    quit() {
+      return Promise.resolve();
+    },
+    on() {
+      return undefined;
+    },
     options: { lazyConnect: true, retryStrategy: () => null },
   } as unknown as RedisInstance;
 }
@@ -94,8 +128,12 @@ function createRedis(): RedisInstance {
 const catalog: CatalogStore = {
   async withSnapshot(fn) {
     return fn({
-      async findBySku() { return []; },
-      async findNameCandidates() { return []; },
+      async findBySku() {
+        return [];
+      },
+      async findNameCandidates() {
+        return [];
+      },
     });
   },
 };
@@ -134,7 +172,10 @@ export async function createHarness(): Promise<MeteringHarness> {
     config,
     async createUser() {
       userCounter += 1;
-      return createDeveloper(servicePool, `${EMAIL_PREFIX}${process.pid}-${userCounter}@example.com`);
+      return createDeveloper(
+        servicePool,
+        `${EMAIL_PREFIX}${process.pid}-${userCounter}@example.com`,
+      );
     },
     async createTier(options) {
       tierCounter += 1;
@@ -152,25 +193,30 @@ export async function createHarness(): Promise<MeteringHarness> {
           options.dailySearchCap,
           options.monthlySearchCap ?? null,
           options.creditPerSearch,
-        ]
+        ],
       );
       return id;
     },
     async assignTier(userId, tierId) {
-      await servicePool.query('UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2', [tierId, userId]);
+      await servicePool.query(
+        'UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2',
+        [tierId, userId],
+      );
     },
     async setBalance(userId, balance) {
       await servicePool.query(
         `INSERT INTO credit_balances (user_id, balance, updated_at) VALUES ($1, $2, now())
          ON CONFLICT (user_id) DO UPDATE SET balance = EXCLUDED.balance, updated_at = now()`,
-        [userId, balance]
+        [userId, balance],
       );
     },
     balanceOf: (userId) => readBalance(servicePool, userId),
     transactionsOf: (userId) => readTransactions(servicePool, userId),
     async cleanup() {
       await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-      await servicePool.query('DELETE FROM tiers WHERE id LIKE $1', [`${TIER_PREFIX}%`]);
+      await servicePool.query('DELETE FROM tiers WHERE id LIKE $1', [
+        `${TIER_PREFIX}%`,
+      ]);
     },
     async close() {
       await app.close();

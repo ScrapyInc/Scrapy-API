@@ -5,19 +5,29 @@ import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
   NAME_CANDIDATE_SQL,
+  nameCandidatesBatchSql,
   READY_VECTOR_PRODUCTS_BATCH_SQL,
   READY_VECTOR_PRODUCTS_SQL,
   SKU_SQL,
-  nameCandidatesBatchSql,
 } from '../search/candidates.ts';
-import { rankKeywordCandidates, rankProducts, searchPhrases, type Scored, type SearchQuery, type StoredProduct } from '../search/rank.ts';
+import {
+  rankKeywordCandidates,
+  rankProducts,
+  type Scored,
+  type SearchQuery,
+  type StoredProduct,
+  searchPhrases,
+} from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
 import { camelizeRow } from './rows.ts';
 
 export interface CatalogReader {
   findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
-  findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]>;
+  findNameCandidates(
+    query: string,
+    scope: CatalogScope,
+  ): Promise<StoredProduct[]>;
   findNameCandidatesBatch?(
     phrases: readonly string[],
     scope: CatalogScope,
@@ -31,7 +41,10 @@ export interface VectorDocumentRequest {
 }
 
 export interface VectorCatalogReader extends CatalogReader {
-  findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]>;
+  findByDocumentIds(
+    documentIds: readonly string[],
+    scope: CatalogScope,
+  ): Promise<StoredProduct[]>;
   findByDocumentIdsBatch?(
     requests: readonly VectorDocumentRequest[],
     scope: CatalogScope,
@@ -83,7 +96,9 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
     this.logger = logger;
   }
 
-  async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+  async withSnapshot<T>(
+    fn: (reader: VectorCatalogReader) => Promise<T>,
+  ): Promise<T> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
     try {
@@ -94,14 +109,26 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
       return result;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      const code =
+        error !== null && typeof error === 'object' && 'code' in error
+          ? error.code
+          : undefined;
       this.logger.error('Database operation failed', {
         phase: client ? 'query' : 'connect',
-        databaseCode: typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN',
+        databaseCode:
+          typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)
+            ? code
+            : 'UNKNOWN',
         databaseMs: Date.now() - started,
       });
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
     } finally {
       client?.release();
     }
@@ -115,14 +142,28 @@ class PgReader implements VectorCatalogReader {
     this.client = client;
   }
 
-  async findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]> {
-    const result = await this.client.query(SKU_SQL, [itemCode, scope.country, scope.chainIds]);
+  async findBySku(
+    itemCode: string,
+    scope: CatalogScope,
+  ): Promise<StoredProduct[]> {
+    const result = await this.client.query(SKU_SQL, [
+      itemCode,
+      scope.country,
+      scope.chainIds,
+    ]);
     return result.rows.map(asStoredProduct);
   }
 
-  async findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]> {
+  async findNameCandidates(
+    query: string,
+    scope: CatalogScope,
+  ): Promise<StoredProduct[]> {
     const result = await this.client.query(NAME_CANDIDATE_SQL, [
-      query.trim(), normalizeQuery(query), tokenize(query), scope.country, scope.chainIds,
+      query.trim(),
+      normalizeQuery(query),
+      tokenize(query),
+      scope.country,
+      scope.chainIds,
     ]);
     return result.rows.map(asStoredProduct);
   }
@@ -139,7 +180,10 @@ class PgReader implements VectorCatalogReader {
       values.push(trimmed, normalizeQuery(trimmed), tokenize(trimmed));
     }
     const result = await this.client.query(sql, values);
-    const groups = phrases.map((phrase) => ({ phrase, products: [] as StoredProduct[] }));
+    const groups = phrases.map((phrase) => ({
+      phrase,
+      products: [] as StoredProduct[],
+    }));
     for (const row of result.rows) {
       const { phrase_idx, ...productRow } = row;
       groups[Number(phrase_idx)]?.products.push(asStoredProduct(productRow));
@@ -147,9 +191,16 @@ class PgReader implements VectorCatalogReader {
     return groups;
   }
 
-  async findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]> {
+  async findByDocumentIds(
+    documentIds: readonly string[],
+    scope: CatalogScope,
+  ): Promise<StoredProduct[]> {
     if (documentIds.length === 0) return [];
-    const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [documentIds, scope.country, scope.chainIds]);
+    const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [
+      documentIds,
+      scope.country,
+      scope.chainIds,
+    ]);
     return result.rows.map(asStoredProduct);
   }
 
@@ -167,7 +218,10 @@ class PgReader implements VectorCatalogReader {
         hitIndexes.push(hitIndex);
       }
     }
-    const slots = requests.map((request) => new Array<StoredProduct | undefined>(request.documentIds.length));
+    const slots = requests.map(
+      (request) =>
+        new Array<StoredProduct | undefined>(request.documentIds.length),
+    );
     if (documentIds.length === 0) {
       return requests.map(({ phrase }) => ({ phrase, products: [] }));
     }
@@ -182,14 +236,18 @@ class PgReader implements VectorCatalogReader {
       const { phrase_idx, hit_idx, ...productRow } = row;
       const phraseIndex = Number(phrase_idx);
       const hitIndex = Number(hit_idx);
-      if (!Number.isInteger(phraseIndex) || !Number.isInteger(hitIndex)) continue;
+      if (!Number.isInteger(phraseIndex) || !Number.isInteger(hitIndex))
+        continue;
       const phraseSlots = slots[phraseIndex];
-      if (!phraseSlots || hitIndex < 0 || hitIndex >= phraseSlots.length) continue;
+      if (!phraseSlots || hitIndex < 0 || hitIndex >= phraseSlots.length)
+        continue;
       phraseSlots[hitIndex] = asStoredProduct(productRow);
     }
     return requests.map(({ phrase }, index) => ({
       phrase,
-      products: slots[index]!.filter((product): product is StoredProduct => product !== undefined),
+      products: slots[index]!.filter(
+        (product): product is StoredProduct => product !== undefined,
+      ),
     }));
   }
 
@@ -198,20 +256,31 @@ class PgReader implements VectorCatalogReader {
       'SELECT pg_current_snapshot()::text AS snapshot',
     );
     const snapshot = result.rows[0]?.snapshot;
-    return typeof snapshot === 'string' && snapshot.trim().length > 0 ? snapshot : null;
+    return typeof snapshot === 'string' && snapshot.trim().length > 0
+      ? snapshot
+      : null;
   }
 }
 
 export async function readLocalKeywordPhase(
   catalog: CatalogSnapshotStore,
-  queryOrPhrases: Pick<SearchQuery, 'q' | 'alternativeQuery'> | readonly string[],
+  queryOrPhrases:
+    | Pick<SearchQuery, 'q' | 'alternativeQuery'>
+    | readonly string[],
   scope: CatalogScope,
   captureSnapshot = true,
 ): Promise<LocalKeywordPhase> {
-  const phrases = 'q' in queryOrPhrases ? searchPhrases(queryOrPhrases) : queryOrPhrases;
+  const phrases =
+    'q' in queryOrPhrases ? searchPhrases(queryOrPhrases) : queryOrPhrases;
   return catalog.withSnapshot(async (reader) => {
-    const snapshot = captureSnapshot ? await readSnapshotIdentity(reader) : null;
-    const lists = await readRankedKeywordListsForPhrases(reader, phrases, scope);
+    const snapshot = captureSnapshot
+      ? await readSnapshotIdentity(reader)
+      : null;
+    const lists = await readRankedKeywordListsForPhrases(
+      reader,
+      phrases,
+      scope,
+    );
     return { lists, snapshot };
   });
 }
@@ -240,7 +309,10 @@ export async function resolveLocalVectorPhase(
   return catalog.withSnapshot(async (reader) => {
     const snapshot = await readSnapshotIdentity(reader);
     const vectorLists = await resolveVectorLists(reader, requests, scope);
-    const reusable = keywordPhase.snapshot !== null && snapshot !== null && snapshot === keywordPhase.snapshot;
+    const reusable =
+      keywordPhase.snapshot !== null &&
+      snapshot !== null &&
+      snapshot === keywordPhase.snapshot;
     const keywordLists = reusable
       ? keywordPhase.lists
       : await readRankedKeywordListsForPhrases(reader, phrases, scope);
@@ -260,7 +332,9 @@ export async function runSearch(
   limitPerChain: number,
   scope: CatalogScope,
 ): Promise<{ items: SearchResult[]; candidatesScored: number }> {
-  return store.withSnapshot((reader) => readSearch(reader, query, limitPerChain, scope));
+  return store.withSnapshot((reader) =>
+    readSearch(reader, query, limitPerChain, scope),
+  );
 }
 
 export async function readSearch(
@@ -271,12 +345,22 @@ export async function readSearch(
 ): Promise<{ items: SearchResult[]; candidatesScored: number }> {
   if (query.queryType === 'sku') {
     const products = await reader.findBySku(query.q, scope);
-    return { items: rankProducts(products, query, limitPerChain), candidatesScored: products.length };
+    return {
+      items: rankProducts(products, query, limitPerChain),
+      candidatesScored: products.length,
+    };
   }
   const lists = await readKeywordLists(reader, query, scope);
-  const distinct = new Map(lists.flatMap(({ products }) => products.map((product) => [productKey(product), product] as const)));
+  const distinct = new Map(
+    lists.flatMap(({ products }) =>
+      products.map((product) => [productKey(product), product] as const),
+    ),
+  );
   const products = [...distinct.values()];
-  return { items: rankProducts(products, query, limitPerChain), candidatesScored: products.length };
+  return {
+    items: rankProducts(products, query, limitPerChain),
+    candidatesScored: products.length,
+  };
 }
 
 export async function readRankedKeywordLists(
@@ -293,7 +377,9 @@ async function readRankedKeywordListsForPhrases(
   phrases: readonly string[],
   scope: CatalogScope,
 ): Promise<RankedKeywordList[]> {
-  return rankKeywordLists(await readKeywordListsForPhrases(reader, phrases, scope));
+  return rankKeywordLists(
+    await readKeywordListsForPhrases(reader, phrases, scope),
+  );
 }
 
 async function readKeywordLists(
@@ -315,7 +401,10 @@ async function readKeywordListsForPhrases(
   }
   const lists: { phrase: string; products: StoredProduct[] }[] = [];
   for (const phrase of phrases) {
-    lists.push({ phrase, products: await reader.findNameCandidates(phrase, scope) });
+    lists.push({
+      phrase,
+      products: await reader.findNameCandidates(phrase, scope),
+    });
   }
   return lists;
 }
@@ -323,7 +412,10 @@ async function readKeywordListsForPhrases(
 function rankKeywordLists(
   lists: readonly { phrase: string; products: StoredProduct[] }[],
 ): RankedKeywordList[] {
-  return lists.map(({ phrase, products }) => ({ phrase, hits: rankKeywordCandidates(products, phrase) }));
+  return lists.map(({ phrase, products }) => ({
+    phrase,
+    hits: rankKeywordCandidates(products, phrase),
+  }));
 }
 
 async function resolveVectorLists(
@@ -340,16 +432,23 @@ async function resolveVectorLists(
   }
   const lists: VectorProductList[] = [];
   for (const { phrase, documentIds } of requests) {
-    const products = documentIds.length === 0 ? [] : await reader.findByDocumentIds(documentIds, scope);
+    const products =
+      documentIds.length === 0
+        ? []
+        : await reader.findByDocumentIds(documentIds, scope);
     lists.push({ phrase, products });
   }
   return lists;
 }
 
-async function readSnapshotIdentity(reader: CatalogReader): Promise<string | null> {
+async function readSnapshotIdentity(
+  reader: CatalogReader,
+): Promise<string | null> {
   if (!reader.readSnapshotIdentity) return null;
   const snapshot = await reader.readSnapshotIdentity();
-  return typeof snapshot === 'string' && snapshot.trim().length > 0 ? snapshot : null;
+  return typeof snapshot === 'string' && snapshot.trim().length > 0
+    ? snapshot
+    : null;
 }
 
 function productKey(product: StoredProduct): string {

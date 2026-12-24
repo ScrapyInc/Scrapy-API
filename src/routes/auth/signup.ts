@@ -1,22 +1,24 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-
+import { hashPassword } from '../../auth/password.ts';
 import {
   deviceLabelForUserAgent,
   digestSessionSecret,
   generateSessionSecret,
   sessionTimes,
 } from '../../auth/session.ts';
-import { hashPassword } from '../../auth/password.ts';
-import {
-  clearContextCookie,
-  sessionCookie,
-} from '../../auth/session-http.ts';
+import { clearContextCookie, sessionCookie } from '../../auth/session-http.ts';
 import { parseSignupBody } from '../../auth/validation.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
-import { requireCredentialBinding, type CredentialBindingDeps } from './binding.ts';
+import {
+  type CredentialBindingDeps,
+  requireCredentialBinding,
+} from './binding.ts';
 import { toSessionUser } from './session-view.ts';
 
 export interface WriteLimiter {
@@ -29,7 +31,10 @@ export interface SignupRouteDeps extends CredentialBindingDeps {
   writeLimiter: WriteLimiter;
 }
 
-export function registerSignupRoute(app: FastifyInstance, deps: SignupRouteDeps): void {
+export function registerSignupRoute(
+  app: FastifyInstance,
+  deps: SignupRouteDeps,
+): void {
   app.post(
     '/v1/auth/signup',
     { bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES },
@@ -49,7 +54,10 @@ export function registerSignupRoute(app: FastifyInstance, deps: SignupRouteDeps)
         email: input.email,
         passwordHash,
         fullName: input.fullName,
-        contextDigest: binding.kind === 'context' ? digestSessionSecret(binding.secret) : null,
+        contextDigest:
+          binding.kind === 'context'
+            ? digestSessionSecret(binding.secret)
+            : null,
         secretDigest: digestSessionSecret(secret),
         deviceLabel: deviceLabelForUserAgent(request.headers['user-agent']),
         now,
@@ -64,15 +72,18 @@ export function registerSignupRoute(app: FastifyInstance, deps: SignupRouteDeps)
         throw new HttpError(
           409,
           'AUTH_CONTEXT_CHANGED',
-          'Browser context changed. Try again.'
+          'Browser context changed. Try again.',
         );
       }
 
-      appendSetCookie(reply, sessionCookie(deps.config, secret, result.session));
+      appendSetCookie(
+        reply,
+        sessionCookie(deps.config, secret, result.session),
+      );
       appendSetCookie(reply, clearContextCookie(deps.config));
       reply.code(201);
       return { user: toSessionUser(result.user) };
-    }
+    },
   );
 }
 
@@ -81,7 +92,7 @@ export const unavailableWriteLimiter: WriteLimiter = {
     throw new HttpError(
       503,
       'SERVICE_UNAVAILABLE',
-      'Credential changes are temporarily unavailable.'
+      'Credential changes are temporarily unavailable.',
     );
   },
 };

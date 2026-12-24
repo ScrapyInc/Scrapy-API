@@ -3,14 +3,17 @@ import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 
 import { buildApp } from '../../../src/app.ts';
+import { csrfProof } from '../../../src/auth/csrf.ts';
 import { hashPassword } from '../../../src/auth/password.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import { csrfProof } from '../../../src/auth/csrf.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { User, UserSession } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import { FakeAuthStore } from './fake-store.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
@@ -67,7 +70,7 @@ function seedSession(
   store: FakeAuthStore,
   user: User,
   secret: string,
-  overrides: Partial<UserSession> = {}
+  overrides: Partial<UserSession> = {},
 ): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: sessionId(),
@@ -80,7 +83,10 @@ function seedSession(
   });
 }
 
-function authHeaders(secret: string, extra: Record<string, string> = {}): Record<string, string> {
+function authHeaders(
+  secret: string,
+  extra: Record<string, string> = {},
+): Record<string, string> {
   return {
     origin: ORIGIN,
     cookie: `scrapy-session-local=${secret}`,
@@ -93,13 +99,18 @@ function cookieHeaders(secret: string): Record<string, string> {
   return { cookie: `scrapy-session-local=${secret}` };
 }
 
-function clearedCookie(response: { headers: Record<string, unknown> }): boolean {
+function clearedCookie(response: {
+  headers: Record<string, unknown>;
+}): boolean {
   return /scrapy-session-local=;/.test(String(response.headers['set-cookie']));
 }
 
 test('renewal is throttled to five minutes and never exceeds the absolute deadline', async () => {
   const { app, store, clock } = await harness();
-  const user = store.addUser({ email: 'renew@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'renew@example.com',
+    passwordHash: HASH,
+  });
   const secret = 'a'.repeat(43);
   const session = seedSession(store, user, secret);
 
@@ -118,7 +129,10 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     extended: false,
   });
   assert.equal(paused.headers['set-cookie'], undefined);
-  assert.equal(store.sessions[0]?.session.lastActivityAt.getTime(), NOW.getTime());
+  assert.equal(
+    store.sessions[0]?.session.lastActivityAt.getTime(),
+    NOW.getTime(),
+  );
 
   clock.now = new Date(NOW.getTime() + 5 * MINUTE);
   const extended = await app.inject({
@@ -130,13 +144,22 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
   const body = extended.json();
   assert.equal(body.extended, true);
   assert.equal(body.lastActivityAt, clock.now.toISOString());
-  assert.equal(body.idleExpiresAt, new Date(clock.now.getTime() + 7 * DAY).toISOString());
-  assert.equal(body.nextRenewalAt, new Date(clock.now.getTime() + 5 * MINUTE).toISOString());
+  assert.equal(
+    body.idleExpiresAt,
+    new Date(clock.now.getTime() + 7 * DAY).toISOString(),
+  );
+  assert.equal(
+    body.nextRenewalAt,
+    new Date(clock.now.getTime() + 5 * MINUTE).toISOString(),
+  );
   const cookies = String(extended.headers['set-cookie']);
   assert.match(cookies, new RegExp(`scrapy-session-local=${secret}`));
   const expires = /Expires=([^;]+)/.exec(cookies)?.[1];
   assert.ok(expires);
-  assert.equal(new Date(expires).getTime(), new Date(body.idleExpiresAt).getTime());
+  assert.equal(
+    new Date(expires).getTime(),
+    new Date(body.idleExpiresAt).getTime(),
+  );
 
   // The throttle restarts from the renewed activity time.
   clock.now = new Date(clock.now.getTime() + 4 * MINUTE);
@@ -150,7 +173,10 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
   assert.equal(throttled.headers['set-cookie'], undefined);
 
   // The idle window is capped by the absolute deadline.
-  const cappedUser = store.addUser({ email: 'capped@example.com', passwordHash: HASH });
+  const cappedUser = store.addUser({
+    email: 'capped@example.com',
+    passwordHash: HASH,
+  });
   const cappedSecret = 'b'.repeat(43);
   const absoluteExpiresAt = new Date(NOW.getTime() + 1 * DAY);
   seedSession(store, cappedUser, cappedSecret, {
@@ -215,7 +241,10 @@ test('idle-expired, absolute-expired, revoked, and version-mismatched sessions a
 
 test('logout revokes only the current session; logout-all bumps the version', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'logout@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'logout@example.com',
+    passwordHash: HASH,
+  });
   const first = 'g'.repeat(43);
   const second = 'h'.repeat(43);
   seedSession(store, user, first);
@@ -233,9 +262,15 @@ test('logout revokes only the current session; logout-all bumps the version', as
   assert.equal(loggedOut.statusCode, 204);
   assert.equal(clearedCookie(loggedOut), true);
 
-  const firstSession = store.sessions.find((entry) => entry.digest === digestSessionSecret(first))!;
-  const secondSession = store.sessions.find((entry) => entry.digest === digestSessionSecret(second))!;
-  const otherSession = store.sessions.find((entry) => entry.digest === digestSessionSecret(untouched))!;
+  const firstSession = store.sessions.find(
+    (entry) => entry.digest === digestSessionSecret(first),
+  )!;
+  const secondSession = store.sessions.find(
+    (entry) => entry.digest === digestSessionSecret(second),
+  )!;
+  const otherSession = store.sessions.find(
+    (entry) => entry.digest === digestSessionSecret(untouched),
+  )!;
   assert.equal(firstSession.session.revokedAt?.getTime(), NOW.getTime());
   assert.equal(firstSession.session.revocationReason, 'sign_out');
   assert.equal(secondSession.session.revokedAt, null);
@@ -290,7 +325,7 @@ test('logout revokes only the current session; logout-all bumps the version', as
   });
   assert.equal(signin.statusCode, 200);
   const activeSecret = /scrapy-session-local=([A-Za-z0-9_-]{43})/.exec(
-    String(signin.headers['set-cookie'])
+    String(signin.headers['set-cookie']),
   )?.[1];
   assert.ok(activeSecret);
   const active = await app.inject({

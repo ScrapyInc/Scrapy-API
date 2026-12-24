@@ -94,19 +94,31 @@ test('POST /v1/billing/credits/topup rejects an unknown pack without changing th
   const response = await topUp(developer.apiKey, { pack_id: 'pack_999usd' });
 
   assert.equal(response.statusCode, 400);
-  assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_PACK');
+  assert.equal(
+    response.json<{ error: { code: string } }>().error.code,
+    'INVALID_PACK',
+  );
   assert.equal(await readBalance(servicePool, developer.userId), null);
   assert.deepEqual(await readTransactions(servicePool, developer.userId), []);
 });
 
 test('POST /v1/billing/credits/topup rejects credits that do not match the pack', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(servicePool, uniqueEmail('bad-credits'));
+  const developer = await createDeveloper(
+    servicePool,
+    uniqueEmail('bad-credits'),
+  );
 
-  const response = await topUp(developer.apiKey, { pack_id: 'pack_10usd', credits: 99 });
+  const response = await topUp(developer.apiKey, {
+    pack_id: 'pack_10usd',
+    credits: 99,
+  });
 
   assert.equal(response.statusCode, 400);
-  assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_CREDITS');
+  assert.equal(
+    response.json<{ error: { code: string } }>().error.code,
+    'INVALID_CREDITS',
+  );
   assert.equal(await readBalance(servicePool, developer.userId), null);
   assert.deepEqual(await readTransactions(servicePool, developer.userId), []);
 });
@@ -119,7 +131,10 @@ test('POST /v1/billing/credits/topup credits only the API key owner', async () =
   const response = await topUp(owner.apiKey, { pack_id: 'pack_10usd' });
 
   assert.equal(response.statusCode, 200);
-  assert.equal(response.json<{ developer_id: string }>().developer_id, owner.userId);
+  assert.equal(
+    response.json<{ developer_id: string }>().developer_id,
+    owner.userId,
+  );
   assert.equal(await readBalance(servicePool, owner.userId), 10000);
   assert.equal(await readBalance(servicePool, other.userId), null);
   assert.deepEqual(await readTransactions(servicePool, other.userId), []);
@@ -127,7 +142,10 @@ test('POST /v1/billing/credits/topup credits only the API key owner', async () =
 
 test('POST /v1/billing/credits/topup applies a replayed reference only once', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(servicePool, uniqueEmail('idempotent'));
+  const developer = await createDeveloper(
+    servicePool,
+    uniqueEmail('idempotent'),
+  );
   const payload = { pack_id: 'pack_10usd', reference_id: 'invoice-1001' };
 
   const first = await topUp(developer.apiKey, payload);
@@ -137,7 +155,7 @@ test('POST /v1/billing/credits/topup applies a replayed reference only once', as
   assert.equal(second.statusCode, 409);
   assert.equal(
     second.json<{ error: { code: string } }>().error.code,
-    'DUPLICATE_TRANSACTION'
+    'DUPLICATE_TRANSACTION',
   );
   assert.equal(await readBalance(servicePool, developer.userId), 10000);
   const transactions = await readTransactions(servicePool, developer.userId);
@@ -148,14 +166,20 @@ test('POST /v1/billing/credits/topup applies a replayed reference only once', as
 
 test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(servicePool, uniqueEmail('accumulate'));
+  const developer = await createDeveloper(
+    servicePool,
+    uniqueEmail('accumulate'),
+  );
 
   const first = await topUp(developer.apiKey, { pack_id: 'pack_10usd' });
   const second = await topUp(developer.apiKey, { pack_id: 'pack_50usd' });
 
   assert.equal(first.statusCode, 200);
   assert.equal(second.statusCode, 200);
-  assert.equal(second.json<{ previous_balance: number }>().previous_balance, 10000);
+  assert.equal(
+    second.json<{ previous_balance: number }>().previous_balance,
+    10000,
+  );
   assert.equal(second.json<{ new_balance: number }>().new_balance, 65000);
   assert.equal(await readBalance(servicePool, developer.userId), 65000);
   const transactions = await readTransactions(servicePool, developer.userId);
@@ -168,13 +192,16 @@ test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => 
 
 test('POST /v1/billing/credits/topup resolves catalog cents server-side and preserves unpriced rows', async () => {
   await cleanupBillingTestData(servicePool, EMAIL_PREFIX);
-  const developer = await createDeveloper(servicePool, uniqueEmail('server-price'));
+  const developer = await createDeveloper(
+    servicePool,
+    uniqueEmail('server-price'),
+  );
 
   // Insert a pre-existing unpriced ledger row.
   await servicePool.query(
     `INSERT INTO credit_transactions (user_id, amount, reason, reference_id)
      VALUES ($1, 500, 'topup', 'legacy-unpriced')`,
-    [developer.userId]
+    [developer.userId],
   );
 
   // Even if a client sends an unrecognized amount_cents field, the server writes the catalog price.

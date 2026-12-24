@@ -1,25 +1,24 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
-
+import { buildApp } from '../../src/app.ts';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { hashPassword } from '../../src/auth/password.ts';
-import { buildApp } from '../../src/app.ts';
-import { testSearchConfig } from '../fixtures/search-config.ts';
-import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
-import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
+import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { MeteringDeps } from '../../src/http/metering-middleware.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createTestConfig } from '../fixtures/config.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -34,11 +33,17 @@ let userId: string;
 
 function fakeCatalog(): CatalogStore {
   const reader: CatalogReader = {
-    async findBySku() { return []; },
-    async findNameCandidates() { return []; },
+    async findBySku() {
+      return [];
+    },
+    async findNameCandidates() {
+      return [];
+    },
   };
   return {
-    async withSnapshot<T>(fn: (snapshot: CatalogReader) => Promise<T>): Promise<T> {
+    async withSnapshot<T>(
+      fn: (snapshot: CatalogReader) => Promise<T>,
+    ): Promise<T> {
       return fn(reader);
     },
   };
@@ -47,12 +52,27 @@ function fakeCatalog(): CatalogStore {
 function fakeRedis(): RedisInstance {
   const values = new Map<string, number>();
   const pipeline = () => {
-    const commands: Array<{ cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string }> = [];
+    const commands: Array<{
+      cmd: 'incr' | 'decr' | 'get' | 'expire';
+      key: string;
+    }> = [];
     const p = {
-      incr(key: string) { commands.push({ cmd: 'incr', key }); return p; },
-      decr(key: string) { commands.push({ cmd: 'decr', key }); return p; },
-      get(key: string) { commands.push({ cmd: 'get', key }); return p; },
-      expire(key: string) { commands.push({ cmd: 'expire', key }); return p; },
+      incr(key: string) {
+        commands.push({ cmd: 'incr', key });
+        return p;
+      },
+      decr(key: string) {
+        commands.push({ cmd: 'decr', key });
+        return p;
+      },
+      get(key: string) {
+        commands.push({ cmd: 'get', key });
+        return p;
+      },
+      expire(key: string) {
+        commands.push({ cmd: 'expire', key });
+        return p;
+      },
       async exec() {
         const results: Array<[null, number | string | null]> = [];
         for (const command of commands) {
@@ -85,9 +105,12 @@ before(async () => {
   const catalogUrl = await localTestDatabase();
   const productionServiceUrl = catalogUrl.replace(
     '/supermarket_api_test',
-    '/supermarket_api_test_service'
+    '/supermarket_api_test_service',
   );
-  const sandboxUrl = catalogUrl.replace('/supermarket_api_test', '/sandbox_service');
+  const sandboxUrl = catalogUrl.replace(
+    '/supermarket_api_test',
+    '/sandbox_service',
+  );
 
   const adminPool = new pg.Pool({
     connectionString: catalogUrl.replace('/supermarket_api_test', '/postgres'),
@@ -103,7 +126,7 @@ before(async () => {
   try {
     const schema = readFileSync(
       path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
-      'utf-8'
+      'utf-8',
     );
     await schemaPool.query(schema);
   } finally {
@@ -121,7 +144,7 @@ before(async () => {
   const store = new PgServiceStore(sandboxPool, logger);
   const user = await store.createUser(
     `mock-payment-flow-${process.pid}@example.com`,
-    await hashPassword(PASSWORD)
+    await hashPassword(PASSWORD),
   );
   userId = user.id;
   await store.updateCreditBalance(userId, 0);
@@ -133,11 +156,11 @@ before(async () => {
      ON CONFLICT (id) DO UPDATE SET
        daily_search_cap = EXCLUDED.daily_search_cap,
        monthly_search_cap = EXCLUDED.monthly_search_cap,
-       credit_per_search = EXCLUDED.credit_per_search`
+       credit_per_search = EXCLUDED.credit_per_search`,
   );
   await sandboxPool.query(
     'UPDATE users SET tier_id = $1, updated_at = now() WHERE id = $2',
-    ['mock_payment_no_quota', userId]
+    ['mock_payment_no_quota', userId],
   );
 
   const generated = generateApiKey('test');
@@ -148,7 +171,7 @@ before(async () => {
     'test',
     generated.keyLast4,
     generated.keyHash,
-    null
+    null,
   );
 
   const config: AppConfig = createTestConfig({
@@ -189,7 +212,7 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
   assert.equal(exhausted.statusCode, 429);
   assert.equal(
     exhausted.json<{ error: { code: string } }>().error.code,
-    'INSUFFICIENT_CREDITS'
+    'INSUFFICIENT_CREDITS',
   );
   assert.equal(exhausted.headers['x-payment-mode'], 'mock');
 
@@ -229,14 +252,14 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
 
   const balance = await sandboxPool.query(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
-    [userId]
+    [userId],
   );
   assert.equal(Number(balance.rows[0]?.balance), 9999);
 
   const ledger = await sandboxPool.query(
     `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
-    [userId]
+    [userId],
   );
   const entries = ledger.rows.map((row) => ({
     amount: Number(row.amount),

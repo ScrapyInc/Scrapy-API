@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import {
   createMarketRegistry,
   LOCAL_CATALOG_ADAPTER,
+  type MarketRegistry,
   parseCatalogIdentityManifest,
   parseSourceBindings,
-  type MarketRegistry,
   type SourceAdapters,
 } from './contracts/markets.ts';
 import type { SearchTraceConfigSnapshot } from './search/trace-types.ts';
@@ -99,7 +99,12 @@ export class ConfigError extends Error {
   }
 }
 
-const REQUIRED = ['DATABASE_URL', 'SERVICE_DATABASE_URL', 'REDIS_URL', 'API_KEY_PEPPER'] as const;
+const REQUIRED = [
+  'DATABASE_URL',
+  'SERVICE_DATABASE_URL',
+  'REDIS_URL',
+  'API_KEY_PEPPER',
+] as const;
 
 const GITHUB_SETTINGS = [
   'GITHUB_REPOSITORY',
@@ -108,7 +113,13 @@ const GITHUB_SETTINGS = [
   'GITHUB_TOKEN',
 ] as const;
 
-const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error', 'fatal'];
+const LOG_LEVELS: readonly LogLevel[] = [
+  'debug',
+  'info',
+  'warn',
+  'error',
+  'fatal',
+];
 const DUMMY_TURNSTILE_SECRET = /^[123]x0+AA$/;
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 10,
@@ -122,7 +133,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 
 export const DEFAULT_RRF_K = 60;
-export const DEFAULT_EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_EMBEDDING_BASE_URL =
+  'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
 
 export interface SemanticSearchSettings {
@@ -180,14 +192,21 @@ export function requireDatabaseUrl(env: Env): string {
   const missing: string[] = [];
   const invalid: string[] = [];
   if (!present(env.DATABASE_URL)) missing.push('DATABASE_URL');
-  const databaseUrl = readDatabaseUrl(env.DATABASE_URL, 'DATABASE_URL', invalid);
+  const databaseUrl = readDatabaseUrl(
+    env.DATABASE_URL,
+    'DATABASE_URL',
+    invalid,
+  );
   if (missing.length > 0 || invalid.length > 0 || databaseUrl === undefined) {
     throw new ConfigError(missing, invalid);
   }
   return databaseUrl;
 }
 
-export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SEARCH_ADAPTERS): StartupConfig {
+export function loadConfig(
+  env: Env,
+  searchAdapters: SourceAdapters = DEFAULT_SEARCH_ADAPTERS,
+): StartupConfig {
   const missing: string[] = [];
   const invalid: string[] = [];
 
@@ -197,23 +216,71 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
 
   const logEnv = optional(env, 'LOG_ENV', 'development', invalid);
   const production = logEnv === 'production';
-  const requestedLevel = readLogLevel(env.LOG_LEVEL, production ? 'info' : 'debug', invalid);
+  const requestedLevel = readLogLevel(
+    env.LOG_LEVEL,
+    production ? 'info' : 'debug',
+    invalid,
+  );
   const logLevel =
-    production && LEVEL_ORDER[requestedLevel] < LEVEL_ORDER.info ? 'info' : requestedLevel;
+    production && LEVEL_ORDER[requestedLevel] < LEVEL_ORDER.info
+      ? 'info'
+      : requestedLevel;
 
-  const databaseUrl = readDatabaseUrl(env.DATABASE_URL, 'DATABASE_URL', invalid);
-  const serviceDatabaseUrl = readDatabaseUrl(env.SERVICE_DATABASE_URL, 'SERVICE_DATABASE_URL', invalid);
+  const databaseUrl = readDatabaseUrl(
+    env.DATABASE_URL,
+    'DATABASE_URL',
+    invalid,
+  );
+  const serviceDatabaseUrl = readDatabaseUrl(
+    env.SERVICE_DATABASE_URL,
+    'SERVICE_DATABASE_URL',
+    invalid,
+  );
   const redisUrl = readRedisUrl(env.REDIS_URL, 'REDIS_URL', invalid);
-  const apiKeyPepper = readSecret(env.API_KEY_PEPPER, 'API_KEY_PEPPER', 32, invalid);
+  const apiKeyPepper = readSecret(
+    env.API_KEY_PEPPER,
+    'API_KEY_PEPPER',
+    32,
+    invalid,
+  );
   const github = readGithubSettings(env, missing, invalid);
-  const sandboxPayments = readSandboxPayments(env, production, serviceDatabaseUrl, missing, invalid);
-  const requestTimeoutMs = readInt(env, 'REQUEST_TIMEOUT_MS', 30_000, 1, 120_000, invalid);
+  const sandboxPayments = readSandboxPayments(
+    env,
+    production,
+    serviceDatabaseUrl,
+    missing,
+    invalid,
+  );
+  const requestTimeoutMs = readInt(
+    env,
+    'REQUEST_TIMEOUT_MS',
+    30_000,
+    1,
+    120_000,
+    invalid,
+  );
   const auth = readAuthConfig(env, production, missing, invalid);
-  const billing = readBillingConfig(env, logEnv, Boolean(sandboxPayments), invalid);
+  const billing = readBillingConfig(
+    env,
+    logEnv,
+    Boolean(sandboxPayments),
+    invalid,
+  );
   const paddle = readPaddleConfig(env, missing, invalid);
   const playground = readPlaygroundConfig(env, production, missing, invalid);
-  const evalsDatabaseUrl = readOptionalDatabaseUrl(env.EVALS_DATABASE_URL, 'EVALS_DATABASE_URL', invalid);
-  const evalsTraceTimeoutMs = readInt(env, 'EVALS_TRACE_TIMEOUT_MS', 3_000, 100, 30_000, invalid);
+  const evalsDatabaseUrl = readOptionalDatabaseUrl(
+    env.EVALS_DATABASE_URL,
+    'EVALS_DATABASE_URL',
+    invalid,
+  );
+  const evalsTraceTimeoutMs = readInt(
+    env,
+    'EVALS_TRACE_TIMEOUT_MS',
+    3_000,
+    100,
+    30_000,
+    invalid,
+  );
 
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
@@ -221,20 +288,50 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     logLevel,
     logEnv,
     appVersion: optional(env, 'APP_VERSION', 'dev', invalid),
-    staleAfterHours: readNumber(env, 'STALE_AFTER_HOURS', 48, 1, 24 * 14, invalid),
+    staleAfterHours: readNumber(
+      env,
+      'STALE_AFTER_HOURS',
+      48,
+      1,
+      24 * 14,
+      invalid,
+    ),
     databaseUrl: databaseUrl ?? '',
     serviceDatabaseUrl: serviceDatabaseUrl ?? '',
     redisUrl: redisUrl ?? '',
     apiKeyPepper: apiKeyPepper ?? '',
-    ...(present(env.DATABASE_SSLROOTCERT) ? { databaseSslRootCert: env.DATABASE_SSLROOTCERT } : {}),
+    ...(present(env.DATABASE_SSLROOTCERT)
+      ? { databaseSslRootCert: env.DATABASE_SSLROOTCERT }
+      : {}),
     githubRepository: github.repository,
     githubWorkflowId: github.workflowId,
     githubRef: github.ref,
     githubToken: github.token,
-    dbQueryTimeoutMs: readInt(env, 'DB_QUERY_TIMEOUT_MS', 15_000, 1, 120_000, invalid),
+    dbQueryTimeoutMs: readInt(
+      env,
+      'DB_QUERY_TIMEOUT_MS',
+      15_000,
+      1,
+      120_000,
+      invalid,
+    ),
     requestTimeoutMs,
-    searchRateLimitPerMinute: readInt(env, 'SEARCH_RATE_LIMIT_PER_MINUTE', 60, 1, 10_000, invalid),
-    refreshRateLimitPerMinute: readInt(env, 'REFRESH_RATE_LIMIT_PER_MINUTE', 5, 1, 1_000, invalid),
+    searchRateLimitPerMinute: readInt(
+      env,
+      'SEARCH_RATE_LIMIT_PER_MINUTE',
+      60,
+      1,
+      10_000,
+      invalid,
+    ),
+    refreshRateLimitPerMinute: readInt(
+      env,
+      'REFRESH_RATE_LIMIT_PER_MINUTE',
+      5,
+      1,
+      1_000,
+      invalid,
+    ),
     lastUsedSpacerMs: readLastUsedSpacerMs(env, invalid),
     dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     auth,
@@ -242,8 +339,22 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
     paddle,
     playground,
     searchMarkets: readSearchMarkets(env, searchAdapters, missing, invalid),
-    chainShortlistCap: readInt(env, 'CHAIN_SHORTLIST_CAP', 6, 1, Number.MAX_SAFE_INTEGER, invalid),
-    rerankResultLimit: readInt(env, 'RERANK_RESULT_LIMIT', 10, 1, Number.MAX_SAFE_INTEGER, invalid),
+    chainShortlistCap: readInt(
+      env,
+      'CHAIN_SHORTLIST_CAP',
+      6,
+      1,
+      Number.MAX_SAFE_INTEGER,
+      invalid,
+    ),
+    rerankResultLimit: readInt(
+      env,
+      'RERANK_RESULT_LIMIT',
+      10,
+      1,
+      Number.MAX_SAFE_INTEGER,
+      invalid,
+    ),
     ...readHybridSettings(env, requestTimeoutMs, missing, invalid),
     evalsTraceTimeoutMs,
     ...(evalsDatabaseUrl ? { evalsDatabaseUrl } : {}),
@@ -256,16 +367,45 @@ export function loadConfig(env: Env, searchAdapters: SourceAdapters = DEFAULT_SE
   return config;
 }
 
-function readHybridSettings(env: Env, timeoutMs: number, missing: string[], invalid: string[]) {
-  const rerankLenCap = readInt(env, 'RERANK_LEN_CAP', 60, 1, Number.MAX_SAFE_INTEGER, invalid);
+function readHybridSettings(
+  env: Env,
+  timeoutMs: number,
+  missing: string[],
+  invalid: string[],
+) {
+  const rerankLenCap = readInt(
+    env,
+    'RERANK_LEN_CAP',
+    60,
+    1,
+    Number.MAX_SAFE_INTEGER,
+    invalid,
+  );
   const topK = readInt(env, 'VECTOR_SEARCH_TOP_K', 100, 1, 16_383, invalid);
-  const similarityThreshold = readNumber(env, 'VECTOR_SIMILARITY_THRESHOLD', undefined, -1, 1, invalid);
+  const similarityThreshold = readNumber(
+    env,
+    'VECTOR_SIMILARITY_THRESHOLD',
+    undefined,
+    -1,
+    1,
+    invalid,
+  );
   const embeddingModel = readEmbeddingModel(env, invalid);
-  const dimensions = readInt(env, 'EMBEDDING_DIMENSIONS', 768, 128, 3072, invalid);
+  const dimensions = readInt(
+    env,
+    'EMBEDDING_DIMENSIONS',
+    768,
+    128,
+    3072,
+    invalid,
+  );
   const embeddingBaseUrl = readEmbeddingBaseUrl(env, invalid);
 
   const model = env.RERANK_MODEL;
-  if (model !== undefined && !/^rerank-[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)) {
+  if (
+    model !== undefined &&
+    !/^rerank-[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)
+  ) {
     invalid.push('RERANK_MODEL');
   }
 
@@ -285,16 +425,27 @@ function readHybridSettings(env: Env, timeoutMs: number, missing: string[], inva
   const embeddingApiKey = vectorEnabled
     ? readSecret(env.EMBEDDING_API_KEY, 'EMBEDDING_API_KEY', 1, invalid)
     : undefined;
-  const rerankApiKey = readSecret(env.RERANK_API_KEY, 'RERANK_API_KEY', 1, invalid);
-  const reranker = model && rerankApiKey ? { model, apiKey: rerankApiKey, timeoutMs } : undefined;
+  const rerankApiKey = readSecret(
+    env.RERANK_API_KEY,
+    'RERANK_API_KEY',
+    1,
+    invalid,
+  );
+  const reranker =
+    model && rerankApiKey
+      ? { model, apiKey: rerankApiKey, timeoutMs }
+      : undefined;
   if (!vectorEnabled) return { rerankLenCap, reranker };
 
   const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
   const zillizUri = env.ZILLIZ_URI;
   const collection = env.ZILLIZ_COLLECTION;
-  if (present(zillizUri) && !isClusterUrl(zillizUri)) invalid.push('ZILLIZ_URI');
-  if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) invalid.push('ZILLIZ_COLLECTION');
-  if (!embeddingApiKey || !zillizToken || !collection || !zillizUri) return { rerankLenCap, reranker };
+  if (present(zillizUri) && !isClusterUrl(zillizUri))
+    invalid.push('ZILLIZ_URI');
+  if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection))
+    invalid.push('ZILLIZ_COLLECTION');
+  if (!embeddingApiKey || !zillizToken || !collection || !zillizUri)
+    return { rerankLenCap, reranker };
   const semanticSearch: SemanticSearchSettings = {
     embeddingModel,
     embeddingApiKey,
@@ -348,29 +499,50 @@ function readEmbeddingBaseUrl(env: Env, invalid: string[]): string {
 function isClusterUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password &&
-      url.pathname === '/' && !url.search && !url.hash;
+    return (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash
+    );
   } catch {
     return false;
   }
 }
 
-function readSearchMarkets(env: Env, adapters: SourceAdapters, missing: string[], invalid: string[]): MarketRegistry {
+function readSearchMarkets(
+  env: Env,
+  adapters: SourceAdapters,
+  missing: string[],
+  invalid: string[],
+): MarketRegistry {
   const bindingsSetting = 'SEARCH_MARKET_BINDINGS';
   const manifestSetting = 'CATALOG_IDENTITY_MANIFEST_PATH';
-  const bindings = parseSourceBindings(parseJson(env[bindingsSetting] ?? '[]'), adapters);
+  const bindings = parseSourceBindings(
+    parseJson(env[bindingsSetting] ?? '[]'),
+    adapters,
+  );
   if (!bindings) invalid.push(bindingsSetting);
 
   const manifestPath = env[manifestSetting];
   if (manifestPath === undefined) {
-    if (bindings?.some((binding) => binding.kind === 'local')) missing.push(manifestSetting);
+    if (bindings?.some((binding) => binding.kind === 'local'))
+      missing.push(manifestSetting);
   } else {
     const chains = readManifest(manifestPath);
     if (!chains) {
       invalid.push(manifestSetting);
-    } else if (bindings?.some((binding) =>
-      binding.kind === 'local' && binding.chainIds.some((chainId) => chains.get(chainId) !== binding.country)
-    )) {
+    } else if (
+      bindings?.some(
+        (binding) =>
+          binding.kind === 'local' &&
+          binding.chainIds.some(
+            (chainId) => chains.get(chainId) !== binding.country,
+          ),
+      )
+    ) {
       invalid.push(bindingsSetting);
     }
   }
@@ -417,13 +589,18 @@ function readSandboxPayments(
     return undefined;
   }
 
-  if (!present(env.SANDBOX_SERVICE_DATABASE_URL)) missing.push('SANDBOX_SERVICE_DATABASE_URL');
+  if (!present(env.SANDBOX_SERVICE_DATABASE_URL))
+    missing.push('SANDBOX_SERVICE_DATABASE_URL');
   const sandboxUrl = readDatabaseUrl(
     env.SANDBOX_SERVICE_DATABASE_URL,
     'SANDBOX_SERVICE_DATABASE_URL',
     invalid,
   );
-  if (sandboxUrl && serviceDatabaseUrl && sameDatabase(sandboxUrl, serviceDatabaseUrl)) {
+  if (
+    sandboxUrl &&
+    serviceDatabaseUrl &&
+    sameDatabase(sandboxUrl, serviceDatabaseUrl)
+  ) {
     invalid.push('SANDBOX_SERVICE_DATABASE_URL');
     return undefined;
   }
@@ -435,7 +612,11 @@ function sameDatabase(left: string, right: string): boolean {
   try {
     const a = new URL(left);
     const b = new URL(right);
-    return a.hostname === b.hostname && a.port === b.port && a.pathname === b.pathname;
+    return (
+      a.hostname === b.hostname &&
+      a.port === b.port &&
+      a.pathname === b.pathname
+    );
   } catch {
     return false;
   }
@@ -466,7 +647,12 @@ function readGithubSettings(env: Env, missing: string[], invalid: string[]) {
   };
 }
 
-function optional(env: Env, name: string, fallback: string, invalid: string[]): string {
+function optional(
+  env: Env,
+  name: string,
+  fallback: string,
+  invalid: string[],
+): string {
   const value = env[name];
   if (value === undefined) return fallback;
   if (value.trim() === '' || value.length > 64) {
@@ -476,9 +662,14 @@ function optional(env: Env, name: string, fallback: string, invalid: string[]): 
   return value;
 }
 
-function readLogLevel(value: string | undefined, fallback: LogLevel, invalid: string[]): LogLevel {
+function readLogLevel(
+  value: string | undefined,
+  fallback: LogLevel,
+  invalid: string[],
+): LogLevel {
   if (value === undefined) return fallback;
-  if ((LOG_LEVELS as readonly string[]).includes(value)) return value as LogLevel;
+  if ((LOG_LEVELS as readonly string[]).includes(value))
+    return value as LogLevel;
   invalid.push('LOG_LEVEL');
   return fallback;
 }
@@ -555,15 +746,29 @@ function readAuthConfig(
   const appOrigin = readAppOrigin(env.APP_ORIGIN, production, missing, invalid);
   const trustProxy = readTrustProxy(env.TRUST_PROXY, invalid);
 
-  if (!present(env.AUTH_RATE_LIMIT_KEY_SECRET)) missing.push('AUTH_RATE_LIMIT_KEY_SECRET');
+  if (!present(env.AUTH_RATE_LIMIT_KEY_SECRET))
+    missing.push('AUTH_RATE_LIMIT_KEY_SECRET');
   const authRateLimitKeySecret =
-    readSecret(env.AUTH_RATE_LIMIT_KEY_SECRET, 'AUTH_RATE_LIMIT_KEY_SECRET', 32, invalid) ?? '';
+    readSecret(
+      env.AUTH_RATE_LIMIT_KEY_SECRET,
+      'AUTH_RATE_LIMIT_KEY_SECRET',
+      32,
+      invalid,
+    ) ?? '';
 
   if (!present(env.GOOGLE_CLIENT_ID)) missing.push('GOOGLE_CLIENT_ID');
-  const googleClientId = present(env.GOOGLE_CLIENT_ID) ? env.GOOGLE_CLIENT_ID : '';
+  const googleClientId = present(env.GOOGLE_CLIENT_ID)
+    ? env.GOOGLE_CLIENT_ID
+    : '';
   if (!present(env.GOOGLE_CLIENT_SECRET)) missing.push('GOOGLE_CLIENT_SECRET');
-  const googleClientSecret = present(env.GOOGLE_CLIENT_SECRET) ? env.GOOGLE_CLIENT_SECRET : '';
-  const googleOAuthFlowKey = readGoogleFlowKey(env.GOOGLE_OAUTH_FLOW_KEY, missing, invalid);
+  const googleClientSecret = present(env.GOOGLE_CLIENT_SECRET)
+    ? env.GOOGLE_CLIENT_SECRET
+    : '';
+  const googleOAuthFlowKey = readGoogleFlowKey(
+    env.GOOGLE_OAUTH_FLOW_KEY,
+    missing,
+    invalid,
+  );
 
   return {
     appOrigin,
@@ -616,13 +821,19 @@ function readBillingConfig(
   invalid: string[],
 ): BillingConfig {
   const requested = isMockTopUpEnabled(env.BILLING_MOCK_TOPUP_ENABLED, invalid);
-  const eligible = isConsoleMockTopUpEnvironmentEligible(logEnv, sandboxPaymentsEnabled);
+  const eligible = isConsoleMockTopUpEnvironmentEligible(
+    logEnv,
+    sandboxPaymentsEnabled,
+  );
   return {
     mockTopUpEnabled: requested && eligible,
   };
 }
 
-export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]): boolean {
+export function isMockTopUpEnabled(
+  value: string | undefined,
+  invalid?: string[],
+): boolean {
   if (value === undefined) return false;
   if (value === 'true' || value === '1') return true;
   if (value === 'false' || value === '0') return false;
@@ -630,8 +841,15 @@ export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]
   return false;
 }
 
-function readPaddleConfig(env: Env, missing: string[], invalid: string[]): PaddleConfig {
-  const checkoutEnvironment = readPaddleCheckoutEnvironment(env.PADDLE_CHECKOUT_ENVIRONMENT, invalid);
+function readPaddleConfig(
+  env: Env,
+  missing: string[],
+  invalid: string[],
+): PaddleConfig {
+  const checkoutEnvironment = readPaddleCheckoutEnvironment(
+    env.PADDLE_CHECKOUT_ENVIRONMENT,
+    invalid,
+  );
   const subscriptionsEnabled = readSubscriptionsEnabled(
     env.BILLING_SUBSCRIPTIONS_ENABLED,
     checkoutEnvironment,
@@ -650,9 +868,22 @@ function readPaddleConfig(env: Env, missing: string[], invalid: string[]): Paddl
   if (subscriptionsEnabled && checkoutEnvironment !== undefined) {
     const activeConfig = checkoutEnvironment === 'sandbox' ? sandbox : live;
     if (!activeConfig) {
-      const vars = checkoutEnvironment === 'sandbox'
-        ? ['PADDLE_SANDBOX_API_KEY', 'PADDLE_SANDBOX_CLIENT_TOKEN', 'PADDLE_SANDBOX_WEBHOOK_SECRET', 'PADDLE_SANDBOX_STARTER_PRICE_ID', 'PADDLE_SANDBOX_PRO_PRICE_ID']
-        : ['PADDLE_LIVE_API_KEY', 'PADDLE_LIVE_CLIENT_TOKEN', 'PADDLE_LIVE_WEBHOOK_SECRET', 'PADDLE_LIVE_STARTER_PRICE_ID', 'PADDLE_LIVE_PRO_PRICE_ID'];
+      const vars =
+        checkoutEnvironment === 'sandbox'
+          ? [
+              'PADDLE_SANDBOX_API_KEY',
+              'PADDLE_SANDBOX_CLIENT_TOKEN',
+              'PADDLE_SANDBOX_WEBHOOK_SECRET',
+              'PADDLE_SANDBOX_STARTER_PRICE_ID',
+              'PADDLE_SANDBOX_PRO_PRICE_ID',
+            ]
+          : [
+              'PADDLE_LIVE_API_KEY',
+              'PADDLE_LIVE_CLIENT_TOKEN',
+              'PADDLE_LIVE_WEBHOOK_SECRET',
+              'PADDLE_LIVE_STARTER_PRICE_ID',
+              'PADDLE_LIVE_PRO_PRICE_ID',
+            ];
       for (const name of vars) {
         if (!present(env[name])) missing.push(name);
       }
@@ -745,7 +976,11 @@ function readPlaygroundConfig(
   invalid: string[],
 ): PlaygroundConfig {
   const secret = readPlaygroundSecret(env.PLAYGROUND_TURNSTILE_SECRET_KEY);
-  if (production && secret !== undefined && DUMMY_TURNSTILE_SECRET.test(secret)) {
+  if (
+    production &&
+    secret !== undefined &&
+    DUMMY_TURNSTILE_SECRET.test(secret)
+  ) {
     invalid.push('PLAYGROUND_TURNSTILE_SECRET_KEY');
   }
   const requested = readPlaygroundEnabled(env.PLAYGROUND_ENABLED, invalid);
@@ -756,8 +991,22 @@ function readPlaygroundConfig(
   return {
     enabled,
     ...(secret === undefined ? {} : { turnstileSecretKey: secret }),
-    globalRequestsPerMinute: readInt(env, 'PLAYGROUND_GLOBAL_RPM', 30, 1, 10_000, invalid),
-    ipRequestsPerMinute: readInt(env, 'PLAYGROUND_IP_RPM', 10, 1, 1_000, invalid),
+    globalRequestsPerMinute: readInt(
+      env,
+      'PLAYGROUND_GLOBAL_RPM',
+      30,
+      1,
+      10_000,
+      invalid,
+    ),
+    ipRequestsPerMinute: readInt(
+      env,
+      'PLAYGROUND_IP_RPM',
+      10,
+      1,
+      1_000,
+      invalid,
+    ),
     ipRequestsPerDay: readInt(env, 'PLAYGROUND_IP_RPD', 20, 1, 10_000, invalid),
   };
 }
@@ -767,7 +1016,10 @@ function readPlaygroundSecret(value: string | undefined): string | undefined {
   return trimmed === undefined || trimmed === '' ? undefined : trimmed;
 }
 
-function readPlaygroundEnabled(value: string | undefined, invalid: string[]): boolean | undefined {
+function readPlaygroundEnabled(
+  value: string | undefined,
+  invalid: string[],
+): boolean | undefined {
   if (value === undefined) return undefined;
   if (value === 'true' || value === '1') return true;
   if (value === 'false' || value === '0') return false;
@@ -793,7 +1045,8 @@ function readAppOrigin(
     invalid.push('APP_ORIGIN');
     return '';
   }
-  const protocolAllowed = url.protocol === 'https:' || (!production && url.protocol === 'http:');
+  const protocolAllowed =
+    url.protocol === 'https:' || (!production && url.protocol === 'http:');
   if (
     !protocolAllowed ||
     url.username !== '' ||
@@ -809,7 +1062,10 @@ function readAppOrigin(
   return url.origin;
 }
 
-function readTrustProxy(value: string | undefined, invalid: string[]): boolean | number {
+function readTrustProxy(
+  value: string | undefined,
+  invalid: string[],
+): boolean | number {
   if (value === undefined || value === '') return false;
   if (value === 'false' || value === '0') return false;
   if (value === 'true') return true;
@@ -907,7 +1163,10 @@ function readDatabaseUrl(
     invalid.push(name);
     return undefined;
   }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+  const local =
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname === '::1';
   const database = url.pathname.replace(/^\//, '');
   if (
     (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') ||
@@ -937,7 +1196,10 @@ function readRedisUrl(
     invalid.push(name);
     return undefined;
   }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+  const local =
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname === '::1';
   if (
     (url.protocol !== 'redis:' && url.protocol !== 'rediss:') ||
     url.hostname === '' ||

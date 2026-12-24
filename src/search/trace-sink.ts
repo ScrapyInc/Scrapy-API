@@ -125,7 +125,10 @@ export function createPgSearchTraceSink(
   };
 }
 
-async function insertTrace(pool: SearchTracePool, trace: SearchTraceRecord): Promise<void> {
+async function insertTrace(
+  pool: SearchTracePool,
+  trace: SearchTraceRecord,
+): Promise<void> {
   const values = [
     trace.requestId,
     trace.createdAt,

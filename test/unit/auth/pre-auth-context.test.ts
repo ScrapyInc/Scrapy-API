@@ -5,15 +5,22 @@ import {
   PreAuthContextService,
   type PreAuthContextStore,
 } from '../../../src/auth/pre-auth-context.ts';
-import { digestSessionSecret, isSessionSecret } from '../../../src/auth/session.ts';
-import { CONTEXT_TTL_MS } from '../../../src/http/cookies.ts';
+import {
+  digestSessionSecret,
+  isSessionSecret,
+} from '../../../src/auth/session.ts';
 import type { PreAuthContext } from '../../../src/db/service/types.ts';
+import { CONTEXT_TTL_MS } from '../../../src/http/cookies.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 
-function fakeStore(overrides: Partial<PreAuthContextStore> = {}): PreAuthContextStore {
+function fakeStore(
+  overrides: Partial<PreAuthContextStore> = {},
+): PreAuthContextStore {
   return {
-    async createPreAuthContext() {},
+    createPreAuthContext() {
+      return Promise.resolve();
+    },
     async findPreAuthContext() {
       return null;
     },
@@ -35,7 +42,7 @@ test('creating a context stores only the digest with a 30-minute expiry', async 
         created = { digest: secretDigest, expiresAt };
       },
     }),
-    () => NOW
+    () => NOW,
   );
 
   const context = await service.create();
@@ -70,7 +77,7 @@ test('liveness checks the digest against the current clock', async () => {
         return secretDigest === live.secretDigest ? live : null;
       },
     }),
-    () => NOW
+    () => NOW,
   );
 
   assert.equal(await service.isLive('c'.repeat(43)), true);
@@ -94,7 +101,7 @@ test('an expired context is not live and cannot be consumed', async () => {
         return false;
       },
     }),
-    () => NOW
+    () => NOW,
   );
 
   assert.equal(await service.isLive('e'.repeat(43)), false);
@@ -145,7 +152,7 @@ test('status distinguishes live, expired, and missing contexts', async () => {
         return records.get(secretDigest) ?? null;
       },
     }),
-    () => NOW
+    () => NOW,
   );
 
   assert.equal(await service.status(liveSecret), 'live');

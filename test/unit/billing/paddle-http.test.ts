@@ -1,32 +1,73 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createPaddleHttpClient, PaddleHttpError } from '../../../src/billing/paddle-http.ts';
-import { paddlePriceForTier, requirePaddleEnvironment, tierForPaddlePrice } from '../../../src/billing/paddle-prices.ts';
+import {
+  createPaddleHttpClient,
+  PaddleHttpError,
+} from '../../../src/billing/paddle-http.ts';
+import {
+  paddlePriceForTier,
+  requirePaddleEnvironment,
+  tierForPaddlePrice,
+} from '../../../src/billing/paddle-prices.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
 
 const sandbox = {
-  apiKey: 'test-key', clientToken: 'test-client', webhookSecret: 'test-secret',
-  starterPriceId: 'pri_sandbox_starter', proPriceId: 'pri_sandbox_pro',
+  apiKey: 'test-key',
+  clientToken: 'test-client',
+  webhookSecret: 'test-secret',
+  starterPriceId: 'pri_sandbox_starter',
+  proPriceId: 'pri_sandbox_pro',
 };
-const config: PaddleConfig = { checkoutEnvironment: 'sandbox', subscriptionsEnabled: true, sandbox };
+const config: PaddleConfig = {
+  checkoutEnvironment: 'sandbox',
+  subscriptionsEnabled: true,
+  sandbox,
+};
 
 test('maps both paid tiers in the active environment and rejects foreign state', () => {
-  const live = { ...sandbox, starterPriceId: 'pri_live_starter', proPriceId: 'pri_live_pro' };
+  const live = {
+    ...sandbox,
+    starterPriceId: 'pri_live_starter',
+    proPriceId: 'pri_live_pro',
+  };
   const liveConfig = { ...config, checkoutEnvironment: 'live' as const, live };
-  assert.equal(paddlePriceForTier(config, 'sandbox', 'paid_starter'), sandbox.starterPriceId);
-  assert.equal(tierForPaddlePrice(config, 'sandbox', sandbox.proPriceId), 'paid_pro');
-  assert.equal(paddlePriceForTier(liveConfig, 'live', 'paid_pro'), live.proPriceId);
-  assert.equal(tierForPaddlePrice(liveConfig, 'live', sandbox.proPriceId), null);
+  assert.equal(
+    paddlePriceForTier(config, 'sandbox', 'paid_starter'),
+    sandbox.starterPriceId,
+  );
+  assert.equal(
+    tierForPaddlePrice(config, 'sandbox', sandbox.proPriceId),
+    'paid_pro',
+  );
+  assert.equal(
+    paddlePriceForTier(liveConfig, 'live', 'paid_pro'),
+    live.proPriceId,
+  );
+  assert.equal(
+    tierForPaddlePrice(liveConfig, 'live', sandbox.proPriceId),
+    null,
+  );
   assert.throws(() => requirePaddleEnvironment(liveConfig, 'sandbox'), {
-    code: 'BILLING_ENVIRONMENT_MISMATCH', statusCode: 409,
+    code: 'BILLING_ENVIRONMENT_MISMATCH',
+    statusCode: 409,
   });
-  assert.throws(() => requirePaddleEnvironment({ ...config, subscriptionsEnabled: false }), {
-    code: 'BILLING_SUBSCRIPTIONS_DISABLED',
-  });
-  assert.throws(() => requirePaddleEnvironment({ ...config, sandbox: { ...sandbox, proPriceId: sandbox.starterPriceId } }), {
-    code: 'BILLING_CONFIGURATION_INVALID',
-  });
+  assert.throws(
+    () => requirePaddleEnvironment({ ...config, subscriptionsEnabled: false }),
+    {
+      code: 'BILLING_SUBSCRIPTIONS_DISABLED',
+    },
+  );
+  assert.throws(
+    () =>
+      requirePaddleEnvironment({
+        ...config,
+        sandbox: { ...sandbox, proPriceId: sandbox.starterPriceId },
+      }),
+    {
+      code: 'BILLING_CONFIGURATION_INVALID',
+    },
+  );
 });
 
 test('uses the correct API host, methods, request headers and JSON bodies', async () => {
@@ -35,29 +76,46 @@ test('uses the correct API host, methods, request headers and JSON bodies', asyn
     requests.push({ url: new URL(String(input)), init });
     return Response.json({ data: { id: 'sub_a' } });
   };
-  const sandboxClient = createPaddleHttpClient('sandbox', sandbox.apiKey, { fetch });
+  const sandboxClient = createPaddleHttpClient('sandbox', sandbox.apiKey, {
+    fetch,
+  });
   const liveClient = createPaddleHttpClient('live', 'test-live-key', { fetch });
   await sandboxClient.getSubscription('sub_a');
-  await liveClient.previewSubscriptionUpdate('sub_a', { proration_billing_mode: 'prorated_immediately' });
+  await liveClient.previewSubscriptionUpdate('sub_a', {
+    proration_billing_mode: 'prorated_immediately',
+  });
   await liveClient.updateSubscription('sub_a', { scheduled_change: null });
-  await liveClient.cancelSubscription('sub_a', { effective_from: 'next_billing_period' });
+  await liveClient.cancelSubscription('sub_a', {
+    effective_from: 'next_billing_period',
+  });
   await liveClient.createCustomerPortalSession('ctm_a', ['sub_a']);
-  assert.deepEqual(requests.map(({ url, init }) => [url.host, init?.method, url.pathname]), [
-    ['sandbox-api.paddle.com', 'GET', '/subscriptions/sub_a'],
-    ['api.paddle.com', 'PATCH', '/subscriptions/sub_a/preview'],
-    ['api.paddle.com', 'PATCH', '/subscriptions/sub_a'],
-    ['api.paddle.com', 'POST', '/subscriptions/sub_a/cancel'],
-    ['api.paddle.com', 'POST', '/customers/ctm_a/portal-sessions'],
-  ]);
+  assert.deepEqual(
+    requests.map(({ url, init }) => [url.host, init?.method, url.pathname]),
+    [
+      ['sandbox-api.paddle.com', 'GET', '/subscriptions/sub_a'],
+      ['api.paddle.com', 'PATCH', '/subscriptions/sub_a/preview'],
+      ['api.paddle.com', 'PATCH', '/subscriptions/sub_a'],
+      ['api.paddle.com', 'POST', '/subscriptions/sub_a/cancel'],
+      ['api.paddle.com', 'POST', '/customers/ctm_a/portal-sessions'],
+    ],
+  );
   assert.deepEqual(requests[0]?.init?.headers, {
-    Authorization: 'Bearer test-key', 'Paddle-Version': '1', 'Content-Type': 'application/json',
+    Authorization: 'Bearer test-key',
+    'Paddle-Version': '1',
+    'Content-Type': 'application/json',
   });
   assert.equal(requests[0]?.init?.redirect, 'error');
   assert.ok(requests[0]?.init?.signal);
   assert.equal(requests[2]?.init?.body, '{"scheduled_change":null}');
-  assert.equal(requests[3]?.init?.body, '{"effective_from":"next_billing_period"}');
+  assert.equal(
+    requests[3]?.init?.body,
+    '{"effective_from":"next_billing_period"}',
+  );
   assert.equal(requests[4]?.init?.body, '{"subscription_ids":["sub_a"]}');
-  assert.throws(() => sandboxClient.getTransaction('txn_a/../sub_a'), /Invalid Paddle resource ID/);
+  assert.throws(
+    () => sandboxClient.getTransaction('txn_a/../sub_a'),
+    /Invalid Paddle resource ID/,
+  );
 });
 
 test('uses only the pagination cursor and keeps requests scoped to the configured host and customer', async () => {
@@ -65,17 +123,30 @@ test('uses only the pagination cursor and keeps requests scoped to the configure
   const fetch: typeof globalThis.fetch = async (input) => {
     const url = new URL(String(input));
     requests.push(url);
-    if (url.searchParams.has('after')) return Response.json({ data: [{ id: 'sub_a' }] });
+    if (url.searchParams.has('after'))
+      return Response.json({ data: [{ id: 'sub_a' }] });
     return Response.json({
       data: [{ id: 'sub_b' }],
-      meta: { pagination: { has_more: true, next: 'https://example.com/?customer_id=ctm_b&after=sub_b' } },
+      meta: {
+        pagination: {
+          has_more: true,
+          next: 'https://example.com/?customer_id=ctm_b&after=sub_b',
+        },
+      },
     });
   };
   const client = createPaddleHttpClient('sandbox', sandbox.apiKey, { fetch });
-  assert.deepEqual((await client.listSubscriptionsByCustomer('ctm_a')).map(({ id }) => id), ['sub_b', 'sub_a']);
-  assert.deepEqual(requests.map((url) => [url.host, url.searchParams.get('customer_id')]), [
-    ['sandbox-api.paddle.com', 'ctm_a'], ['sandbox-api.paddle.com', 'ctm_a'],
-  ]);
+  assert.deepEqual(
+    (await client.listSubscriptionsByCustomer('ctm_a')).map(({ id }) => id),
+    ['sub_b', 'sub_a'],
+  );
+  assert.deepEqual(
+    requests.map((url) => [url.host, url.searchParams.get('customer_id')]),
+    [
+      ['sandbox-api.paddle.com', 'ctm_a'],
+      ['sandbox-api.paddle.com', 'ctm_a'],
+    ],
+  );
 });
 
 test('sanitizes Paddle errors, transport failures and malformed successful responses', async () => {
@@ -91,7 +162,9 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
     return true;
   });
   const transport = createPaddleHttpClient('sandbox', sandbox.apiKey, {
-    fetch: async () => { throw new Error(sandbox.apiKey); },
+    fetch: async () => {
+      throw new Error(sandbox.apiKey);
+    },
   });
   await assert.rejects(transport.getSubscription('sub_a'), (error) => {
     assert.ok(error instanceof Error);
@@ -102,19 +175,31 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
   const malformed = createPaddleHttpClient('sandbox', sandbox.apiKey, {
     fetch: async () => new Response('portal-token'),
   });
-  await assert.rejects(malformed.getSubscription('sub_a'), { message: 'Invalid Paddle response' });
+  await assert.rejects(malformed.getSubscription('sub_a'), {
+    message: 'Invalid Paddle response',
+  });
 });
 
 test('times out an outstanding Paddle request', async () => {
   const client = createPaddleHttpClient('sandbox', sandbox.apiKey, {
     timeoutMs: 5,
-    fetch: async (_input, init) => new Promise<Response>((resolve, reject) => {
-      const fallback = setTimeout(() => resolve(Response.json({ data: {} })), 1000);
-      init?.signal?.addEventListener('abort', () => {
-        clearTimeout(fallback);
-        reject(init.signal?.reason);
-      }, { once: true });
-    }),
+    fetch: async (_input, init) =>
+      new Promise<Response>((resolve, reject) => {
+        const fallback = setTimeout(
+          () => resolve(Response.json({ data: {} })),
+          1000,
+        );
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(fallback);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      }),
   });
-  await assert.rejects(client.getSubscription('sub_a'), { message: 'Paddle request timed out' });
+  await assert.rejects(client.getSubscription('sub_a'), {
+    message: 'Paddle request timed out',
+  });
 });

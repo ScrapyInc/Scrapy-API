@@ -11,63 +11,134 @@ import type {
   UserSubscription,
 } from './types.ts';
 
-export type SubscriptionProjection = Omit<UserSubscription, 'userId' | 'projectionVersion' | 'updatedAt'>;
+export type SubscriptionProjection = Omit<
+  UserSubscription,
+  'userId' | 'projectionVersion' | 'updatedAt'
+>;
 
 export type NewCheckoutIntent = Pick<
-  PaddleCheckoutIntent, 'userId' | 'environment' | 'priceId' | 'providerReference'
-> & Partial<Pick<PaddleCheckoutIntent, 'customerId' | 'reconcileAt'>>;
+  PaddleCheckoutIntent,
+  'userId' | 'environment' | 'priceId' | 'providerReference'
+> &
+  Partial<Pick<PaddleCheckoutIntent, 'customerId' | 'reconcileAt'>>;
 
-export type CheckoutIntentPatch = Partial<Pick<
-  PaddleCheckoutIntent, 'customerId' | 'transactionId' | 'createAttemptedAt' | 'confirmationPending' | 'reconcileAt'
->>;
+export type CheckoutIntentPatch = Partial<
+  Pick<
+    PaddleCheckoutIntent,
+    | 'customerId'
+    | 'transactionId'
+    | 'createAttemptedAt'
+    | 'confirmationPending'
+    | 'reconcileAt'
+  >
+>;
 
 export type NewPaddleUpgrade = Omit<PaddleUpgrade, 'createdAt' | 'updatedAt'>;
-export type NewPaddleDowngrade = Omit<PaddleDowngrade, 'requestedAt' | 'updatedAt'> & { requestedAt?: Date };
+export type NewPaddleDowngrade = Omit<
+  PaddleDowngrade,
+  'requestedAt' | 'updatedAt'
+> & { requestedAt?: Date };
 export type NewPaddleEvent = Pick<
-  PaddleEventInboxRow, 'environment' | 'eventId' | 'eventType' | 'occurredAt' | 'payload'
+  PaddleEventInboxRow,
+  'environment' | 'eventId' | 'eventType' | 'occurredAt' | 'payload'
 > & { availableAt?: Date };
 
 export interface PaddleStore {
   getSubscriptionByUserId(userId: string): Promise<UserSubscription | null>;
   ensureSubscriptionRow(userId: string): Promise<UserSubscription>;
-  findSubscriptionByCustomerId(environment: PaddleEnvironment, customerId: string): Promise<UserSubscription | null>;
-  findSubscriptionBySubscriptionId(environment: PaddleEnvironment, subscriptionId: string): Promise<UserSubscription | null>;
+  findSubscriptionByCustomerId(
+    environment: PaddleEnvironment,
+    customerId: string,
+  ): Promise<UserSubscription | null>;
+  findSubscriptionBySubscriptionId(
+    environment: PaddleEnvironment,
+    subscriptionId: string,
+  ): Promise<UserSubscription | null>;
   withUserSubscriptionLock<T>(
     userId: string,
-    fn: (subscription: UserSubscription, store: LockedPaddleStore) => Promise<T>,
+    fn: (
+      subscription: UserSubscription,
+      store: LockedPaddleStore,
+    ) => Promise<T>,
   ): Promise<T>;
   applyProjectedSubscription(
-    userId: string, expectedVersion: number, projection: SubscriptionProjection,
+    userId: string,
+    expectedVersion: number,
+    projection: SubscriptionProjection,
   ): Promise<UserSubscription | null>;
-  listDueSubscriptionReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<UserSubscription[]>;
-  claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean>;
+  listDueSubscriptionReconciliations(
+    now: Date,
+    limit: number,
+    environment?: PaddleEnvironment,
+  ): Promise<UserSubscription[]>;
+  claimDueSubscriptionReconciliation(
+    row: UserSubscription,
+    now: Date,
+    nextAt: Date,
+  ): Promise<boolean>;
   scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void>;
 
   getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null>;
-  createCheckoutIntent(input: NewCheckoutIntent): Promise<PaddleCheckoutIntent | null>;
-  updateCheckoutIntent(userId: string, id: string, patch: CheckoutIntentPatch): Promise<PaddleCheckoutIntent | null>;
-  closeCheckoutIntent(userId: string, id: string, now: Date): Promise<PaddleCheckoutIntent | null>;
-  listDueCheckoutIntentReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<PaddleCheckoutIntent[]>;
-  claimDueCheckoutIntentReconciliation(row: PaddleCheckoutIntent, now: Date, nextAt: Date): Promise<boolean>;
+  createCheckoutIntent(
+    input: NewCheckoutIntent,
+  ): Promise<PaddleCheckoutIntent | null>;
+  updateCheckoutIntent(
+    userId: string,
+    id: string,
+    patch: CheckoutIntentPatch,
+  ): Promise<PaddleCheckoutIntent | null>;
+  closeCheckoutIntent(
+    userId: string,
+    id: string,
+    now: Date,
+  ): Promise<PaddleCheckoutIntent | null>;
+  listDueCheckoutIntentReconciliations(
+    now: Date,
+    limit: number,
+    environment?: PaddleEnvironment,
+  ): Promise<PaddleCheckoutIntent[]>;
+  claimDueCheckoutIntentReconciliation(
+    row: PaddleCheckoutIntent,
+    now: Date,
+    nextAt: Date,
+  ): Promise<boolean>;
 
   getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null>;
   upsertUpgrade(input: NewPaddleUpgrade): Promise<PaddleUpgrade>;
   updateUpgradeStatus(
-    userId: string, id: string, status: PaddleUpgradeStatus, expectedStatus?: PaddleUpgradeStatus,
+    userId: string,
+    id: string,
+    status: PaddleUpgradeStatus,
+    expectedStatus?: PaddleUpgradeStatus,
   ): Promise<PaddleUpgrade | null>;
   getDowngradeByUserId(userId: string): Promise<PaddleDowngrade | null>;
   upsertDowngrade(input: NewPaddleDowngrade): Promise<PaddleDowngrade>;
   updateDowngradeStatus(
-    userId: string, id: string, status: PaddleDowngradeStatus, expectedStatus?: PaddleDowngradeStatus,
+    userId: string,
+    id: string,
+    status: PaddleDowngradeStatus,
+    expectedStatus?: PaddleDowngradeStatus,
   ): Promise<PaddleDowngrade | null>;
 
   enqueuePaddleEvent(input: NewPaddleEvent): Promise<{ inserted: boolean }>;
   leaseDuePaddleEvents(
-    limit: number, leaseToken: string, leaseDurationMs: number, now: Date, environment?: PaddleEnvironment,
+    limit: number,
+    leaseToken: string,
+    leaseDurationMs: number,
+    now: Date,
+    environment?: PaddleEnvironment,
   ): Promise<PaddleEventInboxRow[]>;
-  markPaddleEventProcessed(environment: PaddleEnvironment, eventId: string, leaseToken: string, now: Date): Promise<boolean>;
+  markPaddleEventProcessed(
+    environment: PaddleEnvironment,
+    eventId: string,
+    leaseToken: string,
+    now: Date,
+  ): Promise<boolean>;
   releasePaddleEventForRetry(
-    environment: PaddleEnvironment, eventId: string, leaseToken: string, nextAvailableAt: Date,
+    environment: PaddleEnvironment,
+    eventId: string,
+    leaseToken: string,
+    nextAvailableAt: Date,
   ): Promise<boolean>;
 }
 
@@ -111,7 +182,9 @@ export class PgPaddleStore implements PaddleStore {
     return this.client ?? this.pool;
   }
 
-  private async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  private async transaction<T>(
+    fn: (client: PoolClient) => Promise<T>,
+  ): Promise<T> {
     if (this.client) return fn(this.client);
 
     const client = await this.pool.connect();
@@ -133,9 +206,12 @@ export class PgPaddleStore implements PaddleStore {
     }
   }
 
-  async getSubscriptionByUserId(userId: string): Promise<UserSubscription | null> {
+  async getSubscriptionByUserId(
+    userId: string,
+  ): Promise<UserSubscription | null> {
     const { rows } = await this.db.query<UserSubscription>(
-      `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1`, [userId],
+      `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1`,
+      [userId],
     );
     return rows[0] ?? null;
   }
@@ -144,18 +220,23 @@ export class PgPaddleStore implements PaddleStore {
     await this.db.query(
       `INSERT INTO user_subscriptions (user_id, tier_id)
        SELECT id, tier_id FROM users WHERE id = $1
-       ON CONFLICT (user_id) DO NOTHING`, [userId],
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId],
     );
   }
 
   async ensureSubscriptionRow(userId: string): Promise<UserSubscription> {
     await this.insertSubscriptionIfMissing(userId);
     const subscription = await this.getSubscriptionByUserId(userId);
-    if (!subscription) throw new Error('Cannot initialize a subscription for a missing user');
+    if (!subscription)
+      throw new Error('Cannot initialize a subscription for a missing user');
     return subscription;
   }
 
-  async findSubscriptionByCustomerId(environment: PaddleEnvironment, customerId: string): Promise<UserSubscription | null> {
+  async findSubscriptionByCustomerId(
+    environment: PaddleEnvironment,
+    customerId: string,
+  ): Promise<UserSubscription | null> {
     const { rows } = await this.db.query<UserSubscription>(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND customer_id = $2`,
       [environment, customerId],
@@ -164,7 +245,8 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async findSubscriptionBySubscriptionId(
-    environment: PaddleEnvironment, subscriptionId: string,
+    environment: PaddleEnvironment,
+    subscriptionId: string,
   ): Promise<UserSubscription | null> {
     const { rows } = await this.db.query<UserSubscription>(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND subscription_id = $2`,
@@ -175,26 +257,37 @@ export class PgPaddleStore implements PaddleStore {
 
   async withUserSubscriptionLock<T>(
     userId: string,
-    fn: (subscription: UserSubscription, store: LockedPaddleStore) => Promise<T>,
+    fn: (
+      subscription: UserSubscription,
+      store: LockedPaddleStore,
+    ) => Promise<T>,
   ): Promise<T> {
     return this.transaction(async (client) => {
       const store = new PgPaddleStore(this.pool);
       store.client = client;
       await store.insertSubscriptionIfMissing(userId);
 
-      const { rows: [subscription] } = await client.query<UserSubscription>(
-        `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`, [userId],
+      const {
+        rows: [subscription],
+      } = await client.query<UserSubscription>(
+        `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
+        [userId],
       );
-      if (!subscription) throw new Error('Cannot lock a subscription for a missing user');
+      if (!subscription)
+        throw new Error('Cannot lock a subscription for a missing user');
       return fn(subscription, store);
     });
   }
 
   async applyProjectedSubscription(
-    userId: string, expectedVersion: number, projection: SubscriptionProjection,
+    userId: string,
+    expectedVersion: number,
+    projection: SubscriptionProjection,
   ): Promise<UserSubscription | null> {
     return this.transaction(async (client) => {
-      const { rows: [subscription] } = await client.query<UserSubscription>(
+      const {
+        rows: [subscription],
+      } = await client.query<UserSubscription>(
         `UPDATE user_subscriptions
          SET tier_id = $3, environment = $4, customer_id = $5, subscription_id = $6, provider_status = $7,
              payment_id = $8, paid_tier_id = $9, paid_from = $10, paid_through = $11, access_until = $12,
@@ -203,42 +296,70 @@ export class PgPaddleStore implements PaddleStore {
          WHERE user_id = $1 AND projection_version = $2
          RETURNING ${SUBSCRIPTION_COLUMNS}`,
         [
-          userId, expectedVersion, projection.tierId, projection.environment, projection.customerId,
-          projection.subscriptionId, projection.providerStatus, projection.paymentId, projection.paidTierId,
-          projection.paidFrom, projection.paidThrough, projection.accessUntil, projection.cancellationAt,
-          projection.renewalFailureId, projection.renewalFailedAt, projection.reconcileAt,
+          userId,
+          expectedVersion,
+          projection.tierId,
+          projection.environment,
+          projection.customerId,
+          projection.subscriptionId,
+          projection.providerStatus,
+          projection.paymentId,
+          projection.paidTierId,
+          projection.paidFrom,
+          projection.paidThrough,
+          projection.accessUntil,
+          projection.cancellationAt,
+          projection.renewalFailureId,
+          projection.renewalFailedAt,
+          projection.reconcileAt,
         ],
       );
       if (!subscription) return null;
 
       const updated = await client.query(
-        'UPDATE users SET tier_id = $2, updated_at = now() WHERE id = $1', [userId, subscription.tierId],
+        'UPDATE users SET tier_id = $2, updated_at = now() WHERE id = $1',
+        [userId, subscription.tierId],
       );
       if (updated.rowCount !== 1) {
-        throw new Error('Subscription projection could not update the user tier');
+        throw new Error(
+          'Subscription projection could not update the user tier',
+        );
       }
       return subscription;
     });
   }
 
-  async listDueSubscriptionReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<UserSubscription[]> {
+  async listDueSubscriptionReconciliations(
+    now: Date,
+    limit: number,
+    environment?: PaddleEnvironment,
+  ): Promise<UserSubscription[]> {
     const { rows } = await this.db.query<UserSubscription>(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions
        WHERE reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
-       ORDER BY reconcile_at, user_id LIMIT $2`, [now, limit, environment],
+       ORDER BY reconcile_at, user_id LIMIT $2`,
+      [now, limit, environment],
     );
     return rows;
   }
 
-  async scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void> {
+  async scheduleSubscriptionReconciliation(
+    userId: string,
+    at: Date,
+  ): Promise<void> {
     await this.db.query(
       `UPDATE user_subscriptions SET reconcile_at = LEAST(reconcile_at, $2),
          projection_version = projection_version + 1, updated_at = now()
-       WHERE user_id = $1`, [userId, at],
+       WHERE user_id = $1`,
+      [userId, at],
     );
   }
 
-  async claimDueSubscriptionReconciliation(row: UserSubscription, now: Date, nextAt: Date): Promise<boolean> {
+  async claimDueSubscriptionReconciliation(
+    row: UserSubscription,
+    now: Date,
+    nextAt: Date,
+  ): Promise<boolean> {
     const result = await this.db.query(
       `UPDATE user_subscriptions SET reconcile_at = $4
        WHERE user_id = $1 AND projection_version = $2 AND reconcile_at <= $3`,
@@ -247,25 +368,41 @@ export class PgPaddleStore implements PaddleStore {
     return result.rowCount === 1;
   }
 
-  async getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null> {
+  async getOpenCheckoutIntent(
+    userId: string,
+  ): Promise<PaddleCheckoutIntent | null> {
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
-      `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents WHERE user_id = $1 AND closed_at IS NULL`, [userId],
+      `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents WHERE user_id = $1 AND closed_at IS NULL`,
+      [userId],
     );
     return rows[0] ?? null;
   }
 
-  async createCheckoutIntent(input: NewCheckoutIntent): Promise<PaddleCheckoutIntent | null> {
+  async createCheckoutIntent(
+    input: NewCheckoutIntent,
+  ): Promise<PaddleCheckoutIntent | null> {
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
       `INSERT INTO paddle_checkout_intents (user_id, environment, price_id, provider_reference, customer_id, reconcile_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id) WHERE closed_at IS NULL DO NOTHING
        RETURNING ${CHECKOUT_COLUMNS}`,
-      [input.userId, input.environment, input.priceId, input.providerReference, input.customerId, input.reconcileAt],
+      [
+        input.userId,
+        input.environment,
+        input.priceId,
+        input.providerReference,
+        input.customerId,
+        input.reconcileAt,
+      ],
     );
     return rows[0] ?? null;
   }
 
-  async updateCheckoutIntent(userId: string, id: string, patch: CheckoutIntentPatch): Promise<PaddleCheckoutIntent | null> {
+  async updateCheckoutIntent(
+    userId: string,
+    id: string,
+    patch: CheckoutIntentPatch,
+  ): Promise<PaddleCheckoutIntent | null> {
     const fields = [
       ['customer_id', patch.customerId],
       ['transaction_id', patch.transactionId],
@@ -282,30 +419,45 @@ export class PgPaddleStore implements PaddleStore {
     }
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
       `UPDATE paddle_checkout_intents SET ${assignments.join(', ')}
-       WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`, values,
+       WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
+      values,
     );
     return rows[0] ?? null;
   }
 
-  async closeCheckoutIntent(userId: string, id: string, now: Date): Promise<PaddleCheckoutIntent | null> {
+  async closeCheckoutIntent(
+    userId: string,
+    id: string,
+    now: Date,
+  ): Promise<PaddleCheckoutIntent | null> {
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
       `UPDATE paddle_checkout_intents
        SET closed_at = $3, reconcile_at = NULL, updated_at = $3
-       WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`, [userId, id, now],
+       WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
+      [userId, id, now],
     );
     return rows[0] ?? null;
   }
 
-  async listDueCheckoutIntentReconciliations(now: Date, limit: number, environment?: PaddleEnvironment): Promise<PaddleCheckoutIntent[]> {
+  async listDueCheckoutIntentReconciliations(
+    now: Date,
+    limit: number,
+    environment?: PaddleEnvironment,
+  ): Promise<PaddleCheckoutIntent[]> {
     const { rows } = await this.db.query<PaddleCheckoutIntent>(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents
        WHERE closed_at IS NULL AND reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
-       ORDER BY reconcile_at, id LIMIT $2`, [now, limit, environment],
+       ORDER BY reconcile_at, id LIMIT $2`,
+      [now, limit, environment],
     );
     return rows;
   }
 
-  async claimDueCheckoutIntentReconciliation(row: PaddleCheckoutIntent, now: Date, nextAt: Date): Promise<boolean> {
+  async claimDueCheckoutIntentReconciliation(
+    row: PaddleCheckoutIntent,
+    now: Date,
+    nextAt: Date,
+  ): Promise<boolean> {
     const result = await this.db.query(
       `UPDATE paddle_checkout_intents SET reconcile_at = $4
        WHERE user_id = $1 AND id = $2 AND closed_at IS NULL AND reconcile_at <= $3`,
@@ -316,13 +468,16 @@ export class PgPaddleStore implements PaddleStore {
 
   async getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null> {
     const { rows } = await this.db.query<PaddleUpgrade>(
-      `SELECT ${UPGRADE_COLUMNS} FROM paddle_upgrades WHERE user_id = $1`, [userId],
+      `SELECT ${UPGRADE_COLUMNS} FROM paddle_upgrades WHERE user_id = $1`,
+      [userId],
     );
     return rows[0] ?? null;
   }
 
   async upsertUpgrade(input: NewPaddleUpgrade): Promise<PaddleUpgrade> {
-    const { rows: [upgrade] } = await this.db.query<PaddleUpgrade>(
+    const {
+      rows: [upgrade],
+    } = await this.db.query<PaddleUpgrade>(
       `INSERT INTO paddle_upgrades (
          user_id, id, environment, customer_id, subscription_id, from_price_id, to_price_id,
          period_start, period_end, due_now_cents, next_total_cents, recurring_total_cents, expires_at, status
@@ -337,9 +492,20 @@ export class PgPaddleStore implements PaddleStore {
          created_at = CASE WHEN paddle_upgrades.id = EXCLUDED.id THEN paddle_upgrades.created_at ELSE EXCLUDED.created_at END
        RETURNING ${UPGRADE_COLUMNS}`,
       [
-        input.userId, input.id, input.environment, input.customerId, input.subscriptionId, input.fromPriceId,
-        input.toPriceId, input.periodStart, input.periodEnd, input.dueNowCents, input.nextTotalCents,
-        input.recurringTotalCents, input.expiresAt, input.status,
+        input.userId,
+        input.id,
+        input.environment,
+        input.customerId,
+        input.subscriptionId,
+        input.fromPriceId,
+        input.toPriceId,
+        input.periodStart,
+        input.periodEnd,
+        input.dueNowCents,
+        input.nextTotalCents,
+        input.recurringTotalCents,
+        input.expiresAt,
+        input.status,
       ],
     );
     if (!upgrade) throw new Error('Paddle upgrade upsert returned no row');
@@ -347,7 +513,10 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async updateUpgradeStatus(
-    userId: string, id: string, status: PaddleUpgradeStatus, expectedStatus?: PaddleUpgradeStatus,
+    userId: string,
+    id: string,
+    status: PaddleUpgradeStatus,
+    expectedStatus?: PaddleUpgradeStatus,
   ): Promise<PaddleUpgrade | null> {
     const { rows } = await this.db.query<PaddleUpgrade>(
       `UPDATE paddle_upgrades SET status = $3, updated_at = now()
@@ -359,13 +528,16 @@ export class PgPaddleStore implements PaddleStore {
 
   async getDowngradeByUserId(userId: string): Promise<PaddleDowngrade | null> {
     const { rows } = await this.db.query<PaddleDowngrade>(
-      `SELECT ${DOWNGRADE_COLUMNS} FROM paddle_downgrades WHERE user_id = $1`, [userId],
+      `SELECT ${DOWNGRADE_COLUMNS} FROM paddle_downgrades WHERE user_id = $1`,
+      [userId],
     );
     return rows[0] ?? null;
   }
 
   async upsertDowngrade(input: NewPaddleDowngrade): Promise<PaddleDowngrade> {
-    const { rows: [downgrade] } = await this.db.query<PaddleDowngrade>(
+    const {
+      rows: [downgrade],
+    } = await this.db.query<PaddleDowngrade>(
       `INSERT INTO paddle_downgrades (
          user_id, id, environment, customer_id, subscription_id, target_price_id, effective_at, requested_at, status
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $9)
@@ -378,8 +550,15 @@ export class PgPaddleStore implements PaddleStore {
          status = EXCLUDED.status, updated_at = now()
        RETURNING ${DOWNGRADE_COLUMNS}`,
       [
-        input.userId, input.id, input.environment, input.customerId, input.subscriptionId,
-        input.targetPriceId, input.effectiveAt, input.requestedAt, input.status,
+        input.userId,
+        input.id,
+        input.environment,
+        input.customerId,
+        input.subscriptionId,
+        input.targetPriceId,
+        input.effectiveAt,
+        input.requestedAt,
+        input.status,
       ],
     );
     if (!downgrade) throw new Error('Paddle downgrade upsert returned no row');
@@ -387,7 +566,10 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async updateDowngradeStatus(
-    userId: string, id: string, status: PaddleDowngradeStatus, expectedStatus?: PaddleDowngradeStatus,
+    userId: string,
+    id: string,
+    status: PaddleDowngradeStatus,
+    expectedStatus?: PaddleDowngradeStatus,
   ): Promise<PaddleDowngrade | null> {
     const { rows } = await this.db.query<PaddleDowngrade>(
       `UPDATE paddle_downgrades SET status = $3, updated_at = now()
@@ -397,22 +579,41 @@ export class PgPaddleStore implements PaddleStore {
     return rows[0] ?? null;
   }
 
-  async enqueuePaddleEvent(input: NewPaddleEvent): Promise<{ inserted: boolean }> {
+  async enqueuePaddleEvent(
+    input: NewPaddleEvent,
+  ): Promise<{ inserted: boolean }> {
     const result = await this.db.query(
       `INSERT INTO paddle_event_inbox (environment, event_id, event_type, occurred_at, payload, available_at)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))
        ON CONFLICT (environment, event_id) DO NOTHING`,
-      [input.environment, input.eventId, input.eventType, input.occurredAt, JSON.stringify(input.payload), input.availableAt],
+      [
+        input.environment,
+        input.eventId,
+        input.eventType,
+        input.occurredAt,
+        JSON.stringify(input.payload),
+        input.availableAt,
+      ],
     );
     return { inserted: result.rowCount === 1 };
   }
 
   async leaseDuePaddleEvents(
-    limit: number, leaseToken: string, leaseDurationMs: number, now: Date, environment?: PaddleEnvironment,
+    limit: number,
+    leaseToken: string,
+    leaseDurationMs: number,
+    now: Date,
+    environment?: PaddleEnvironment,
   ): Promise<PaddleEventInboxRow[]> {
     const leaseUntil = new Date(now.getTime() + leaseDurationMs);
-    if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0 || !Number.isFinite(leaseUntil.getTime())) {
-      throw new RangeError('Paddle event lease must have a valid, positive duration in milliseconds');
+    if (
+      !Number.isSafeInteger(leaseDurationMs) ||
+      leaseDurationMs <= 0 ||
+      !Number.isFinite(leaseUntil.getTime())
+    ) {
+      throw new RangeError(
+        'Paddle event lease must have a valid, positive duration in milliseconds',
+      );
     }
 
     const { rows } = await this.db.query<PaddleEventInboxRow>(
@@ -439,7 +640,10 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async markPaddleEventProcessed(
-    environment: PaddleEnvironment, eventId: string, leaseToken: string, now: Date,
+    environment: PaddleEnvironment,
+    eventId: string,
+    leaseToken: string,
+    now: Date,
   ): Promise<boolean> {
     const result = await this.db.query(
       `UPDATE paddle_event_inbox SET processed_at = $4, lease_token = NULL, lease_until = NULL
@@ -450,7 +654,10 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async releasePaddleEventForRetry(
-    environment: PaddleEnvironment, eventId: string, leaseToken: string, nextAvailableAt: Date,
+    environment: PaddleEnvironment,
+    eventId: string,
+    leaseToken: string,
+    nextAvailableAt: Date,
   ): Promise<boolean> {
     const result = await this.db.query(
       `UPDATE paddle_event_inbox SET available_at = $4, lease_token = NULL, lease_until = NULL

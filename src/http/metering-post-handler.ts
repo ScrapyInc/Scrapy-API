@@ -1,14 +1,17 @@
-import type { FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { createServiceStore } from '../db/service/index.ts';
 import { decrementCounters } from '../metering/index.ts';
-import type { MeteringDeps, MeteringRequestContext } from './metering-middleware.ts';
+import type {
+  MeteringDeps,
+  MeteringRequestContext,
+} from './metering-middleware.ts';
 
 export function createMeteringPostHandler(deps: MeteringDeps) {
   return function completeMetering(
     request: FastifyRequest,
     reply: FastifyReply,
-    payload: unknown
+    payload: unknown,
   ): Promise<unknown> {
     return finalizeMetering(deps, request, reply, payload);
   };
@@ -18,7 +21,7 @@ export async function finalizeMetering(
   deps: MeteringDeps,
   request: FastifyRequest,
   reply: FastifyReply,
-  payload: unknown
+  payload: unknown,
 ): Promise<unknown> {
   const metering = request.metering;
   if (!metering) return payload;
@@ -36,7 +39,7 @@ export async function finalizeMetering(
       metering.userId,
       metering.cost,
       metering.referenceId,
-      metering.apiKeyId
+      metering.apiKeyId,
     );
     reply.header('x-credits-remaining', String(result.newBalance));
     deps.logger.info('metering settled', {
@@ -63,12 +66,23 @@ async function releaseReservation(
 ): Promise<void> {
   try {
     if (metering.quotaCovered) {
-      await decrementCounters(deps.redis, metering.userId, metering.tier, metering.counterDate);
+      await decrementCounters(
+        deps.redis,
+        metering.userId,
+        metering.tier,
+        metering.counterDate,
+      );
       if (metering.tierCapRemaining >= 0) {
-        reply.header('x-tier-cap-remaining', String(metering.tierCapRemaining + 1));
+        reply.header(
+          'x-tier-cap-remaining',
+          String(metering.tierCapRemaining + 1),
+        );
       }
     }
-    reply.header('x-credits-remaining', String(metering.creditsRemaining + metering.cost));
+    reply.header(
+      'x-credits-remaining',
+      String(metering.creditsRemaining + metering.cost),
+    );
     deps.logger.info('metering released', {
       requestId: request.id,
       apiKeyId: metering.apiKeyId,

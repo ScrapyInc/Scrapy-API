@@ -52,8 +52,11 @@ export interface PlaygroundReservation {
 
 export type PlaygroundAdmission =
   | ({ kind: 'admitted'; reservation: PlaygroundReservation } & PlaygroundQuota)
-  | ({ kind: 'limited'; window: (typeof LIMIT_WINDOWS)[number]; retryAfterSeconds: number } &
-      PlaygroundQuota)
+  | ({
+      kind: 'limited';
+      window: (typeof LIMIT_WINDOWS)[number];
+      retryAfterSeconds: number;
+    } & PlaygroundQuota)
   | ({ kind: 'replay' } & PlaygroundQuota)
   | typeof UNAVAILABLE;
 
@@ -66,7 +69,11 @@ export class PlaygroundLimiter {
   private readonly secret: string;
   private readonly options: PlaygroundLimiterOptions;
 
-  constructor(redis: PlaygroundRedis, secret: string, options: PlaygroundLimiterOptions) {
+  constructor(
+    redis: PlaygroundRedis,
+    secret: string,
+    options: PlaygroundLimiterOptions,
+  ) {
     this.redis = redis;
     this.secret = secret;
     this.options = options;
@@ -80,9 +87,10 @@ export class PlaygroundLimiter {
     const ipDigest = createHmac('sha256', this.secret).update(ip).digest('hex');
     const dailyKey = `${KEY_PREFIX}:ip:day:${ipDigest}:${date}`;
     const reservationId = randomUUID();
-    const tokenKey = this.options.useTurnstileTestKey && token === TURNSTILE_DUMMY_TOKEN
-      ? `${KEY_PREFIX}:test-token:${reservationId}`
-      : `${KEY_PREFIX}:token:${createHash('sha256').update(token).digest('hex')}`;
+    const tokenKey =
+      this.options.useTurnstileTestKey && token === TURNSTILE_DUMMY_TOKEN
+        ? `${KEY_PREFIX}:test-token:${reservationId}`
+        : `${KEY_PREFIX}:token:${createHash('sha256').update(token).digest('hex')}`;
     const dailyLimit = this.options.ipRequestsPerDay;
 
     const result = await this.evalWithCount(
@@ -102,10 +110,18 @@ export class PlaygroundLimiter {
     if (result === null) return UNAVAILABLE;
     const [status, dailyCount] = result;
     const dailyRemaining = Math.max(0, dailyLimit - dailyCount);
-    const dailyQuota = { dailyLimit, dailyRemaining, resetAt: new Date(dailyReset).toISOString() };
+    const dailyQuota = {
+      dailyLimit,
+      dailyRemaining,
+      resetAt: new Date(dailyReset).toISOString(),
+    };
     if (status === 0) {
       if (dailyCount < 1 || dailyCount > dailyLimit) return UNAVAILABLE;
-      return { kind: 'admitted', reservation: { dailyKey, reservationId }, ...dailyQuota };
+      return {
+        kind: 'admitted',
+        reservation: { dailyKey, reservationId },
+        ...dailyQuota,
+      };
     }
     if (status === 4) return { kind: 'replay', ...dailyQuota };
     const window = LIMIT_WINDOWS[status - 1];
@@ -148,13 +164,21 @@ export class PlaygroundLimiter {
       const result = await Promise.race([
         this.redis.eval(script, numKeys, ...args),
         new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), this.options.timeoutMs ?? 1_000);
+          timer = setTimeout(
+            () => resolve(null),
+            this.options.timeoutMs ?? 1_000,
+          );
         }),
       ]);
       if (!Array.isArray(result) || result.length !== 2) return null;
       const [status, dailyCount] = result as [unknown, unknown];
-      if (typeof status !== 'number' || !Number.isSafeInteger(status)) return null;
-      if (typeof dailyCount !== 'number' || !Number.isSafeInteger(dailyCount) || dailyCount < 0) {
+      if (typeof status !== 'number' || !Number.isSafeInteger(status))
+        return null;
+      if (
+        typeof dailyCount !== 'number' ||
+        !Number.isSafeInteger(dailyCount) ||
+        dailyCount < 0
+      ) {
         return null;
       }
       return [status, dailyCount];

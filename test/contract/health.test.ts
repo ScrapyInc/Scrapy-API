@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
-import { testSearchConfig } from '../fixtures/search-config.ts';
-import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createTestConfig } from '../fixtures/config.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 
 function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return createTestConfig(overrides);
@@ -27,19 +27,30 @@ function createMockServiceStore(healthy = true) {
       if (!healthy) throw new Error('Service database unavailable');
       return fn({});
     },
-    async createUser() { throw new Error('Not implemented'); },
-    async createApiKey() { throw new Error('Not implemented'); },
-    async revokeApiKey() { throw new Error('Not implemented'); },
-    async createCreditTransaction() { throw new Error('Not implemented'); },
-    async updateCreditBalance() { throw new Error('Not implemented'); },
+    async createUser() {
+      throw new Error('Not implemented');
+    },
+    async createApiKey() {
+      throw new Error('Not implemented');
+    },
+    async revokeApiKey() {
+      throw new Error('Not implemented');
+    },
+    async createCreditTransaction() {
+      throw new Error('Not implemented');
+    },
+    async updateCreditBalance() {
+      throw new Error('Not implemented');
+    },
   } as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 function createMockRedis(healthy = true) {
   return {
-    ping: async () => (healthy ? 'PONG' : { throw: new Error('Redis unavailable') }),
-    quit: async () => {},
-    on: () => {},
+    ping: async () =>
+      healthy ? 'PONG' : { throw: new Error('Redis unavailable') },
+    quit: () => Promise.resolve(),
+    on: () => undefined,
     options: { lazyConnect: true, retryStrategy: () => null },
   };
 }
@@ -101,16 +112,26 @@ test('GET /health/ready returns 503 with Retry-After when catalog DB is unhealth
     redis: createMockRedis(true),
     readyCheck: async () => {
       try {
-        await (app as unknown as { catalog: { withSnapshot: (fn: unknown) => Promise<unknown> } }).catalog.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).catalog.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
       try {
-        await (app as unknown as { serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> } }).serviceStore.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).serviceStore.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
-      const redis = (app as unknown as { redis: { ping: () => Promise<string> } }).redis;
+      const redis = (
+        app as unknown as { redis: { ping: () => Promise<string> } }
+      ).redis;
       const ping = await redis.ping();
       if (ping !== 'PONG') return false;
       return true;
@@ -140,16 +161,26 @@ test('GET /health/ready returns 503 with Retry-After when service DB is unhealth
     redis: createMockRedis(true),
     readyCheck: async () => {
       try {
-        await (app as unknown as { catalog: { withSnapshot: (fn: unknown) => Promise<unknown> } }).catalog.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).catalog.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
       try {
-        await (app as unknown as { serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> } }).serviceStore.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).serviceStore.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
-      const redis = (app as unknown as { redis: { ping: () => Promise<string> } }).redis;
+      const redis = (
+        app as unknown as { redis: { ping: () => Promise<string> } }
+      ).redis;
       const ping = await redis.ping();
       if (ping !== 'PONG') return false;
       return true;
@@ -179,16 +210,26 @@ test('GET /health/ready returns 503 with Retry-After when Redis is unhealthy', a
     redis: createMockRedis(false),
     readyCheck: async () => {
       try {
-        await (app as unknown as { catalog: { withSnapshot: (fn: unknown) => Promise<unknown> } }).catalog.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).catalog.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
       try {
-        await (app as unknown as { serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> } }).serviceStore.withSnapshot(async () => {});
+        await (
+          app as unknown as {
+            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
+          }
+        ).serviceStore.withSnapshot(() => Promise.resolve());
       } catch {
         return false;
       }
-      const redis = (app as unknown as { redis: { ping: () => Promise<string> } }).redis;
+      const redis = (
+        app as unknown as { redis: { ping: () => Promise<string> } }
+      ).redis;
       const ping = await redis.ping();
       if (ping !== 'PONG') return false;
       return true;

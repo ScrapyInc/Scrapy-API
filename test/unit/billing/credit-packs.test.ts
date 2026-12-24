@@ -1,18 +1,31 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CREDIT_PACKS, getCreditPack, listCreditPacks } from '../../../src/billing/credit-packs.ts';
+import {
+  CREDIT_PACKS,
+  getCreditPack,
+  listCreditPacks,
+} from '../../../src/billing/credit-packs.ts';
 
 test('the catalog exposes the three Stage 2 packs in order', () => {
   assert.deepEqual(
-    CREDIT_PACKS.map((pack) => [pack.id, pack.amountUsd, pack.amountCents, pack.credits]),
+    CREDIT_PACKS.map((pack) => [
+      pack.id,
+      pack.amountUsd,
+      pack.amountCents,
+      pack.credits,
+    ]),
     [
       ['pack_10usd', 10, 1000, 10000],
       ['pack_50usd', 50, 5000, 55000],
       ['pack_100usd', 100, 10000, 115000],
-    ]
+    ],
   );
-  assert.ok(CREDIT_PACKS.every((pack) => Number.isSafeInteger(pack.amountCents) && pack.amountCents > 0));
+  assert.ok(
+    CREDIT_PACKS.every(
+      (pack) => Number.isSafeInteger(pack.amountCents) && pack.amountCents > 0,
+    ),
+  );
 });
 
 test('getCreditPack returns the matching pack', () => {

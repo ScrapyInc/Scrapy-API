@@ -56,19 +56,26 @@ All endpoints use HTTPS, `/v1` prefix except minimal health endpoints, JSON, cam
 ### Refresh trigger
 
 `POST /v1/refreshes`
+
 ```json
 {}
 ```
 Means all ten configured chains. Optional selection:
+
 ```json
-{"chains": ["shufersal", "rami-levy", "victory"]}
+{ "chains": ["shufersal", "rami-levy", "victory"] }
 ```
 
 Omitted chains selects all; empty array or unknown ID returns 400; duplicate IDs deduplicate. Reserve requested chain set atomically. Any overlap returns 409 for the entire request with active run IDs; do not dispatch a partial subset. Disjoint sets may run independently.
 
 202 example:
+
 ```json
-{"runId": "00000000-0000-4000-8000-000000000001", "status": "PENDING", "statusUrl": "/v1/refreshes/00000000-0000-4000-8000-000000000001"}
+{
+  "runId": "00000000-0000-4000-8000-000000000001",
+  "status": "PENDING",
+  "statusUrl": "/v1/refreshes/00000000-0000-4000-8000-000000000001"
+}
 ```
 
 Create the run before GitHub dispatch, dispatch its runId, and return promptly after acknowledgement. Request retries cannot bypass active-chain exclusion. A timeout whose dispatch outcome is unknown keeps its reservation and returns 202 with dispatch state visible in admin status. Definitive dispatch rejection returns 503 after marking the run failed and releasing reservations. Follow the companion's leases, fencing, and expiration rules; process-local locks are insufficient on Render restarts.
@@ -85,7 +92,14 @@ Status records may contain operational errors sanitized of credentials, signed U
 ### Errors
 
 ```json
-{"error": {"code": "VALIDATION_ERROR", "message": "limitPerChain must be between 1 and 10", "details": [{"path": "limitPerChain"}]}, "requestId": "opaque-id"}
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "limitPerChain must be between 1 and 10",
+    "details": [{ "path": "limitPerChain" }]
+  },
+  "requestId": "opaque-id"
+}
 ```
 400 invalid request; 404 unknown run; 409 active refresh conflict; 429 rate limit; 503 DB/dispatch unavailable; 500 unexpected failure. No stack traces. Include Retry-After where meaningful. Empty matches are 200 `[]`, not 404. There is no credential check, so this version does not return 401 or 403.
 
@@ -146,6 +160,7 @@ contracts/fixtures/
 ```
 
 Required commands, from repository root (no migration command; the API owns no schema):
+
 ```
 npm ci
 npm run dev
@@ -158,9 +173,13 @@ npm start
 ```
 
 ES modules, strict TypeScript, camelCase fields (search rows use the camelCase form of raw column names), typed repository boundaries, no any-based transport contracts. Export app construction separately from server listening for inject tests. Example style:
+
 ```typescript
 type QueryType = 'name' | 'sku';
-interface SearchQuery { queryType: QueryType; q: string }
+interface SearchQuery {
+  queryType: QueryType;
+  q: string;
+}
 async function searchProducts(
   query: SearchQuery,
   limitPerChain: number,

@@ -1,10 +1,10 @@
-import type { FastifyRequest, FastifyReply } from 'fastify';
-import { HttpError } from '../http/errors.ts';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type pg from 'pg';
 import { parseApiKey, validateApiKey } from '../auth/api-keys.ts';
 import { createServiceStore } from '../db/service/index.ts';
-import type pg from 'pg';
-import type { Logger } from '../logger/types.ts';
 import type { ServiceStore } from '../db/service/types.ts';
+import { HttpError } from '../http/errors.ts';
+import type { Logger } from '../logger/types.ts';
 
 export interface ApiKeyUser {
   id: string;
@@ -29,19 +29,29 @@ export function createApiKeyMiddleware(
     lastUsedSpacerMs?: number;
     store?: ServiceStore;
     now?: () => Date;
-    touchApiKeyLastUsed?: (id: string, now: Date, spacerMs: number) => Promise<void>;
-  }
+    touchApiKeyLastUsed?: (
+      id: string,
+      now: Date,
+      spacerMs: number,
+    ) => Promise<void>;
+  },
 ) {
   const lastUsedSpacerMs = options?.lastUsedSpacerMs ?? 60_000;
   const store = options?.store ?? createServiceStore(servicePool, logger);
   const now = options?.now ?? (() => new Date());
-  const touchApiKeyLastUsed = options?.touchApiKeyLastUsed ?? ((id, n, spacer) => store.touchApiKeyLastUsed(id, n, spacer));
+  const touchApiKeyLastUsed =
+    options?.touchApiKeyLastUsed ??
+    ((id, n, spacer) => store.touchApiKeyLastUsed(id, n, spacer));
 
   return async function (request: FastifyRequest, _reply: FastifyReply) {
     void _reply;
     const authHeader = request.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new HttpError(401, 'UNAUTHORIZED', 'Missing or invalid authorization header');
+      throw new HttpError(
+        401,
+        'UNAUTHORIZED',
+        'Missing or invalid authorization header',
+      );
     }
 
     const token = authHeader.slice(7);
@@ -52,7 +62,9 @@ export function createApiKeyMiddleware(
 
     const { keyId, secret } = parsed;
 
-    const apiKey = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(keyId));
+    const apiKey = await store.withSnapshot(async (reader) =>
+      reader.findApiKeyByKeyId(keyId),
+    );
     if (!apiKey) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
@@ -74,7 +86,9 @@ export function createApiKeyMiddleware(
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    const user = await store.withSnapshot(async (reader) => reader.findUserById(apiKey.userId));
+    const user = await store.withSnapshot(async (reader) =>
+      reader.findUserById(apiKey.userId),
+    );
     if (!user) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
@@ -88,7 +102,10 @@ export function createApiKeyMiddleware(
       try {
         await touchApiKeyLastUsed(apiKey.id, currentNow, lastUsedSpacerMs);
       } catch (err) {
-        request.log.error({ err, apiKeyId: apiKey.id }, 'api_key_last_used_update_failed');
+        request.log.error(
+          { err, apiKeyId: apiKey.id },
+          'api_key_last_used_update_failed',
+        );
       }
     }
 

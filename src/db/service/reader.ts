@@ -1,19 +1,4 @@
 import type pg from 'pg';
-
-import type {
-  ServiceReader,
-  BillingKeyUsage,
-  BillingPeriodTotals,
-  BillingTransactionPage,
-  User,
-  ApiKey,
-  Tier,
-  CreditBalance,
-  CreditTransaction,
-  CreditTransactionReason,
-  UserSession,
-  ResolvedSession,
-} from './types.ts';
 import { camelizeRow } from '../rows.ts';
 import {
   asResolvedSession,
@@ -21,6 +6,20 @@ import {
   RESOLVED_SESSION_USER_COLUMNS,
   SESSION_COLUMNS_QUALIFIED,
 } from './session-row.ts';
+import type {
+  ApiKey,
+  BillingKeyUsage,
+  BillingPeriodTotals,
+  BillingTransactionPage,
+  CreditBalance,
+  CreditTransaction,
+  CreditTransactionReason,
+  ResolvedSession,
+  ServiceReader,
+  Tier,
+  User,
+  UserSession,
+} from './types.ts';
 
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
@@ -55,9 +54,13 @@ function asCreditBalance(row: Record<string, unknown>): CreditBalance {
 function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
   const rawAmountCents = row.amount_cents;
   const amountCents =
-    rawAmountCents === null || rawAmountCents === undefined ? null : Number(rawAmountCents);
+    rawAmountCents === null || rawAmountCents === undefined
+      ? null
+      : Number(rawAmountCents);
   const createdAt =
-    row.created_at instanceof Date ? row.created_at : new Date(row.created_at as string);
+    row.created_at instanceof Date
+      ? row.created_at
+      : new Date(row.created_at as string);
   return {
     id: row.id as string,
     userId: row.user_id as string,
@@ -80,7 +83,7 @@ export class PgReader implements ServiceReader {
   async findUserById(id: string): Promise<User | null> {
     const result = await this.client.query(
       `SELECT ${USER_COLUMNS} FROM users WHERE id = $1`,
-      [id]
+      [id],
     );
     return result.rows[0] ? asUser(result.rows[0]) : null;
   }
@@ -88,7 +91,7 @@ export class PgReader implements ServiceReader {
   async findUserByEmail(email: string): Promise<User | null> {
     const result = await this.client.query(
       `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
-      [email]
+      [email],
     );
     return result.rows[0] ? asUser(result.rows[0]) : null;
   }
@@ -97,7 +100,7 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE key_id = $1`,
-      [keyId]
+      [keyId],
     );
     return result.rows[0] ? asApiKey(result.rows[0]) : null;
   }
@@ -106,7 +109,7 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC`,
-      [userId]
+      [userId],
     );
     return result.rows.map(asApiKey);
   }
@@ -115,7 +118,7 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, monthly_price_cents, created_at
        FROM tiers
-       ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'paid_starter' THEN 2 WHEN 'paid_pro' THEN 3 ELSE 4 END, id`
+       ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'paid_starter' THEN 2 WHEN 'paid_pro' THEN 3 ELSE 4 END, id`,
     );
     return result.rows.map(asTier);
   }
@@ -124,19 +127,21 @@ export class PgReader implements ServiceReader {
     const result = await this.client.query(
       `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, monthly_price_cents, created_at
        FROM tiers WHERE id = $1`,
-      [id]
+      [id],
     );
     return result.rows[0] ? asTier(result.rows[0]) : null;
   }
 
-  async findCreditBalanceByUserId(userId: string): Promise<CreditBalance | null> {
+  async findCreditBalanceByUserId(
+    userId: string,
+  ): Promise<CreditBalance | null> {
     return this.getCreditBalance(userId);
   }
 
   async getCreditBalance(userId: string): Promise<CreditBalance | null> {
     const result = await this.client.query(
       `SELECT user_id, balance, updated_at FROM credit_balances WHERE user_id = $1`,
-      [userId]
+      [userId],
     );
     return result.rows[0] ? asCreditBalance(result.rows[0]) : null;
   }
@@ -147,7 +152,7 @@ export class PgReader implements ServiceReader {
        VALUES ($1, 0, now())
        ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id
        RETURNING user_id, balance, updated_at`,
-      [userId]
+      [userId],
     );
     return asCreditBalance(result.rows[0]);
   }
@@ -157,31 +162,34 @@ export class PgReader implements ServiceReader {
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents: number | null = null
+    amountCents: number | null = null,
   ): Promise<CreditTransaction> {
     const result = await this.client.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
-      [userId, amount, reason, referenceId, amountCents]
+      [userId, amount, reason, referenceId, amountCents],
     );
     return asCreditTransaction(result.rows[0]);
   }
 
-  async findCreditTransactionsByUserId(userId: string, limit: number): Promise<CreditTransaction[]> {
+  async findCreditTransactionsByUserId(
+    userId: string,
+    limit: number,
+  ): Promise<CreditTransaction[]> {
     return this.findCreditTransactionsByUser(userId, limit, 0);
   }
 
   async findCreditTransactionsByUser(
     userId: string,
     limit: number,
-    offset: number
+    offset: number,
   ): Promise<CreditTransaction[]> {
     const result = await this.client.query(
       `SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
-      [userId, limit, offset]
+      [userId, limit, offset],
     );
     return result.rows.map(asCreditTransaction);
   }
@@ -189,7 +197,7 @@ export class PgReader implements ServiceReader {
   async summarizeBillingPeriod(
     userId: string,
     start: Date,
-    end: Date
+    end: Date,
   ): Promise<BillingPeriodTotals> {
     const result = await this.client.query(
       `SELECT
@@ -198,7 +206,7 @@ export class PgReader implements ServiceReader {
          COALESCE(BOOL_OR(amount_cents IS NULL) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), false) AS has_unpriced_purchases
        FROM credit_transactions
        WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
-      [userId, start, end]
+      [userId, start, end],
     );
     const row = result.rows[0] as Record<string, unknown>;
     return {
@@ -208,7 +216,11 @@ export class PgReader implements ServiceReader {
     };
   }
 
-  async readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]> {
+  async readBillingKeyUsage(
+    userId: string,
+    start: Date,
+    end: Date,
+  ): Promise<BillingKeyUsage[]> {
     const result = await this.client.query(
       `SELECT k.id, k.key_id, k.label, k.key_type, k.is_active, k.revoked_at, k.created_at,
               k.last_used_at, COALESCE(usage.calls_count, 0)::int AS calls_count,
@@ -223,9 +235,11 @@ export class PgReader implements ServiceReader {
        ) usage ON usage.api_key_id = k.id
        WHERE k.user_id = $1
        ORDER BY k.created_at DESC, k.id DESC`,
-      [userId, start, end]
+      [userId, start, end],
     );
-    return result.rows.map((row) => camelizeRow(row) as unknown as BillingKeyUsage);
+    return result.rows.map(
+      (row) => camelizeRow(row) as unknown as BillingKeyUsage,
+    );
   }
 
   async readBillingTransactionPage(
@@ -233,7 +247,7 @@ export class PgReader implements ServiceReader {
     start: Date,
     end: Date,
     limit: number,
-    offset: number
+    offset: number,
   ): Promise<BillingTransactionPage> {
     const result = await this.client.query(
       `WITH filtered AS (
@@ -253,7 +267,7 @@ export class PgReader implements ServiceReader {
        FROM total
        LEFT JOIN page ON true
        ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST`,
-      [userId, start, end, limit, offset]
+      [userId, start, end, limit, offset],
     );
     const rows = result.rows as Array<Record<string, unknown>>;
     const total = Number(rows[0]?.total ?? 0);
@@ -263,7 +277,10 @@ export class PgReader implements ServiceReader {
     return { total, transactions };
   }
 
-  async findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+  async findSessionBySecretDigest(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null> {
     const result = await this.client.query(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}, ${RESOLVED_SESSION_USER_COLUMNS}
        FROM user_sessions s
@@ -274,22 +291,28 @@ export class PgReader implements ServiceReader {
          AND s.absolute_expires_at > $2
          AND s.security_version = u.security_version
        LIMIT 1`,
-      [secretDigest, now]
+      [secretDigest, now],
     );
     return result.rows[0] ? asResolvedSession(result.rows[0]) : null;
   }
 
-  async findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null> {
+  async findSessionByIdForUser(
+    id: string,
+    userId: string,
+  ): Promise<UserSession | null> {
     const result = await this.client.query(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}
        FROM user_sessions s
        WHERE s.id = $1 AND s.user_id = $2`,
-      [id, userId]
+      [id, userId],
     );
     return result.rows[0] ? asUserSession(result.rows[0]) : null;
   }
 
-  async findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]> {
+  async findLiveSessionsByUserId(
+    userId: string,
+    now: Date,
+  ): Promise<UserSession[]> {
     const result = await this.client.query(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}
        FROM user_sessions s
@@ -300,7 +323,7 @@ export class PgReader implements ServiceReader {
          AND s.absolute_expires_at > $2
          AND s.security_version = u.security_version
        ORDER BY s.last_activity_at DESC, s.id DESC`,
-      [userId, now]
+      [userId, now],
     );
     return result.rows.map(asUserSession);
   }

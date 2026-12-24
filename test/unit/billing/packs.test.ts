@@ -27,7 +27,10 @@ test('GET /v1/billing/packs is public and returns packs in catalog order with mo
   const app = createPacksTestApp();
 
   try {
-    const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/billing/packs',
+    });
     assert.equal(response.statusCode, 200);
 
     const body = response.json<{
@@ -55,7 +58,10 @@ test('GET /v1/billing/packs advertises mock_topup_enabled=true when explicitly e
       createTestConfig({ logEnv, billing: { mockTopUpEnabled: true } }),
     );
     try {
-      const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+      const response = await app.inject({
+        method: 'GET',
+        url: '/v1/billing/packs',
+      });
       assert.equal(response.statusCode, 200);
       const body = response.json<{ mock_topup_enabled: boolean }>();
       assert.equal(body.mock_topup_enabled, true, logEnv);
@@ -71,7 +77,10 @@ test('GET /v1/billing/packs advertises mock_topup_enabled=false in production an
       createTestConfig({ logEnv, billing: { mockTopUpEnabled: true } }),
     );
     try {
-      const response = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+      const response = await app.inject({
+        method: 'GET',
+        url: '/v1/billing/packs',
+      });
       assert.equal(response.statusCode, 200);
       const body = response.json<{ mock_topup_enabled: boolean }>();
       assert.equal(body.mock_topup_enabled, false, logEnv);

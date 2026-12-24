@@ -1,25 +1,24 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
-
+import { buildApp } from '../../src/app.ts';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import { CSRF_HEADER, csrfProof } from '../../src/auth/csrf.ts';
 import { SessionService } from '../../src/auth/session.ts';
 import { sessionCookieName } from '../../src/auth/session-http.ts';
-import { buildApp } from '../../src/app.ts';
-import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { Logger } from '../../src/logger/types.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -38,7 +37,7 @@ before(async () => {
   catalogUrl = await localTestDatabase();
   serviceUrl = catalogUrl.replace(
     '/supermarket_api_test',
-    '/supermarket_api_test_service'
+    '/supermarket_api_test_service',
   );
 
   const adminPool = new pg.Pool({
@@ -57,7 +56,7 @@ before(async () => {
   try {
     const schema = readFileSync(
       path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
-      'utf-8'
+      'utf-8',
     );
     await schemaPool.query(schema);
   } finally {
@@ -105,7 +104,7 @@ test('tiers → top-up updates the balance and ledger', async () => {
     generated.keyType,
     generated.keyLast4,
     generated.keyHash,
-    null
+    null,
   );
   const apiKey = generated.plaintext;
 
@@ -135,7 +134,7 @@ test('tiers → top-up updates the balance and ledger', async () => {
 
   let balance = await servicePool.query(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
-    [userId]
+    [userId],
   );
   assert.equal(Number(balance.rows[0]!.balance), 10000);
 
@@ -146,20 +145,23 @@ test('tiers → top-up updates the balance and ledger', async () => {
     payload: { pack_id: 'pack_50usd' },
   });
   assert.equal(secondTopUp.statusCode, 200);
-  const secondBody = secondTopUp.json<{ previous_balance: number; new_balance: number }>();
+  const secondBody = secondTopUp.json<{
+    previous_balance: number;
+    new_balance: number;
+  }>();
   assert.equal(secondBody.previous_balance, 10000);
   assert.equal(secondBody.new_balance, 65000);
 
   balance = await servicePool.query(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
-    [userId]
+    [userId],
   );
   assert.equal(Number(balance.rows[0]!.balance), 65000);
 
   const transactions = await servicePool.query(
     `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
-    [userId]
+    [userId],
   );
   assert.equal(transactions.rows.length, 2);
   assert.equal(Number(transactions.rows[0]!.amount), 10000);
@@ -190,13 +192,19 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     generated.keyType,
     generated.keyLast4,
     generated.keyHash,
-    null
+    null,
   );
 
   // Default test config leaves console mock top-up disabled.
-  const defaultPacks = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+  const defaultPacks = await app.inject({
+    method: 'GET',
+    url: '/v1/billing/packs',
+  });
   assert.equal(defaultPacks.statusCode, 200);
-  assert.equal(defaultPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+  assert.equal(
+    defaultPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+    false,
+  );
 
   const stagingConfig = createTestConfig({
     databaseUrl: catalogUrl,
@@ -225,9 +233,15 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
   });
 
   try {
-    const stagingPacks = await stagingApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    const stagingPacks = await stagingApp.inject({
+      method: 'GET',
+      url: '/v1/billing/packs',
+    });
     assert.equal(stagingPacks.statusCode, 200);
-    assert.equal(stagingPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, true);
+    assert.equal(
+      stagingPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      true,
+    );
 
     const sessionHeaders = {
       cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}`,
@@ -252,7 +266,7 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     assert.equal(exactReplay.statusCode, 409);
     assert.equal(
       exactReplay.json<{ error: { code: string } }>().error.code,
-      'DUPLICATE_TRANSACTION'
+      'DUPLICATE_TRANSACTION',
     );
 
     const conflictingReplay = await stagingApp.inject({
@@ -264,15 +278,19 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     assert.equal(conflictingReplay.statusCode, 409);
     assert.equal(
       conflictingReplay.json<{ error: { code: string } }>().error.code,
-      'PAYMENT_REFERENCE_CONFLICT'
+      'PAYMENT_REFERENCE_CONFLICT',
     );
 
     // Production blocks console mock top-up even when flagged on, but retains standard API top-up.
-    const productionPacks = await productionApp.inject({ method: 'GET', url: '/v1/billing/packs' });
+    const productionPacks = await productionApp.inject({
+      method: 'GET',
+      url: '/v1/billing/packs',
+    });
     assert.equal(productionPacks.statusCode, 200);
     assert.equal(
-      productionPacks.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
-      false
+      productionPacks.json<{ mock_topup_enabled: boolean }>()
+        .mock_topup_enabled,
+      false,
     );
 
     const productionMock = await productionApp.inject({
@@ -288,7 +306,7 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     assert.equal(productionMock.statusCode, 403);
     assert.equal(
       productionMock.json<{ error: { code: string } }>().error.code,
-      'MOCK_TOPUP_DISABLED'
+      'MOCK_TOPUP_DISABLED',
     );
 
     const productionApiTopUp = await productionApp.inject({
@@ -301,14 +319,14 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
 
     const balance = await servicePool.query(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
-      [user.id]
+      [user.id],
     );
     assert.equal(Number(balance.rows[0]!.balance), 65000);
 
     const transactions = await servicePool.query(
       `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
-      [user.id]
+      [user.id],
     );
     assert.equal(transactions.rows.length, 2);
     assert.equal(Number(transactions.rows[0]!.amount), 10000);
@@ -326,8 +344,14 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
 });
 
 test('billing summary includes just-committed purchases and isolates accounts', async () => {
-  const userA = await store.createUser(`billing-summary-a-${process.pid}@example.com`, null);
-  const userB = await store.createUser(`billing-summary-b-${process.pid}@example.com`, null);
+  const userA = await store.createUser(
+    `billing-summary-a-${process.pid}@example.com`,
+    null,
+  );
+  const userB = await store.createUser(
+    `billing-summary-b-${process.pid}@example.com`,
+    null,
+  );
   const sessions = new SessionService(store);
   const sessionA = await sessions.issue({
     userId: userA.id,
@@ -346,7 +370,7 @@ test('billing summary includes just-committed purchases and isolates accounts', 
     generatedA.keyType,
     generatedA.keyLast4,
     generatedA.keyHash,
-    null
+    null,
   );
 
   const stagingConfig = createTestConfig({
@@ -365,7 +389,9 @@ test('billing summary includes just-committed purchases and isolates accounts', 
     const response = await stagingApp.inject({
       method: 'GET',
       url: `/v1/billing/summary${query}`,
-      headers: { cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}` },
+      headers: {
+        cookie: `${sessionCookieName(stagingConfig.auth)}=${session.secret}`,
+      },
     });
     assert.equal(response.statusCode, 200);
     return response.json<{
@@ -376,7 +402,11 @@ test('billing summary includes just-committed purchases and isolates accounts', 
       has_unpriced_purchases: boolean;
     }>();
   };
-  const mockTopUp = (session: { secret: string }, packId: string, referenceId: string) =>
+  const mockTopUp = (
+    session: { secret: string },
+    packId: string,
+    referenceId: string,
+  ) =>
     stagingApp.inject({
       method: 'POST',
       url: '/v1/billing/credits/mock-topup',
@@ -397,11 +427,14 @@ test('billing summary includes just-committed purchases and isolates accounts', 
         credits_used: 0,
         money_spent_cents: 0,
         has_unpriced_purchases: false,
-      }
+      },
     );
 
     // Each fresh summary immediately after a committed purchase includes it.
-    assert.equal((await mockTopUp(sessionA, 'pack_10usd', 'summary-ref-1')).statusCode, 200);
+    assert.equal(
+      (await mockTopUp(sessionA, 'pack_10usd', 'summary-ref-1')).statusCode,
+      200,
+    );
     const afterMock = await readSummary(sessionA);
     assert.equal(afterMock.money_spent_cents, 1000);
 
@@ -418,12 +451,17 @@ test('billing summary includes just-committed purchases and isolates accounts', 
 
     const latest = await servicePool.query(
       'SELECT max(created_at) AS latest FROM credit_transactions WHERE user_id = $1',
-      [userA.id]
+      [userA.id],
     );
-    assert.ok(Date.parse(afterApi.as_of) > (latest.rows[0]!.latest as Date).getTime());
+    assert.ok(
+      Date.parse(afterApi.as_of) > (latest.rows[0]!.latest as Date).getTime(),
+    );
 
     // Another account's purchase never leaks into A's totals, in either direction.
-    assert.equal((await mockTopUp(sessionB, 'pack_100usd', 'summary-ref-1')).statusCode, 200);
+    assert.equal(
+      (await mockTopUp(sessionB, 'pack_100usd', 'summary-ref-1')).statusCode,
+      200,
+    );
     assert.equal((await readSummary(sessionA)).money_spent_cents, 6000);
     assert.equal((await readSummary(sessionB)).money_spent_cents, 10000);
 
@@ -438,22 +476,54 @@ test('billing summary includes just-committed purchases and isolates accounts', 
     });
     try {
       const dayMs = 24 * 60 * 60 * 1000;
-      const insert = (userId: string, amount: number, reason: string, cents: number | null, at: Date) =>
+      const insert = (
+        userId: string,
+        amount: number,
+        reason: string,
+        cents: number | null,
+        at: Date,
+      ) =>
         servicePool.query(
           `INSERT INTO credit_transactions (user_id, amount, amount_cents, reason, created_at)
            VALUES ($1, $2, $3, $4, $5)`,
-          [userId, amount, cents, reason, at]
+          [userId, amount, cents, reason, at],
         );
-      await insert(userA.id, -40, 'api_call', null, new Date(now.getTime() - 30 * dayMs));
-      await insert(userA.id, -400, 'api_call', null, new Date(now.getTime() - 30 * dayMs - 1));
+      await insert(
+        userA.id,
+        -40,
+        'api_call',
+        null,
+        new Date(now.getTime() - 30 * dayMs),
+      );
+      await insert(
+        userA.id,
+        -400,
+        'api_call',
+        null,
+        new Date(now.getTime() - 30 * dayMs - 1),
+      );
       await insert(userA.id, -4000, 'api_call', null, now);
-      await insert(userA.id, 10000, 'x402_topup', null, new Date(now.getTime() - dayMs));
-      await insert(userB.id, -9, 'api_call', null, new Date(now.getTime() - dayMs));
+      await insert(
+        userA.id,
+        10000,
+        'x402_topup',
+        null,
+        new Date(now.getTime() - dayMs),
+      );
+      await insert(
+        userB.id,
+        -9,
+        'api_call',
+        null,
+        new Date(now.getTime() - dayMs),
+      );
 
       const response = await fixedApp.inject({
         method: 'GET',
         url: '/v1/billing/summary?period=30d',
-        headers: { cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}` },
+        headers: {
+          cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}`,
+        },
       });
       assert.equal(response.statusCode, 200);
       assert.deepEqual(response.json(), {
@@ -472,8 +542,14 @@ test('billing summary includes just-committed purchases and isolates accounts', 
 });
 
 test('billing history shares the summary window with exact counts, stable order, and account isolation', async () => {
-  const userA = await store.createUser(`billing-history-a-${process.pid}@example.com`, null);
-  const userB = await store.createUser(`billing-history-b-${process.pid}@example.com`, null);
+  const userA = await store.createUser(
+    `billing-history-a-${process.pid}@example.com`,
+    null,
+  );
+  const userB = await store.createUser(
+    `billing-history-b-${process.pid}@example.com`,
+    null,
+  );
   const sessions = new SessionService(store);
   const sessionA = await sessions.issue({
     userId: userA.id,
@@ -485,7 +561,10 @@ test('billing history shares the summary window with exact counts, stable order,
     securityVersion: userB.securityVersion,
     signInMethod: 'password',
   });
-  const config = createTestConfig({ databaseUrl: catalogUrl, serviceDatabaseUrl: serviceUrl });
+  const config = createTestConfig({
+    databaseUrl: catalogUrl,
+    serviceDatabaseUrl: serviceUrl,
+  });
   const now = new Date();
   const dayMs = 24 * 60 * 60 * 1000;
   const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
@@ -509,15 +588,19 @@ test('billing history shares the summary window with exact counts, stable order,
     amount: number,
     reason: string,
     cents: number | null,
-    createdAt: Date
+    createdAt: Date,
   ) =>
     servicePool.query(
       `INSERT INTO credit_transactions (id, user_id, amount, amount_cents, reason, created_at)
        VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, userId, amount, cents, reason, createdAt]
+      [id, userId, amount, cents, reason, createdAt],
     );
-  const headersA = { cookie: `${sessionCookieName(config.auth)}=${sessionA.secret}` };
-  const headersB = { cookie: `${sessionCookieName(config.auth)}=${sessionB.secret}` };
+  const headersA = {
+    cookie: `${sessionCookieName(config.auth)}=${sessionA.secret}`,
+  };
+  const headersB = {
+    cookie: `${sessionCookieName(config.auth)}=${sessionB.secret}`,
+  };
   interface HistoryBody {
     period: string;
     as_of: string;
@@ -533,7 +616,10 @@ test('billing history shares the summary window with exact counts, stable order,
     total: number;
     has_more: boolean;
   }
-  const readHistory = async (headers: Record<string, string>, query: string): Promise<HistoryBody> => {
+  const readHistory = async (
+    headers: Record<string, string>,
+    query: string,
+  ): Promise<HistoryBody> => {
     const response = await fixedApp.inject({
       method: 'GET',
       url: `/v1/billing/transactions${query}`,
@@ -551,7 +637,14 @@ test('billing history shares the summary window with exact counts, stable order,
     await insert(ids.tieLow, userA.id, -10, 'api_call', null, tiedAt);
     // Inclusive 30d start; one millisecond earlier belongs only to wider windows.
     await insert(randomUUID(), userA.id, 10000, 'topup', 1000, at(-30 * dayMs));
-    await insert(randomUUID(), userA.id, 55000, 'mock_topup', 5000, at(-30 * dayMs - 1));
+    await insert(
+      randomUUID(),
+      userA.id,
+      55000,
+      'mock_topup',
+      5000,
+      at(-30 * dayMs - 1),
+    );
     await insert(randomUUID(), userB.id, 10000, 'topup', 99999, at(-1));
     await insert(randomUUID(), userB.id, -9999, 'api_call', null, tiedAt);
 
@@ -567,7 +660,7 @@ test('billing history shares the summary window with exact counts, stable order,
     // History reuses the summary cutoff and reports the exact count for the window.
     const firstPage = await readHistory(
       headersA,
-      `?period=30d&as_of=${encodeURIComponent(summaryCutoff)}&limit=2&offset=0`
+      `?period=30d&as_of=${encodeURIComponent(summaryCutoff)}&limit=2&offset=0`,
     );
     assert.equal(firstPage.period, '30d');
     assert.equal(firstPage.as_of, summaryCutoff);
@@ -575,7 +668,7 @@ test('billing history shares the summary window with exact counts, stable order,
     assert.equal(firstPage.has_more, true);
     assert.deepEqual(
       firstPage.transactions.map((row) => row.id),
-      [ids.newest, ids.tieHigh]
+      [ids.newest, ids.tieHigh],
     );
     assert.deepEqual(firstPage.transactions[0]?.amount_cents, null);
 
@@ -584,7 +677,7 @@ test('billing history shares the summary window with exact counts, stable order,
     assert.equal(secondPage.has_more, true);
     assert.deepEqual(
       secondPage.transactions.map((row) => row.id),
-      [ids.tieMiddle, ids.tieLow]
+      [ids.tieMiddle, ids.tieLow],
     );
 
     const lastPage = await readHistory(headersA, '?limit=2&offset=4');
@@ -610,7 +703,7 @@ test('billing history shares the summary window with exact counts, stable order,
     assert.equal(otherAccount.total, 2);
     assert.deepEqual(
       otherAccount.transactions.map((row) => row.reason),
-      ['topup', 'api_call']
+      ['topup', 'api_call'],
     );
     assert.equal((await readHistory(headersA, '?period=60d')).total, 6);
   } finally {

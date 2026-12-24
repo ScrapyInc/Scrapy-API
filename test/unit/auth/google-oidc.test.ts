@@ -25,7 +25,9 @@ const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
 const CLIENT_ID = 'test-google-client-id';
 const CLIENT_SECRET = 'test-google-client-secret';
 
-function baseClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function baseClaims(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
     iss: 'https://accounts.google.com',
     aud: CLIENT_ID,
@@ -51,7 +53,7 @@ function unsignedJwt(payload: Record<string, unknown>, alg = 'none'): string {
 async function expectGoogleError(
   promise: Promise<unknown>,
   statusCode: number,
-  code: string
+  code: string,
 ): Promise<HttpError> {
   let caught: unknown;
   try {
@@ -59,7 +61,10 @@ async function expectGoogleError(
   } catch (error) {
     caught = error;
   }
-  assert.ok(caught instanceof HttpError, `Expected HttpError, got ${String(caught)}`);
+  assert.ok(
+    caught instanceof HttpError,
+    `Expected HttpError, got ${String(caught)}`,
+  );
   assert.equal(caught.statusCode, statusCode);
   assert.equal(caught.code, code);
   return caught;
@@ -68,11 +73,11 @@ async function expectGoogleError(
 test('B15/B16: googleRedirectUri and buildGoogleAuthorizationUrl match the exact OAuth parameters', () => {
   assert.equal(
     googleRedirectUri('https://scrapy-dev.pages.dev'),
-    'https://scrapy-dev.pages.dev/v1/auth/google/callback'
+    'https://scrapy-dev.pages.dev/v1/auth/google/callback',
   );
   assert.equal(
     googleRedirectUri('http://localhost:5173'),
-    'http://localhost:5173/v1/auth/google/callback'
+    'http://localhost:5173/v1/auth/google/callback',
   );
   assert.throws(() => googleRedirectUri('https://scrapy-dev.pages.dev/'));
   assert.throws(() => googleRedirectUri('https://scrapy-dev.pages.dev/path'));
@@ -87,14 +92,14 @@ test('B15/B16: googleRedirectUri and buildGoogleAuthorizationUrl match the exact
       state: 's'.repeat(43),
       nonce: 'n'.repeat(43),
       codeVerifier: verifier,
-    }
+    },
   );
   const parsed = new URL(urlString);
   assert.equal(`${parsed.origin}${parsed.pathname}`, GOOGLE_AUTH_ENDPOINT);
   assert.equal(parsed.searchParams.get('client_id'), CLIENT_ID);
   assert.equal(
     parsed.searchParams.get('redirect_uri'),
-    'https://scrapy-dev.pages.dev/v1/auth/google/callback'
+    'https://scrapy-dev.pages.dev/v1/auth/google/callback',
   );
   assert.equal(parsed.searchParams.get('response_type'), 'code');
   assert.equal(parsed.searchParams.get('scope'), 'openid email profile');
@@ -102,7 +107,9 @@ test('B15/B16: googleRedirectUri and buildGoogleAuthorizationUrl match the exact
   assert.equal(parsed.searchParams.get('state'), 's'.repeat(43));
   assert.equal(parsed.searchParams.get('nonce'), 'n'.repeat(43));
   assert.equal(parsed.searchParams.get('code_challenge_method'), 'S256');
-  const expectedChallenge = createHash('sha256').update(verifier, 'utf8').digest('base64url');
+  const expectedChallenge = createHash('sha256')
+    .update(verifier, 'utf8')
+    .digest('base64url');
   assert.equal(pkceChallenge(verifier), expectedChallenge);
   assert.equal(parsed.searchParams.get('code_challenge'), expectedChallenge);
   assert.equal(parsed.searchParams.has('access_type'), false);
@@ -131,7 +138,7 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
           token_type: 'Bearer',
         });
       }) as typeof fetch,
-    }
+    },
   );
 
   const identity = await client.exchangeAndVerify({
@@ -150,7 +157,10 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
   assert.equal(form.get('code'), 'auth-code-1');
   assert.equal(form.get('client_id'), CLIENT_ID);
   assert.equal(form.get('client_secret'), CLIENT_SECRET);
-  assert.equal(form.get('redirect_uri'), 'http://localhost:5173/v1/auth/google/callback');
+  assert.equal(
+    form.get('redirect_uri'),
+    'http://localhost:5173/v1/auth/google/callback',
+  );
   assert.equal(form.get('grant_type'), 'authorization_code');
   assert.equal(form.get('code_verifier'), 'verifier-1');
 
@@ -163,7 +173,10 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
     picture: 'https://lh3.googleusercontent.com/a/avatar.png',
   });
   assert.equal(JSON.stringify(identity).includes('secret-access-token'), false);
-  assert.equal(JSON.stringify(identity).includes('secret-refresh-token'), false);
+  assert.equal(
+    JSON.stringify(identity).includes('secret-refresh-token'),
+    false,
+  );
 });
 
 test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other provider/network failures to sanitized 503 without retries', async () => {
@@ -184,18 +197,31 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   const grantErr = await expectGoogleError(
     invalidGrantClient.exchangeCode({ code: 'bad', codeVerifier: 'v' }),
     400,
-    'GOOGLE_PROOF_INVALID'
+    'GOOGLE_PROOF_INVALID',
   );
   assert.equal(grantErr.message.includes('Sensitive upstream'), false);
   assert.equal(invalidGrantCalls, 1);
 
   for (const responseFactory of [
-    () => createJsonFetchResponse(400, { error: 'invalid_client', error_description: 'secret hint' }),
-    () => createJsonFetchResponse(500, { error: 'server_error', error_description: 'stack trace' }),
-    () => createJsonFetchResponse(200, { access_token: 'only-access-no-id-token' }),
+    () =>
+      createJsonFetchResponse(400, {
+        error: 'invalid_client',
+        error_description: 'secret hint',
+      }),
+    () =>
+      createJsonFetchResponse(500, {
+        error: 'server_error',
+        error_description: 'stack trace',
+      }),
+    () =>
+      createJsonFetchResponse(200, { access_token: 'only-access-no-id-token' }),
     () => createJsonFetchResponse(200, { id_token: '   ' }),
     () => new Response('not-json', { status: 200 }),
-    () => new Response(null, { status: 302, headers: { location: 'https://evil.example' } }),
+    () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example' },
+      }),
   ]) {
     let calls = 0;
     const client = new GoogleOidcClient(config, {
@@ -208,7 +234,7 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
     const err = await expectGoogleError(
       client.exchangeCode({ code: 'c', codeVerifier: 'v' }),
       503,
-      'SERVICE_UNAVAILABLE'
+      'SERVICE_UNAVAILABLE',
     );
     assert.equal(calls, 1);
     assert.equal(err.message, 'Google sign-in is temporarily unavailable.');
@@ -225,7 +251,7 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   const netErr = await expectGoogleError(
     networkFail.exchangeCode({ code: 'c', codeVerifier: 'v' }),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
   assert.equal(networkCalls, 1);
   assert.equal(netErr.message.includes('ECONNREFUSED'), false);
@@ -245,17 +271,20 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   await expectGoogleError(
     hanging.exchangeCode({ code: 'c', codeVerifier: 'v' }),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
   assert.equal(aborted, true);
 });
 
 test('B17: verifyIdToken accepts canonical/bare Google issuer and sanitizes optional claims', async () => {
   const authority = await createGoogleTestAuthority();
-  const client = new GoogleOidcClient(createTestAuthConfig({ googleClientId: CLIENT_ID }), {
-    jwks: authority.jwks,
-    now: () => NOW,
-  });
+  const client = new GoogleOidcClient(
+    createTestAuthConfig({ googleClientId: CLIENT_ID }),
+    {
+      jwks: authority.jwks,
+      now: () => NOW,
+    },
+  );
 
   const bareIssuer = await authority.signIdToken(
     baseClaims({
@@ -264,7 +293,7 @@ test('B17: verifyIdToken accepts canonical/bare Google issuer and sanitizes opti
       email_verified: 'true',
       name: `  <b>Ada</b>\u0000 ${'x'.repeat(140)} `,
       picture: 'http://insecure.example/avatar.png',
-    })
+    }),
   );
   const identity = await client.verifyIdToken(bareIssuer, 'nonce-value-123');
   assert.equal(identity.issuer, 'https://accounts.google.com');
@@ -277,7 +306,7 @@ test('B17: verifyIdToken accepts canonical/bare Google issuer and sanitizes opti
   const oversizedPicture = await authority.signIdToken(
     baseClaims({
       picture: `https://example.com/${'a'.repeat(500)}`,
-    })
+    }),
   );
   const noPic = await client.verifyIdToken(oversizedPicture, 'nonce-value-123');
   assert.equal(noPic.picture, undefined);
@@ -291,32 +320,39 @@ test('B17: verifyIdToken rejects alg!=RS256 before JWKS and rejects bad key/issu
     return authority.jwks(protectedHeader, token);
   };
 
-  const client = new GoogleOidcClient(createTestAuthConfig({ googleClientId: CLIENT_ID }), {
-    jwks: countingJwks,
-    now: () => NOW,
-  });
+  const client = new GoogleOidcClient(
+    createTestAuthConfig({ googleClientId: CLIENT_ID }),
+    {
+      jwks: countingJwks,
+      now: () => NOW,
+    },
+  );
 
   await expectGoogleError(
     client.verifyIdToken(unsignedJwt(baseClaims(), 'none'), 'nonce-value-123'),
     400,
-    'GOOGLE_PROOF_INVALID'
+    'GOOGLE_PROOF_INVALID',
   );
   assert.equal(jwksCalls, 0);
 
   await expectGoogleError(
     client.verifyIdToken('', 'nonce-value-123'),
     400,
-    'GOOGLE_PROOF_INVALID'
+    'GOOGLE_PROOF_INVALID',
   );
   await expectGoogleError(
     client.verifyIdToken('not-a-jwt', 'nonce-value-123'),
     400,
-    'GOOGLE_PROOF_INVALID'
+    'GOOGLE_PROOF_INVALID',
   );
   assert.equal(jwksCalls, 0);
 
   const wrongKey = await authority.signWrongKeyIdToken(baseClaims());
-  await expectGoogleError(client.verifyIdToken(wrongKey, 'nonce-value-123'), 400, 'GOOGLE_PROOF_INVALID');
+  await expectGoogleError(
+    client.verifyIdToken(wrongKey, 'nonce-value-123'),
+    400,
+    'GOOGLE_PROOF_INVALID',
+  );
 
   const badClaimCases: Array<[string, Record<string, unknown>]> = [
     ['wrong issuer', { iss: 'https://evil.example' }],
@@ -337,7 +373,7 @@ test('B17: verifyIdToken rejects alg!=RS256 before JWKS and rejects bad key/issu
     await expectGoogleError(
       client.verifyIdToken(token, 'nonce-value-123'),
       400,
-      'GOOGLE_PROOF_INVALID'
+      'GOOGLE_PROOF_INVALID',
     );
     assert.ok(label.length > 0);
   }

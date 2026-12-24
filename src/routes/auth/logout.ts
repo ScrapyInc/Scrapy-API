@@ -3,8 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import type { SessionService } from '../../auth/session.ts';
 import { clearSessionCookie } from '../../auth/session-http.ts';
 import type { AuthConfig } from '../../config.ts';
-import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { setNoStore } from '../../http/credential-request.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import {
   requireRequestAuth,
   type SessionGuard,
@@ -18,7 +18,10 @@ export interface LogoutRouteDeps {
   csrf: CsrfGuard;
 }
 
-export function registerLogoutRoute(app: FastifyInstance, deps: LogoutRouteDeps): void {
+export function registerLogoutRoute(
+  app: FastifyInstance,
+  deps: LogoutRouteDeps,
+): void {
   app.post(
     '/v1/auth/logout',
     {
@@ -33,7 +36,7 @@ export function registerLogoutRoute(app: FastifyInstance, deps: LogoutRouteDeps)
       await deps.sessions.revokeCurrent(auth.session);
       appendSetCookie(reply, clearSessionCookie(deps.config));
       return reply.code(204).send();
-    }
+    },
   );
 
   app.post(
@@ -50,6 +53,6 @@ export function registerLogoutRoute(app: FastifyInstance, deps: LogoutRouteDeps)
       await deps.sessions.revokeAll(auth.user.id);
       appendSetCookie(reply, clearSessionCookie(deps.config));
       return reply.code(204).send();
-    }
+    },
   );
 }

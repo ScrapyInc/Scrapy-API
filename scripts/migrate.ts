@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { loadConfig } from '../src/config.ts';
 
@@ -13,7 +13,14 @@ async function migrate(): Promise<void> {
   const env = process.env;
   const config = loadConfig(env);
 
-  const schemaPath = join(__dirname, '..', 'src', 'db', 'service', 'schema.sql');
+  const schemaPath = join(
+    __dirname,
+    '..',
+    'src',
+    'db',
+    'service',
+    'schema.sql',
+  );
   const schema = readFileSync(schemaPath, 'utf-8');
 
   const pool = new Pool({
@@ -21,7 +28,9 @@ async function migrate(): Promise<void> {
     max: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
-    ssl: config.serviceDatabaseUrl.includes('localhost') ? undefined : { rejectUnauthorized: true },
+    ssl: config.serviceDatabaseUrl.includes('localhost')
+      ? undefined
+      : { rejectUnauthorized: true },
   });
 
   const client = await pool.connect();

@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import type { FastifyRequest } from 'fastify';
 
 import {
+  CONTEXT_TTL_MS,
+  COOKIE_SECRET_PATTERN,
+  CookieParseError,
   clearCookie,
   cookieNames,
-  CookieParseError,
-  COOKIE_SECRET_PATTERN,
-  CONTEXT_TTL_MS,
   isSecureOrigin,
   parseCookieHeader,
   readCookieSecret,
@@ -38,45 +38,81 @@ test('context cookies live for 30 minutes', () => {
 });
 
 test('parseCookieHeader reads strict cookie pairs', () => {
-  const cookies = parseCookieHeader(`scrapy-session-local=${SECRET}; theme=dark`);
+  const cookies = parseCookieHeader(
+    `scrapy-session-local=${SECRET}; theme=dark`,
+  );
   assert.equal(cookies.get('scrapy-session-local'), SECRET);
   assert.equal(cookies.get('theme'), 'dark');
 });
 
 test('parseCookieHeader rejects duplicates and malformed values', () => {
   assert.throws(
-    () => parseCookieHeader(`scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`),
-    CookieParseError
+    () =>
+      parseCookieHeader(
+        `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
+      ),
+    CookieParseError,
   );
-  assert.throws(() => parseCookieHeader('scrapy-session-local'), CookieParseError);
-  assert.throws(() => parseCookieHeader(`scrapy-session-local=${SECRET}=`), CookieParseError);
-  assert.throws(() => parseCookieHeader('broken=value with spaces'), CookieParseError);
+  assert.throws(
+    () => parseCookieHeader('scrapy-session-local'),
+    CookieParseError,
+  );
+  assert.throws(
+    () => parseCookieHeader(`scrapy-session-local=${SECRET}=`),
+    CookieParseError,
+  );
+  assert.throws(
+    () => parseCookieHeader('broken=value with spaces'),
+    CookieParseError,
+  );
 });
 
 test('readCookieSecret requires exactly one 43-character base64url value', () => {
   assert.equal(COOKIE_SECRET_PATTERN.test(SECRET), true);
-  assert.equal(readCookieSecret(requestWithCookie(`scrapy-session-local=${SECRET}`), 'scrapy-session-local'), SECRET);
-  assert.equal(readCookieSecret(requestWithCookie('scrapy-session-local=short'), 'scrapy-session-local'), null);
   assert.equal(
     readCookieSecret(
-      requestWithCookie(`scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`),
-      'scrapy-session-local'
+      requestWithCookie(`scrapy-session-local=${SECRET}`),
+      'scrapy-session-local',
     ),
-    null
+    SECRET,
   );
-  assert.equal(readCookieSecret(requestWithCookie(''), 'scrapy-session-local'), null);
+  assert.equal(
+    readCookieSecret(
+      requestWithCookie('scrapy-session-local=short'),
+      'scrapy-session-local',
+    ),
+    null,
+  );
+  assert.equal(
+    readCookieSecret(
+      requestWithCookie(
+        `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
+      ),
+      'scrapy-session-local',
+    ),
+    null,
+  );
+  assert.equal(
+    readCookieSecret(requestWithCookie(''), 'scrapy-session-local'),
+    null,
+  );
 });
 
 test('serializeCookie sets the shared attributes and optional security flags', () => {
   const expires = new Date('2026-12-09T12:00:00.000Z');
-  const local = serializeCookie('scrapy-session-local', SECRET, { secure: false, expires });
+  const local = serializeCookie('scrapy-session-local', SECRET, {
+    secure: false,
+    expires,
+  });
   assert.match(local, /^scrapy-session-local=[A-Za-z0-9_-]{43}; Path=\/; /);
   assert.match(local, /Expires=Wed, 09 Dec 2026 12:00:00 GMT/);
   assert.match(local, /HttpOnly/);
   assert.match(local, /SameSite=Lax/);
   assert.doesNotMatch(local, /Secure|Domain|Max-Age/);
 
-  const secure = serializeCookie('__Host-scrapy-session', SECRET, { secure: true });
+  const secure = serializeCookie('__Host-scrapy-session', SECRET, {
+    secure: true,
+  });
   assert.match(secure, /Secure$/);
 });
 
@@ -84,6 +120,6 @@ test('clearCookie expires the cookie with the same attributes', () => {
   const cleared = clearCookie('__Host-scrapy-context', true);
   assert.equal(
     cleared,
-    '__Host-scrapy-context=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax; Secure'
+    '__Host-scrapy-context=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax; Secure',
   );
 });

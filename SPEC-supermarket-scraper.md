@@ -13,18 +13,18 @@ Launch consumer: Neuton's backend only. Refresh and status endpoints are not gat
 
 Chain IDs are stable public identifiers:
 
-| ID | Chain |
-|---|---|
-| shufersal | Shufersal |
-| carrefour | Carrefour |
-| rami-levy | Rami Levy |
-| yochananof | Yochananof |
-| osher-ad | Osher Ad |
-| victory | Victory |
+| ID              | Chain           |
+| --------------- | --------------- |
+| shufersal       | Shufersal       |
+| carrefour       | Carrefour       |
+| rami-levy       | Rami Levy       |
+| yochananof      | Yochananof      |
+| osher-ad        | Osher Ad        |
+| victory         | Victory         |
 | mahsanei-hashuk | Mahsanei HaShuk |
-| hatzi-hinam | Hatzi Hinam |
-| tiv-taam | Tiv Taam |
-| keshet-teamim | Keshet Teamim |
+| hatzi-hinam     | Hatzi Hinam     |
+| tiv-taam        | Tiv Taam        |
+| keshet-teamim   | Keshet Teamim   |
 
 Every daily run randomly selects three distinct branches per chain anew. Use latest available PriceFull files only. No deltas, promotions, price history, raw-file retention, or branch-price persistence. Store one current row per product per chain, with its sampled arithmetic mean in `price`. Re-randomization may change an estimate without any underlying branch price change.
 
@@ -89,25 +89,25 @@ For descriptive name/manufacturer differences on otherwise compatible items, sel
 
 Audit of current Neuton consumers (2026-10-30): `Neuton-Back/src/lib/supermarket/prices.ts` reads ItemCode/ItemName/ManufactureName for scoring and exact enrichment; `conversion.ts` reads UnitQty and Quantity for unit/amount conversion; `productConversion.ts` validates ItemPrice, Quantity, ItemCode, and ItemName, then derives a base-unit cost; `recipePriceFallback.ts` reads the same fields plus chain/score for selection and stable ties. `recipeBarcodePrice.ts` uses that conversion path. No current business consumer was found for the other XML fields beyond parsing them into the typed result. Parsing/type membership alone does not make a field necessary to persist.
 
-| XML field | Required storage / treatment | Current Neuton use |
-|---|---|---|
-| ItemCode | `item_code` text; preserve leading zeros | Exact lookup, scoring, SKU persistence and stable tie |
-| ItemName | `name` text, trimmed without destructive rewriting; normalized copy separately | Search, enrichment, ingredient/product name |
-| ManufactureName | `manufacturer` nullable text | Manufacturer scoring bonus |
-| ItemPrice | `price` numeric: sampled mean, never arbitrary representative price | Package-price input to base-unit cost calculation |
-| UnitQty | `source_unit_qty` text from the selected compatible observation | Unit recognition in setUnitsData; do not substitute UnitOfMeasure |
-| Quantity | `source_quantity` positive numeric from that SAME observation | Package amount; pairs with source_unit_qty |
-| PriceUpdateTime | `item_price_updated_at` nullable timestamptz from selected metadata observation | Not currently consumed; preserve item change time separately from catalog freshness |
-| bIsWeighted | `is_weighted` boolean; validate during reconciliation | Ingestion safety; not currently read by Neuton conversion |
-| UnitOfMeasure | Parse transiently as declared comparison-price basis; optionally derive API value from canonical units | Not currently consumed; not the package unit field |
-| UnitOfMeasurePrice | Do not store raw branch value; derive from average when its basis is known | Not currently consumed |
-| QtyInPackage | Parse transiently for package-identity checks where its provider semantics are verified; 0 is not a zero-size package | Not currently consumed |
-| ItemType | Parse transiently to distinguish publisher item-code semantics where verified | Not currently consumed directly |
-| ManufactureCountry | Not persisted in v1 | Parsed only |
-| ManufactureItemDescription | Not persisted in v1; do not substitute silently for ItemName | Parsed only |
-| LastSaleDateTime | Not persisted; never a freshness timestamp | Parsed only, branch-specific |
-| AllowDiscount | Not persisted; never assert chain-average discount eligibility | Parsed only |
-| ItemStatus | Interpret transiently only using verified provider semantics; empty means unknown | Parsed only; never infer unavailable from an empty tag |
+| XML field                  | Required storage / treatment                                                                                          | Current Neuton use                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| ItemCode                   | `item_code` text; preserve leading zeros                                                                              | Exact lookup, scoring, SKU persistence and stable tie                               |
+| ItemName                   | `name` text, trimmed without destructive rewriting; normalized copy separately                                        | Search, enrichment, ingredient/product name                                         |
+| ManufactureName            | `manufacturer` nullable text                                                                                          | Manufacturer scoring bonus                                                          |
+| ItemPrice                  | `price` numeric: sampled mean, never arbitrary representative price                                                   | Package-price input to base-unit cost calculation                                   |
+| UnitQty                    | `source_unit_qty` text from the selected compatible observation                                                       | Unit recognition in setUnitsData; do not substitute UnitOfMeasure                   |
+| Quantity                   | `source_quantity` positive numeric from that SAME observation                                                         | Package amount; pairs with source_unit_qty                                          |
+| PriceUpdateTime            | `item_price_updated_at` nullable timestamptz from selected metadata observation                                       | Not currently consumed; preserve item change time separately from catalog freshness |
+| bIsWeighted                | `is_weighted` boolean; validate during reconciliation                                                                 | Ingestion safety; not currently read by Neuton conversion                           |
+| UnitOfMeasure              | Parse transiently as declared comparison-price basis; optionally derive API value from canonical units                | Not currently consumed; not the package unit field                                  |
+| UnitOfMeasurePrice         | Do not store raw branch value; derive from average when its basis is known                                            | Not currently consumed                                                              |
+| QtyInPackage               | Parse transiently for package-identity checks where its provider semantics are verified; 0 is not a zero-size package | Not currently consumed                                                              |
+| ItemType                   | Parse transiently to distinguish publisher item-code semantics where verified                                         | Not currently consumed directly                                                     |
+| ManufactureCountry         | Not persisted in v1                                                                                                   | Parsed only                                                                         |
+| ManufactureItemDescription | Not persisted in v1; do not substitute silently for ItemName                                                          | Parsed only                                                                         |
+| LastSaleDateTime           | Not persisted; never a freshness timestamp                                                                            | Parsed only, branch-specific                                                        |
+| AllowDiscount              | Not persisted; never assert chain-average discount eligibility                                                        | Parsed only                                                                         |
+| ItemStatus                 | Interpret transiently only using verified provider semantics; empty means unknown                                     | Parsed only; never infer unavailable from an empty tag                              |
 
 Persist BOTH normalized `package_quantity`/`package_unit` and the coherent selected `source_quantity`/`source_unit_qty` pair. These are explicit columns, not unspecified JSON. For example, a 1 litre and a 1000 millilitre observation can be compatible, but returning Quantity=1 with UnitQty=millilitre would be wrong. Select both source fields from the same observation and test their base-unit amount against the normalized package amount. Other compatibility metadata may contain only bounded ingestion-required normalized attributes, not copies of all source fields.
 
@@ -119,14 +119,14 @@ PriceUpdateTime in the example is May while LastSaleDateTime is October. Neither
 
 Use migrations, not dashboard-only manual edits. Tables in a private application schema; no anonymous/browser access. This version uses one `DATABASE_URL` and does not create separate search, control, or ingestion database roles. The database URL remains server-side.
 
-| Table | Required columns / constraints |
-|---|---|
-| chains | id text PK, display_name, enabled, current_run_id nullable, catalog_updated_at nullable, source_updated_at nullable, product_count default 0 |
-| products | chain_id FK, item_code text, name, manufacturer nullable, currency='ILS', price numeric(14,4)>0, package_quantity numeric nullable, package_unit text nullable, source_quantity numeric nullable, source_unit_qty text nullable, item_price_updated_at timestamptz nullable, is_weighted bool, sample_count int 1..3, source_updated_at, newest_source_updated_at, updated_at, run_id, normalized_name, name_tokens text[], compatibility_metadata jsonb; PK(chain_id,item_code) |
-| refresh_runs | id UUID PK, origin SCHEDULED/MANUAL, status PENDING/RUNNING/SUCCEEDED/PARTIAL_FAILED/FAILED, requested_chains text[], created_at, started_at nullable, finished_at nullable, github_run_id nullable, dispatch_state, error_code nullable |
-| refresh_run_chains | PK(run_id,chain_id), status PENDING/RUNNING/SUCCEEDED/FAILED, attempt_count, successful_branch_count, sampled_branch_ids jsonb, product_count, invalid_row_count, conflict_count, source_updated_at nullable, error_code/message nullable, started_at/finished_at |
-| chain_leases | chain_id PK, run_id, owner_token UUID, expires_at, heartbeat_at |
-| schedule_claims | local_date date PK, run_id; ensures one scheduled run per Israel-local day |
+| Table              | Required columns / constraints                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| chains             | id text PK, display_name, enabled, current_run_id nullable, catalog_updated_at nullable, source_updated_at nullable, product_count default 0                                                                                                                                                                                                                                                                                                                                     |
+| products           | chain_id FK, item_code text, name, manufacturer nullable, currency='ILS', price numeric(14,4)>0, package_quantity numeric nullable, package_unit text nullable, source_quantity numeric nullable, source_unit_qty text nullable, item_price_updated_at timestamptz nullable, is_weighted bool, sample_count int 1..3, source_updated_at, newest_source_updated_at, updated_at, run_id, normalized_name, name_tokens text[], compatibility_metadata jsonb; PK(chain_id,item_code) |
+| refresh_runs       | id UUID PK, origin SCHEDULED/MANUAL, status PENDING/RUNNING/SUCCEEDED/PARTIAL_FAILED/FAILED, requested_chains text[], created_at, started_at nullable, finished_at nullable, github_run_id nullable, dispatch_state, error_code nullable                                                                                                                                                                                                                                         |
+| refresh_run_chains | PK(run_id,chain_id), status PENDING/RUNNING/SUCCEEDED/FAILED, attempt_count, successful_branch_count, sampled_branch_ids jsonb, product_count, invalid_row_count, conflict_count, source_updated_at nullable, error_code/message nullable, started_at/finished_at                                                                                                                                                                                                                |
+| chain_leases       | chain_id PK, run_id, owner_token UUID, expires_at, heartbeat_at                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| schedule_claims    | local_date date PK, run_id; ensures one scheduled run per Israel-local day                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Compatibility metadata is a bounded set of fields needed by the existing Neuton response adapter, not raw XML or branch observation history. The API spec defines that adapter. Product rows hold current state only. Operational runs/branch IDs may be retained 30 days, then pruned; never remove an active run.
 
@@ -149,6 +149,7 @@ Schedule: target 06:00 Asia/Jerusalem, not a fixed UTC hour. Implement two UTC c
 ## 9. Project layout, commands, and style
 
 Future layout:
+
 ```
 services/ingestor/src/ingestor/{cli,providers,selection,parsing,aggregation,repository,runs}.py
 services/ingestor/tests/{unit,integration,fixtures}/
@@ -159,6 +160,7 @@ contracts/fixtures/
 ```
 
 Commands to implement, run from repository root (these do not exist yet):
+
 ```
 python -m pip install -e "./services/ingestor[dev]"
 python -m pytest services/ingestor/tests
@@ -170,6 +172,7 @@ python -m ingestor.cli probe --chains shufersal,carrefour,rami-levy --max-branch
 ```
 
 Explicit typed Python, snake_case internally, small provider adapters, context-managed connections, structured JSON logs. Example style:
+
 ```python
 def average_price(prices: list[Decimal]) -> Decimal:
     if not prices or any(price <= 0 for price in prices):

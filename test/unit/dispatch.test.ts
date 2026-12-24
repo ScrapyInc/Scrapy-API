@@ -16,8 +16,16 @@ function config(): AppConfig {
 }
 
 test('dispatch treats HTTP success, HTTP rejection, and network failure differently', async () => {
-  const acknowledged = await dispatchWorkflow(config(), 'run-1', async () => new Response(null, { status: 204 }));
-  const rejected = await dispatchWorkflow(config(), 'run-1', async () => new Response('missing', { status: 404 }));
+  const acknowledged = await dispatchWorkflow(
+    config(),
+    'run-1',
+    async () => new Response(null, { status: 204 }),
+  );
+  const rejected = await dispatchWorkflow(
+    config(),
+    'run-1',
+    async () => new Response('missing', { status: 404 }),
+  );
   const uncertain = await dispatchWorkflow(config(), 'run-1', async () => {
     throw new Error('timeout');
   });

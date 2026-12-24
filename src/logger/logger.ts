@@ -1,5 +1,12 @@
 import { sanitizeMeta } from './redact.ts';
-import type { LogContext, LogFn, Logger, LogLevel, LogMeta, Transport } from './types.ts';
+import type {
+  LogContext,
+  LogFn,
+  Logger,
+  LogLevel,
+  LogMeta,
+  Transport,
+} from './types.ts';
 
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 10,
@@ -64,11 +71,21 @@ export function normalizeArgs(first: unknown, second: unknown): NormalizedArgs {
     };
   }
   return {
-    message: typeof first === 'string' ? first : typeof second === 'string' ? second : undefined,
+    message:
+      typeof first === 'string'
+        ? first
+        : typeof second === 'string'
+          ? second
+          : undefined,
     meta: isMeta(first) ? first : isMeta(second) ? second : {},
   };
 }
 
 function isMeta(value: unknown): value is LogMeta {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Error);
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof Error)
+  );
 }

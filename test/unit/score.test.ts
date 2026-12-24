@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { acceptsScore, normalizeQuery, scoreMatch, SEARCH_MIN_SCORE, tokenize } from '../../src/search/score.ts';
+import {
+  acceptsScore,
+  normalizeQuery,
+  SEARCH_MIN_SCORE,
+  scoreMatch,
+  tokenize,
+} from '../../src/search/score.ts';
 
 interface NormalizationFixture {
   vectors: Array<{ text: string; normalized: string; tokens: string[] }>;
@@ -11,7 +17,9 @@ interface NormalizationFixture {
 
 const fixture = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL('../../contracts/fixtures/normalization.json', import.meta.url)),
+    fileURLToPath(
+      new URL('../../contracts/fixtures/normalization.json', import.meta.url),
+    ),
     'utf8',
   ),
 ) as NormalizationFixture;
@@ -36,7 +44,10 @@ test('exact barcode and exact name keep their fixed scores', () => {
 
 test('hebrew punctuation, manufacturer overlap, and the length penalty stay fixed', () => {
   // 3500 / ln(4) = 2524.665, Math.round -> 2525
-  assert.equal(scoreMatch('רוטב טבסקו 60 מ"ל', '11210000094', '', 'טבסקו'), 2525);
+  assert.equal(
+    scoreMatch('רוטב טבסקו 60 מ"ל', '11210000094', '', 'טבסקו'),
+    2525,
+  );
   // 5050 / ln(3) = 4596.70, Math.round -> 4597
   assert.equal(scoreMatch('רוטב טבסקו', '1', 'טבסקו', 'טבסקו'), 4597);
   // 7000 / ln(3) = 6371.68, Math.round -> 6372
@@ -54,5 +65,8 @@ test('the acceptance threshold is strict', () => {
   assert.equal(SEARCH_MIN_SCORE, 2500);
   assert.equal(acceptsScore(2500), false);
   assert.equal(acceptsScore(2501), true);
-  assert.equal(acceptsScore(scoreMatch('רוטב טבסקו 60 מ"ל', '11210000094', '', 'טבסקו')), true);
+  assert.equal(
+    acceptsScore(scoreMatch('רוטב טבסקו 60 מ"ל', '11210000094', '', 'טבסקו')),
+    true,
+  );
 });

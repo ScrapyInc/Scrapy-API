@@ -1,4 +1,7 @@
-import type { PaddleEnvironment, PaddleProviderStatus } from '../db/service/types.ts';
+import type {
+  PaddleEnvironment,
+  PaddleProviderStatus,
+} from '../db/service/types.ts';
 
 const origins: Record<PaddleEnvironment, string> = {
   sandbox: 'https://sandbox-api.paddle.com',
@@ -22,15 +25,24 @@ export interface PaddleSubscription {
   status: PaddleProviderStatus;
   items: PaddleItem[];
   current_billing_period: PaddleBillingPeriod | null;
-  scheduled_change: { action: 'cancel' | 'pause' | 'resume'; effective_at: string } | null;
+  scheduled_change: {
+    action: 'cancel' | 'pause' | 'resume';
+    effective_at: string;
+  } | null;
   canceled_at: string | null;
   next_billed_at: string | null;
   custom_data: Record<string, unknown> | null;
 }
 
-export type PaddleTransactionStatus = 'draft' | 'ready' | 'billed' | 'paid' | 'completed' | 'canceled' | 'past_due';
-export type PaddleTransactionOrigin = 'api' | 'web' | 'subscription_charge' | 'subscription_payment_method_change'
-  | 'subscription_recurring' | 'subscription_update';
+export type PaddleTransactionStatus =
+  'draft' | 'ready' | 'billed' | 'paid' | 'completed' | 'canceled' | 'past_due';
+export type PaddleTransactionOrigin =
+  | 'api'
+  | 'web'
+  | 'subscription_charge'
+  | 'subscription_payment_method_change'
+  | 'subscription_recurring'
+  | 'subscription_update';
 
 export interface PaddleTransaction {
   id: string;
@@ -67,15 +79,21 @@ interface CreateTransaction {
 
 export interface PaddleSubscriptionUpdate {
   items?: PaddlePriceItem[];
-  proration_billing_mode?: 'prorated_immediately' | 'full_immediately' | 'prorated_next_billing_period'
-    | 'full_next_billing_period' | 'do_not_bill';
+  proration_billing_mode?:
+    | 'prorated_immediately'
+    | 'full_immediately'
+    | 'prorated_next_billing_period'
+    | 'full_next_billing_period'
+    | 'do_not_bill';
   on_payment_failure?: 'prevent_change' | 'apply_change';
   scheduled_change?: null;
   custom_data?: Record<string, unknown> | null;
 }
 
 interface PaddlePreviewTransaction {
-  details: { totals: { balance: string; grand_total: string; currency_code: string } };
+  details: {
+    totals: { balance: string; grand_total: string; currency_code: string };
+  };
 }
 
 interface PaddleSubscriptionPreview {
@@ -90,7 +108,11 @@ interface PaddlePortalSession {
   customer_id: string;
   urls: {
     general: { overview: string };
-    subscriptions?: { id: string; update_subscription_payment_method?: string; cancel_subscription: string }[];
+    subscriptions?: {
+      id: string;
+      update_subscription_payment_method?: string;
+      cancel_subscription: string;
+    }[];
   };
 }
 
@@ -114,7 +136,11 @@ export class PaddleHttpError extends Error {
 }
 
 function resourcePath(resource: string, id: string, prefix: string): string {
-  if (!id.startsWith(prefix) || !/^[a-z0-9_]+$/.test(id) || id.length === prefix.length) {
+  if (
+    !id.startsWith(prefix) ||
+    !/^[a-z0-9_]+$/.test(id) ||
+    id.length === prefix.length
+  ) {
     throw new Error('Invalid Paddle resource ID');
   }
   return `/${resource}/${id}`;
@@ -123,14 +149,24 @@ function resourcePath(resource: string, id: string, prefix: string): string {
 export function createPaddleHttpClient(
   environment: PaddleEnvironment,
   apiKey: string,
-  { fetch: send = globalThis.fetch, timeoutMs = 7000 }: { fetch?: typeof fetch; timeoutMs?: number } = {},
+  {
+    fetch: send = globalThis.fetch,
+    timeoutMs = 7000,
+  }: { fetch?: typeof fetch; timeoutMs?: number } = {},
 ) {
   const origin = origins[environment];
-  if (!origin || !apiKey.trim()) throw new Error('Invalid Paddle HTTP configuration');
+  if (!origin || !apiKey.trim())
+    throw new Error('Invalid Paddle HTTP configuration');
 
   async function request(
-    path: string, method: 'GET' | 'POST' | 'PATCH', body?: object, query?: URLSearchParams,
-  ): Promise<{ data: unknown; meta?: { pagination?: { has_more?: boolean; next?: string } } }> {
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH',
+    body?: object,
+    query?: URLSearchParams,
+  ): Promise<{
+    data: unknown;
+    meta?: { pagination?: { has_more?: boolean; next?: string } };
+  }> {
     const url = new URL(path, origin);
     if (query) url.search = query.toString();
     const signal = AbortSignal.timeout(timeoutMs);
@@ -148,7 +184,11 @@ export function createPaddleHttpClient(
         signal,
       });
     } catch {
-      throw new Error(signal.aborted ? 'Paddle request timed out' : 'Paddle request could not be sent');
+      throw new Error(
+        signal.aborted
+          ? 'Paddle request timed out'
+          : 'Paddle request could not be sent',
+      );
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -158,42 +198,75 @@ export function createPaddleHttpClient(
     try {
       envelope = await response.json();
     } catch {
-      throw new Error(signal.aborted ? 'Paddle request timed out' : 'Invalid Paddle response');
+      throw new Error(
+        signal.aborted ? 'Paddle request timed out' : 'Invalid Paddle response',
+      );
     }
-    if (typeof envelope !== 'object' || envelope === null || !('data' in envelope)) {
+    if (
+      typeof envelope !== 'object' ||
+      envelope === null ||
+      !('data' in envelope)
+    ) {
       throw new Error('Invalid Paddle response');
     }
     return envelope;
   }
 
-  async function one<T>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: object): Promise<T> {
+  async function one<T>(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH' = 'GET',
+    body?: object,
+  ): Promise<T> {
     const { data } = await request(path, method, body);
-    if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('Invalid Paddle response');
+    if (typeof data !== 'object' || data === null || Array.isArray(data))
+      throw new Error('Invalid Paddle response');
     return data as T;
   }
 
   return {
     environment,
-    getSubscription: (id: string) => one<PaddleSubscription>(resourcePath('subscriptions', id, 'sub_')),
-    async listSubscriptionsByCustomer(customerId: string): Promise<PaddleSubscription[]> {
-      const query = new URLSearchParams({ customer_id: customerId, order_by: 'id[DESC]', per_page: '50' });
+    getSubscription: (id: string) =>
+      one<PaddleSubscription>(resourcePath('subscriptions', id, 'sub_')),
+    async listSubscriptionsByCustomer(
+      customerId: string,
+    ): Promise<PaddleSubscription[]> {
+      const query = new URLSearchParams({
+        customer_id: customerId,
+        order_by: 'id[DESC]',
+        per_page: '50',
+      });
       const subscriptions: PaddleSubscription[] = [];
       const cursors = new Set<string>();
       for (;;) {
-        const { data, meta } = await request('/subscriptions', 'GET', undefined, query);
+        const { data, meta } = await request(
+          '/subscriptions',
+          'GET',
+          undefined,
+          query,
+        );
         if (!Array.isArray(data)) throw new Error('Invalid Paddle response');
-        subscriptions.push(...data as PaddleSubscription[]);
+        subscriptions.push(...(data as PaddleSubscription[]));
         if (!meta?.pagination?.has_more) return subscriptions;
         const next = meta.pagination.next;
-        const cursor = typeof next === 'string' ? URL.parse(next)?.searchParams.get('after') : null;
-        if (!cursor || cursors.has(cursor)) throw new Error('Invalid Paddle pagination');
+        const cursor =
+          typeof next === 'string'
+            ? URL.parse(next)?.searchParams.get('after')
+            : null;
+        if (!cursor || cursors.has(cursor))
+          throw new Error('Invalid Paddle pagination');
         cursors.add(cursor);
         query.set('after', cursor);
       }
     },
-    getTransaction: (id: string) => one<PaddleTransaction>(resourcePath('transactions', id, 'txn_')),
-    async listTransactions(filters: TransactionFilters): Promise<PaddleTransaction[]> {
-      const query = new URLSearchParams({ order_by: 'id[DESC]', per_page: '30' });
+    getTransaction: (id: string) =>
+      one<PaddleTransaction>(resourcePath('transactions', id, 'txn_')),
+    async listTransactions(
+      filters: TransactionFilters,
+    ): Promise<PaddleTransaction[]> {
+      const query = new URLSearchParams({
+        order_by: 'id[DESC]',
+        per_page: '30',
+      });
       for (const [key, value] of Object.entries(filters)) {
         if (value !== undefined) query.set(key, String(value));
       }
@@ -201,20 +274,43 @@ export function createPaddleHttpClient(
       if (!Array.isArray(data)) throw new Error('Invalid Paddle response');
       return data as PaddleTransaction[];
     },
-    createCustomer: (body: { email: string; custom_data?: Record<string, unknown> }) =>
-      one<PaddleCustomer>('/customers', 'POST', body),
-    getCustomer: (id: string) => one<PaddleCustomer>(resourcePath('customers', id, 'ctm_')),
-    createTransaction: (body: CreateTransaction) => one<PaddleTransaction>('/transactions', 'POST', body),
+    createCustomer: (body: {
+      email: string;
+      custom_data?: Record<string, unknown>;
+    }) => one<PaddleCustomer>('/customers', 'POST', body),
+    getCustomer: (id: string) =>
+      one<PaddleCustomer>(resourcePath('customers', id, 'ctm_')),
+    createTransaction: (body: CreateTransaction) =>
+      one<PaddleTransaction>('/transactions', 'POST', body),
     previewSubscriptionUpdate: (id: string, body: PaddleSubscriptionUpdate) =>
-      one<PaddleSubscriptionPreview>(`${resourcePath('subscriptions', id, 'sub_')}/preview`, 'PATCH', body),
+      one<PaddleSubscriptionPreview>(
+        `${resourcePath('subscriptions', id, 'sub_')}/preview`,
+        'PATCH',
+        body,
+      ),
     updateSubscription: (id: string, body: PaddleSubscriptionUpdate) =>
-      one<PaddleSubscription>(resourcePath('subscriptions', id, 'sub_'), 'PATCH', body),
-    cancelSubscription: (id: string, body: { effective_from: 'immediately' | 'next_billing_period' }) =>
-      one<PaddleSubscription>(`${resourcePath('subscriptions', id, 'sub_')}/cancel`, 'POST', body),
+      one<PaddleSubscription>(
+        resourcePath('subscriptions', id, 'sub_'),
+        'PATCH',
+        body,
+      ),
+    cancelSubscription: (
+      id: string,
+      body: { effective_from: 'immediately' | 'next_billing_period' },
+    ) =>
+      one<PaddleSubscription>(
+        `${resourcePath('subscriptions', id, 'sub_')}/cancel`,
+        'POST',
+        body,
+      ),
     createCustomerPortalSession: (id: string, subscriptionIds?: string[]) =>
-      one<PaddlePortalSession>(`${resourcePath('customers', id, 'ctm_')}/portal-sessions`, 'POST', {
-        subscription_ids: subscriptionIds,
-      }),
+      one<PaddlePortalSession>(
+        `${resourcePath('customers', id, 'ctm_')}/portal-sessions`,
+        'POST',
+        {
+          subscription_ids: subscriptionIds,
+        },
+      ),
   };
 }
 

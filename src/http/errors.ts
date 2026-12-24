@@ -76,7 +76,9 @@ export function mapError(error: unknown): MappedError {
       code: error.code,
       message: error.message,
       ...(error.details ? { details: error.details } : {}),
-      ...(error instanceof UnsupportedCountryError ? { supportedCountries: error.supportedCountries } : {}),
+      ...(error instanceof UnsupportedCountryError
+        ? { supportedCountries: error.supportedCountries }
+        : {}),
       ...(error.retryAfterSeconds !== undefined
         ? { retryAfterSeconds: error.retryAfterSeconds }
         : {}),
@@ -84,21 +86,30 @@ export function mapError(error: unknown): MappedError {
   }
 
   const thrown = isRecord(error) ? (error as ThrownHttpError) : {};
-  if (thrown.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || thrown.statusCode === 413) {
+  if (
+    thrown.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ||
+    thrown.statusCode === 413
+  ) {
     return {
       statusCode: 413,
       code: 'PAYLOAD_TOO_LARGE',
       message: 'Request body too large',
     };
   }
-  if (thrown.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || thrown.statusCode === 415) {
+  if (
+    thrown.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' ||
+    thrown.statusCode === 415
+  ) {
     return {
       statusCode: 415,
       code: 'UNSUPPORTED_MEDIA_TYPE',
       message: 'Expected uncompressed UTF-8 JSON',
     };
   }
-  if (thrown.code === 'FST_ERR_CTP_INVALID_JSON' || thrown.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
+  if (
+    thrown.code === 'FST_ERR_CTP_INVALID_JSON' ||
+    thrown.code === 'FST_ERR_CTP_INVALID_JSON_BODY'
+  ) {
     return {
       statusCode: 400,
       code: 'VALIDATION_ERROR',
@@ -106,7 +117,9 @@ export function mapError(error: unknown): MappedError {
     };
   }
   if (Array.isArray(thrown.validation)) {
-    const details = thrown.validation.map((issue) => ({ path: validationPath(issue) }));
+    const details = thrown.validation.map((issue) => ({
+      path: validationPath(issue),
+    }));
     const first = thrown.validation[0]?.message;
     return {
       statusCode: 400,
@@ -118,36 +131,69 @@ export function mapError(error: unknown): MappedError {
 
   const status = thrown.statusCode;
   if (status === 400) {
-    return { statusCode: 400, code: 'VALIDATION_ERROR', message: 'Invalid request' };
+    return {
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Invalid request',
+    };
   }
   if (status === 401) {
-    return { statusCode: 401, code: 'UNAUTHORIZED', message: 'Missing or invalid credential' };
+    return {
+      statusCode: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Missing or invalid credential',
+    };
   }
   if (status === 403) {
-    return { statusCode: 403, code: 'FORBIDDEN', message: 'Credential is not allowed for this route' };
+    return {
+      statusCode: 403,
+      code: 'FORBIDDEN',
+      message: 'Credential is not allowed for this route',
+    };
   }
   if (status === 404) {
     return { statusCode: 404, code: 'NOT_FOUND', message: 'Not found' };
   }
   if (status === 409) {
-    return { statusCode: 409, code: 'CONFLICT', message: 'Request conflicts with an active refresh' };
+    return {
+      statusCode: 409,
+      code: 'CONFLICT',
+      message: 'Request conflicts with an active refresh',
+    };
   }
   if (status === 429) {
-    return { statusCode: 429, code: 'RATE_LIMITED', message: 'Rate limit exceeded' };
+    return {
+      statusCode: 429,
+      code: 'RATE_LIMITED',
+      message: 'Rate limit exceeded',
+    };
   }
   if (status === 503) {
-    return { statusCode: 503, code: 'UNAVAILABLE', message: 'Service unavailable' };
+    return {
+      statusCode: 503,
+      code: 'UNAVAILABLE',
+      message: 'Service unavailable',
+    };
   }
-  return { statusCode: 500, code: 'INTERNAL_ERROR', message: 'Unexpected failure' };
+  return {
+    statusCode: 500,
+    code: 'INTERNAL_ERROR',
+    message: 'Unexpected failure',
+  };
 }
 
-export function errorBody(mapped: MappedError, requestId: string): ErrorResponseBody {
+export function errorBody(
+  mapped: MappedError,
+  requestId: string,
+): ErrorResponseBody {
   return {
     error: {
       code: mapped.code,
       message: mapped.message,
       ...(mapped.details ? { details: mapped.details } : {}),
-      ...(mapped.supportedCountries ? { supportedCountries: mapped.supportedCountries } : {}),
+      ...(mapped.supportedCountries
+        ? { supportedCountries: mapped.supportedCountries }
+        : {}),
     },
     requestId,
   };

@@ -7,10 +7,17 @@ import { csrfProof } from '../../../src/auth/csrf.ts';
 import { hashPassword, verifyPassword } from '../../../src/auth/password.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
-import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import { FakeAuthStore } from './fake-store.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
@@ -60,11 +67,13 @@ interface Harness {
   store: FakeAuthStore;
 }
 
-async function harness(options: {
-  origin?: string;
-  redis?: RedisInstance;
-  store?: FakeAuthStore;
-} = {}): Promise<Harness> {
+async function harness(
+  options: {
+    origin?: string;
+    redis?: RedisInstance;
+    store?: FakeAuthStore;
+  } = {},
+): Promise<Harness> {
   const origin = options.origin ?? LOCAL_ORIGIN;
   const store = options.store ?? new FakeAuthStore();
   const app = buildApp({
@@ -89,7 +98,7 @@ function seedSession(
   store: FakeAuthStore,
   user: User,
   secret: string,
-  overrides: Partial<UserSession> = {}
+  overrides: Partial<UserSession> = {},
 ): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: nextSessionId(),
@@ -103,12 +112,18 @@ function seedSession(
 }
 
 function cookieName(origin = LOCAL_ORIGIN): string {
-  return origin.startsWith('https://') ? '__Host-scrapy-session' : 'scrapy-session-local';
+  return origin.startsWith('https://')
+    ? '__Host-scrapy-session'
+    : 'scrapy-session-local';
 }
 
 function authHeaders(
   secret: string,
-  options: { origin?: string; appOrigin?: string; headers?: Record<string, string> } = {}
+  options: {
+    origin?: string;
+    appOrigin?: string;
+    headers?: Record<string, string>;
+  } = {},
 ): Record<string, string> {
   const origin = options.origin ?? LOCAL_ORIGIN;
   const appOrigin = options.appOrigin ?? LOCAL_ORIGIN;
@@ -123,7 +138,7 @@ function authHeaders(
 
 function sessionCookieValue(
   response: { headers: Record<string, unknown> },
-  origin = LOCAL_ORIGIN
+  origin = LOCAL_ORIGIN,
 ): string {
   const raw = String(response.headers['set-cookie']);
   const prefix = cookieName(origin).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -136,7 +151,7 @@ async function signinWithPassword(
   app: FastifyInstance,
   email: string,
   password: string,
-  origin = LOCAL_ORIGIN
+  origin = LOCAL_ORIGIN,
 ) {
   const csrf = await app.inject({
     method: 'POST',
@@ -160,11 +175,16 @@ async function signinWithPassword(
 
 test('B24: Google-only account adds first password, keeps sessions/version, and blocks repeats', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'google@example.com', passwordHash: null });
+  const user = store.addUser({
+    email: 'google@example.com',
+    passwordHash: null,
+  });
   store.googleLinked.add(user.id);
   const firstSecret = 'a'.repeat(43);
   const secondSecret = 'b'.repeat(43);
-  const firstSession = seedSession(store, user, firstSecret, { signInMethod: 'google' });
+  const firstSession = seedSession(store, user, firstSecret, {
+    signInMethod: 'google',
+  });
   seedSession(store, user, secondSecret, { signInMethod: 'google' });
 
   const exactPassword = '  first exact password  ';
@@ -183,7 +203,10 @@ test('B24: Google-only account adds first password, keeps sessions/version, and 
   assert.equal(user.securityVersion, 0);
   assert.match(user.passwordHash ?? '', /^\$argon2id\$v=19\$m=19456,t=3,p=1\$/);
   assert.equal(await verifyPassword(exactPassword, user.passwordHash), true);
-  assert.equal(await verifyPassword(exactPassword.trim(), user.passwordHash), false);
+  assert.equal(
+    await verifyPassword(exactPassword.trim(), user.passwordHash),
+    false,
+  );
 
   for (const secret of [firstSecret, secondSecret]) {
     const check = await app.inject({
@@ -214,7 +237,10 @@ test('B24: Google-only account adds first password, keeps sessions/version, and 
 
 test('B24: concurrent password add has one winner and one 409 PASSWORD_ALREADY_SET', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'race-add@example.com', passwordHash: null });
+  const user = store.addUser({
+    email: 'race-add@example.com',
+    passwordHash: null,
+  });
   const firstSecret = 'c'.repeat(43);
   const secondSecret = 'd'.repeat(43);
   seedSession(store, user, firstSecret, { signInMethod: 'google' });
@@ -246,7 +272,10 @@ test('B24: concurrent password add has one winner and one 409 PASSWORD_ALREADY_S
 
 test('B24: session revoked while hashing returns 401 and clears the cookie', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'revoked-add@example.com', passwordHash: null });
+  const user = store.addUser({
+    email: 'revoked-add@example.com',
+    passwordHash: null,
+  });
   const secret = 'e'.repeat(43);
   const session = seedSession(store, user, secret, { signInMethod: 'google' });
   store.onAddPassword = () => {
@@ -262,7 +291,10 @@ test('B24: session revoked while hashing returns 401 and clears the cookie', asy
   });
   assert.equal(response.statusCode, 401);
   assert.equal(response.json().error.code, 'UNAUTHORIZED');
-  assert.match(String(response.headers['set-cookie']), /scrapy-session-local=;/);
+  assert.match(
+    String(response.headers['set-cookie']),
+    /scrapy-session-local=;/,
+  );
   assert.equal(user.passwordHash, null);
 
   await app.close();
@@ -270,7 +302,10 @@ test('B24: session revoked while hashing returns 401 and clears the cookie', asy
 
 test('B24: password add validates lengths, strict body, limits, CSRF, origin, and session id', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'validate-add@example.com', passwordHash: null });
+  const user = store.addUser({
+    email: 'validate-add@example.com',
+    passwordHash: null,
+  });
   const secret = 'f'.repeat(43);
   const session = seedSession(store, user, secret, { signInMethod: 'google' });
 
@@ -310,7 +345,9 @@ test('B24: password add validates lengths, strict body, limits, CSRF, origin, an
   const badCsrf = await app.inject({
     method: 'POST',
     url: '/v1/auth/password/add',
-    headers: authHeaders(secret, { headers: { 'x-csrf-token': 'z'.repeat(43) } }),
+    headers: authHeaders(secret, {
+      headers: { 'x-csrf-token': 'z'.repeat(43) },
+    }),
     payload: { newPassword: NEW_PASSWORD },
   });
   assert.equal(badCsrf.statusCode, 403);
@@ -326,7 +363,9 @@ test('B24: password add validates lengths, strict body, limits, CSRF, origin, an
   const wrongSession = await app.inject({
     method: 'POST',
     url: '/v1/auth/password/add',
-    headers: authHeaders(secret, { headers: { 'x-session-id': `${session.id}-other` } }),
+    headers: authHeaders(secret, {
+      headers: { 'x-session-id': `${session.id}-other` },
+    }),
     payload: { newPassword: NEW_PASSWORD },
   });
   assert.equal(wrongSession.statusCode, 401);
@@ -339,7 +378,10 @@ test('B24: password add validates lengths, strict body, limits, CSRF, origin, an
 
 test('B25: password change rejects wrong current password and Google-only accounts with 400', async () => {
   const { app, store } = await harness();
-  const passwordUser = store.addUser({ email: 'pw@example.com', passwordHash: HASH });
+  const passwordUser = store.addUser({
+    email: 'pw@example.com',
+    passwordHash: HASH,
+  });
   const pwSecret = 'g'.repeat(43);
   seedSession(store, passwordUser, pwSecret);
 
@@ -356,7 +398,10 @@ test('B25: password change rejects wrong current password and Google-only accoun
   assert.equal(passwordUser.securityVersion, 0);
   assert.equal(passwordUser.passwordHash, HASH);
 
-  const googleUser = store.addUser({ email: 'google-only@example.com', passwordHash: null });
+  const googleUser = store.addUser({
+    email: 'google-only@example.com',
+    passwordHash: null,
+  });
   const googleSecret = 'h'.repeat(43);
   seedSession(store, googleUser, googleSecret, { signInMethod: 'google' });
 
@@ -376,11 +421,18 @@ test('B25: password change rejects wrong current password and Google-only accoun
 
 test('B25: password change bumps version, revokes all old sessions, sets replacement cookie, and updates login', async () => {
   const { app, store } = await harness({ origin: PROD_ORIGIN });
-  const user = store.addUser({ email: 'change@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'change@example.com',
+    passwordHash: HASH,
+  });
   const currentSecret = 'i'.repeat(43);
   const otherSecret = 'j'.repeat(43);
-  const currentSession = seedSession(store, user, currentSecret, { signInMethod: 'google' });
-  const otherSession = seedSession(store, user, otherSecret, { signInMethod: 'password' });
+  const currentSession = seedSession(store, user, currentSecret, {
+    signInMethod: 'google',
+  });
+  const otherSession = seedSession(store, user, otherSecret, {
+    signInMethod: 'password',
+  });
 
   const response = await app.inject({
     method: 'POST',
@@ -433,15 +485,25 @@ test('B25: password change bumps version, revokes all old sessions, sets replace
   assert.notEqual(active.json().session.id, currentSession.id);
 
   const replacementRow = store.sessions.find(
-    (entry) => entry.session.id === active.json().session.id
+    (entry) => entry.session.id === active.json().session.id,
   )!;
   assert.equal(replacementRow.session.signInMethod, 'password');
   assert.equal(replacementRow.session.securityVersion, 1);
   assert.equal(replacementRow.session.deviceLabel, 'macOS');
 
-  const oldLogin = await signinWithPassword(app, user.email, PASSWORD, PROD_ORIGIN);
+  const oldLogin = await signinWithPassword(
+    app,
+    user.email,
+    PASSWORD,
+    PROD_ORIGIN,
+  );
   assert.equal(oldLogin.statusCode, 401);
-  const newLogin = await signinWithPassword(app, user.email, NEW_PASSWORD, PROD_ORIGIN);
+  const newLogin = await signinWithPassword(
+    app,
+    user.email,
+    NEW_PASSWORD,
+    PROD_ORIGIN,
+  );
   assert.equal(newLogin.statusCode, 200);
 
   await app.close();
@@ -449,7 +511,10 @@ test('B25: password change bumps version, revokes all old sessions, sets replace
 
 test('B25: concurrent password change returns 409 CONFLICT for the loser', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'race-change@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'race-change@example.com',
+    passwordHash: HASH,
+  });
   const firstSecret = 'k'.repeat(43);
   const secondSecret = 'l'.repeat(43);
   seedSession(store, user, firstSecret);
@@ -484,7 +549,10 @@ test('B25: concurrent password change returns 409 CONFLICT for the loser', async
 
 test('B25: session invalidated during hashing returns 401 and clears the cookie', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'revoked-change@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'revoked-change@example.com',
+    passwordHash: HASH,
+  });
   const secret = 'm'.repeat(43);
   const session = seedSession(store, user, secret);
   store.onChangePassword = () => {
@@ -500,7 +568,10 @@ test('B25: session invalidated during hashing returns 401 and clears the cookie'
   });
   assert.equal(response.statusCode, 401);
   assert.equal(response.json().error.code, 'UNAUTHORIZED');
-  assert.match(String(response.headers['set-cookie']), /scrapy-session-local=;/);
+  assert.match(
+    String(response.headers['set-cookie']),
+    /scrapy-session-local=;/,
+  );
   assert.equal(user.passwordHash, HASH);
   assert.equal(user.securityVersion, 0);
 
@@ -508,7 +579,10 @@ test('B25: session invalidated during hashing returns 401 and clears the cookie'
 });
 
 test('B24 & B25: credential write limiter rejects over budget and fails closed on Redis outage', async () => {
-  for (const endpoint of ['/v1/auth/password/add', '/v1/auth/password/change']) {
+  for (const endpoint of [
+    '/v1/auth/password/add',
+    '/v1/auth/password/change',
+  ]) {
     for (const [redis, status, code] of [
       [BROKEN_REDIS, 503, 'SERVICE_UNAVAILABLE'],
       [DENYING_REDIS, 429, 'RATE_LIMIT_EXCEEDED'],
@@ -543,7 +617,10 @@ test('B24 & B25: credential write limiter rejects over budget and fails closed o
 
 test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin, and X-Session-Id mismatch', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'val-change@example.com', passwordHash: HASH });
+  const user = store.addUser({
+    email: 'val-change@example.com',
+    passwordHash: HASH,
+  });
   const secret = 'o'.repeat(43);
   const session = seedSession(store, user, secret);
 
@@ -569,7 +646,10 @@ test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin
     method: 'POST',
     url: '/v1/auth/password/change',
     headers: authHeaders(secret),
-    payload: JSON.stringify({ currentPassword: PASSWORD, newPassword: 'a'.repeat(40_000) }),
+    payload: JSON.stringify({
+      currentPassword: PASSWORD,
+      newPassword: 'a'.repeat(40_000),
+    }),
   });
   assert.equal(huge.statusCode, 413);
 
@@ -577,7 +657,10 @@ test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin
     method: 'POST',
     url: '/v1/auth/password/change',
     headers: authHeaders(secret, { headers: { 'content-type': 'text/plain' } }),
-    payload: JSON.stringify({ currentPassword: PASSWORD, newPassword: NEW_PASSWORD }),
+    payload: JSON.stringify({
+      currentPassword: PASSWORD,
+      newPassword: NEW_PASSWORD,
+    }),
   });
   assert.equal(nonJson.statusCode, 415);
 
@@ -592,7 +675,9 @@ test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin
   const wrongSession = await app.inject({
     method: 'POST',
     url: '/v1/auth/password/change',
-    headers: authHeaders(secret, { headers: { 'x-session-id': `${session.id}-other` } }),
+    headers: authHeaders(secret, {
+      headers: { 'x-session-id': `${session.id}-other` },
+    }),
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   assert.equal(wrongSession.statusCode, 401);

@@ -34,12 +34,18 @@ test('over-quota calls are served with credits and keep cap headers at zero', as
   assert.equal(second.statusCode, 200);
   assert.equal(second.headers['x-tier-cap-remaining'], '0');
   assert.equal(second.headers['x-credits-remaining'], '9');
-  assert.match(String(second.headers['x-tier-reset-at']), /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(
+    String(second.headers['x-tier-reset-at']),
+    /^\d{4}-\d{2}-\d{2}T/,
+  );
 
   assert.equal(await harness.balanceOf(developer.userId), 9);
   const transactions = await harness.transactionsOf(developer.userId);
   assert.equal(transactions.length, 1);
-  assert.deepEqual(transactions.map((transaction) => transaction.amount), [-1]);
+  assert.deepEqual(
+    transactions.map((transaction) => transaction.amount),
+    [-1],
+  );
   assert.equal(transactions[0]?.reason, 'api_call');
   assert.equal(transactions[0]?.referenceId, second.headers['x-request-id']);
 });

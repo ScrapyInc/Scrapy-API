@@ -21,7 +21,11 @@ function invalid(path: string, message: string): HttpError {
 export function tryParseEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
-  if (email.length === 0 || email.length > EMAIL_MAX || !EMAIL_PATTERN.test(email)) {
+  if (
+    email.length === 0 ||
+    email.length > EMAIL_MAX ||
+    !EMAIL_PATTERN.test(email)
+  ) {
     return null;
   }
   return email;
@@ -39,7 +43,7 @@ export function parsePassword(
   value: unknown,
   min: number = PASSWORD_MIN,
   max: number = PASSWORD_MAX,
-  path: string = 'password'
+  path: string = 'password',
 ): string {
   if (typeof value !== 'string' || value.length < min || value.length > max) {
     throw invalid(path, `Password must be ${min} to ${max} characters`);
@@ -51,7 +55,11 @@ export function parseFullName(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw invalid('fullName', 'Invalid full name');
   const fullName = value.trim();
-  if (fullName.length < 1 || fullName.length > FULL_NAME_MAX || /[<>]/.test(fullName)) {
+  if (
+    fullName.length < 1 ||
+    fullName.length > FULL_NAME_MAX ||
+    /[<>]/.test(fullName)
+  ) {
     throw invalid('fullName', 'Invalid full name');
   }
   return fullName;
@@ -65,16 +73,27 @@ const KEY_EXPIRY_TIMESTAMP =
 export function parseKeyExpiresAt(value: unknown, now: Date): Date | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+    throw new HttpError(
+      400,
+      'INVALID_EXPIRES_AT',
+      'expires_at must be in the future',
+    );
   }
   const expiresAt = new Date(value);
   if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) {
-    throw new HttpError(400, 'INVALID_EXPIRES_AT', 'expires_at must be in the future');
+    throw new HttpError(
+      400,
+      'INVALID_EXPIRES_AT',
+      'expires_at must be in the future',
+    );
   }
   return expiresAt;
 }
 
-export function parseRotateKeyBody(body: unknown, now: Date): Date | null | undefined {
+export function parseRotateKeyBody(
+  body: unknown,
+  now: Date,
+): Date | null | undefined {
   if (body === undefined) return undefined;
   const { expires_at: value } = strictBody(body, ['expires_at']);
   if (value === undefined || value === null) return value;
@@ -88,13 +107,20 @@ export function parseRotateKeyBody(body: unknown, now: Date): Date | null | unde
   return parseKeyExpiresAt(value, now);
 }
 
-function parseOptionalText(value: unknown, field: string, maxCodePoints: number): string | null {
+function parseOptionalText(
+  value: unknown,
+  field: string,
+  maxCodePoints: number,
+): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw invalid(field, `Invalid ${field}`);
   const text = value.trim();
   if (text.length === 0) return null;
   if ([...text].length > maxCodePoints) {
-    throw invalid(field, `${field} must be at most ${maxCodePoints} characters`);
+    throw invalid(
+      field,
+      `${field} must be at most ${maxCodePoints} characters`,
+    );
   }
   return text;
 }
@@ -114,7 +140,10 @@ export function parseUpdateKeyMetadataBody(body: unknown): ApiKeyMetadataPatch {
   if (Object.hasOwn(record, 'label') && record.label !== undefined) {
     patch.label = parseKeyLabel(record.label);
   }
-  if (Object.hasOwn(record, 'description') && record.description !== undefined) {
+  if (
+    Object.hasOwn(record, 'description') &&
+    record.description !== undefined
+  ) {
     patch.description = parseKeyDescription(record.description);
   }
 
@@ -137,7 +166,10 @@ export function parseSignupBody(body: unknown): SignupInput {
   };
 }
 
-export function parseSigninBody(body: unknown): { email: string; password: string } {
+export function parseSigninBody(body: unknown): {
+  email: string;
+  password: string;
+} {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalid('', 'Invalid request');
   }
@@ -148,7 +180,10 @@ export function parseSigninBody(body: unknown): { email: string; password: strin
   };
 }
 
-function strictBody(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+function strictBody(
+  body: unknown,
+  allowed: readonly string[],
+): Record<string, unknown> {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalid('', 'Invalid request');
   }
@@ -164,7 +199,12 @@ function strictBody(body: unknown, allowed: readonly string[]): Record<string, u
 export function parsePasswordAddBody(body: unknown): { newPassword: string } {
   const record = strictBody(body, ['newPassword']);
   return {
-    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
+    newPassword: parsePassword(
+      record.newPassword,
+      PASSWORD_MIN,
+      PASSWORD_MAX,
+      'newPassword',
+    ),
   };
 }
 
@@ -174,14 +214,26 @@ export function parsePasswordChangeBody(body: unknown): {
 } {
   const record = strictBody(body, ['currentPassword', 'newPassword']);
   return {
-    currentPassword: parsePassword(record.currentPassword, 1, PASSWORD_MAX, 'currentPassword'),
-    newPassword: parsePassword(record.newPassword, PASSWORD_MIN, PASSWORD_MAX, 'newPassword'),
+    currentPassword: parsePassword(
+      record.currentPassword,
+      1,
+      PASSWORD_MAX,
+      'currentPassword',
+    ),
+    newPassword: parsePassword(
+      record.newPassword,
+      PASSWORD_MIN,
+      PASSWORD_MAX,
+      'newPassword',
+    ),
   };
 }
 
 export type GoogleFlowPurpose = 'sign_in' | 'link';
 
-export function parseGoogleStartBody(body: unknown): { purpose: GoogleFlowPurpose } {
+export function parseGoogleStartBody(body: unknown): {
+  purpose: GoogleFlowPurpose;
+} {
   const record = strictBody(body, ['purpose']);
   if (record.purpose !== 'sign_in' && record.purpose !== 'link') {
     throw invalid('purpose', 'Purpose must be sign_in or link');
@@ -216,19 +268,32 @@ export interface GoogleCallbackQuery {
   error?: string;
 }
 
-export function parseGoogleCallbackQuery(query: unknown): GoogleCallbackQuery | null {
+export function parseGoogleCallbackQuery(
+  query: unknown,
+): GoogleCallbackQuery | null {
   if (query === null || typeof query !== 'object' || Array.isArray(query)) {
     return null;
   }
   const record = query as Record<string, unknown>;
-  if (typeof record.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(record.state)) {
+  if (
+    typeof record.state !== 'string' ||
+    !/^[A-Za-z0-9_-]{43}$/.test(record.state)
+  ) {
     return null;
   }
   const parsed: GoogleCallbackQuery = { state: record.state };
-  if (typeof record.code === 'string' && record.code.length >= 1 && record.code.length <= 2048) {
+  if (
+    typeof record.code === 'string' &&
+    record.code.length >= 1 &&
+    record.code.length <= 2048
+  ) {
     parsed.code = record.code;
   }
-  if (typeof record.error === 'string' && record.error.length >= 1 && record.error.length <= 128) {
+  if (
+    typeof record.error === 'string' &&
+    record.error.length >= 1 &&
+    record.error.length <= 128
+  ) {
     parsed.error = record.error;
   }
   return parsed;

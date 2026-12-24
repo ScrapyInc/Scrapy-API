@@ -26,7 +26,8 @@ const __dirname = path.dirname(__filename);
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const FLOW_KEY = Buffer.alloc(32, 13);
-const HASH = '$argon2id$v=19$m=19456,t=3,p=1$c29tZXNhbHRzb21lc2FsdA$ZmFrZS1oYXNoLWZvci1kYXRhYmFzZS10ZXN0cw';
+const HASH =
+  '$argon2id$v=19$m=19456,t=3,p=1$c29tZXNhbHRzb21lc2FsdA$ZmFrZS1oYXNoLWZvci1kYXRhYmFzZS10ZXN0cw';
 
 const logger = createLoggerFactory({
   level: 'error',
@@ -53,7 +54,10 @@ async function createCompletion(identity: GoogleIdentity): Promise<{
 }> {
   const ctx = await contexts.create();
   const contextDigest = digestSessionSecret(ctx.secret);
-  const started = await attempts.startAttempt({ kind: 'sign_in', contextDigest });
+  const started = await attempts.startAttempt({
+    kind: 'sign_in',
+    contextDigest,
+  });
   const claimed = await attempts.claimAttempt(started.state, {
     kind: 'sign_in',
     contextDigest,
@@ -76,7 +80,7 @@ before(async () => {
   const catalogUrl = await localTestDatabase();
   const serviceUrl = catalogUrl.replace(
     '/supermarket_api_test',
-    '/supermarket_api_test_service'
+    '/supermarket_api_test_service',
   );
 
   const adminPool = new pg.Pool({
@@ -94,8 +98,8 @@ before(async () => {
     await schemaPool.query(
       readFileSync(
         path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
-        'utf-8'
-      )
+        'utf-8',
+      ),
     );
   } finally {
     await schemaPool.end();
@@ -151,10 +155,10 @@ test('B21: two concurrent completions with one subject produce one signed_up, on
       absoluteExpiresAt: times.absoluteExpiresAt,
     }),
   ]);
-  assert.deepEqual(
-    sameOutcomes.map((result) => result.outcome).sort(),
-    ['flow_invalid', 'signed_up']
-  );
+  assert.deepEqual(sameOutcomes.map((result) => result.outcome).sort(), [
+    'flow_invalid',
+    'signed_up',
+  ]);
 
   // Different emails for the same subject also leave exactly one user (savepoint rollback!).
   const subjectDiffEmail = uniqueName('sub-diff');
@@ -190,14 +194,14 @@ test('B21: two concurrent completions with one subject produce one signed_up, on
       absoluteExpiresAt: times.absoluteExpiresAt,
     }),
   ]);
-  assert.deepEqual(
-    diffOutcomes.map((result) => result.outcome).sort(),
-    ['flow_invalid', 'signed_up']
-  );
+  assert.deepEqual(diffOutcomes.map((result) => result.outcome).sort(), [
+    'flow_invalid',
+    'signed_up',
+  ]);
 
   const usersForDiff = await servicePool.query(
     'SELECT 1 FROM users WHERE email IN ($1, $2)',
-    [`${subjectDiffEmail}-a@example.com`, `${subjectDiffEmail}-b@example.com`]
+    [`${subjectDiffEmail}-a@example.com`, `${subjectDiffEmail}-b@example.com`],
   );
   assert.equal(usersForDiff.rowCount, 1);
 });
@@ -241,10 +245,13 @@ test('B21: Google completion vs password signup email race has one success and o
   assert.ok(
     (outcomes[0] === 'email_conflict' && outcomes[1] === 'signed_up') ||
       (outcomes[0] === 'created' && outcomes[1] === 'email_in_use'),
-    `Unexpected race outcomes: ${JSON.stringify(outcomes)}`
+    `Unexpected race outcomes: ${JSON.stringify(outcomes)}`,
   );
 
-  const users = await servicePool.query('SELECT 1 FROM users WHERE email = $1', [email]);
+  const users = await servicePool.query(
+    'SELECT 1 FROM users WHERE email = $1',
+    [email],
+  );
   assert.equal(users.rowCount, 1);
 });
 
@@ -271,14 +278,17 @@ test('B19/B21: expected 4xx consumes completion, whereas unexpected 5xx rolls ba
   // Completion row was consumed inside the committed transaction.
   const remaining = await servicePool.query(
     'SELECT 1 FROM google_attempts WHERE state_digest = $1',
-    [unverified.stateDigest]
+    [unverified.stateDigest],
   );
   assert.equal(remaining.rowCount, 0);
 
   // Unexpected 5xx (e.g. duplicate session secret_digest unique constraint violation during insert)
   // must roll back the entire transaction, preserving the completion row!
   const dupSecretDigest = digestSessionSecret(generateSessionSecret());
-  const holder = await store.createUser(`${uniqueName('dup-secret')}@example.com`, HASH);
+  const holder = await store.createUser(
+    `${uniqueName('dup-secret')}@example.com`,
+    HASH,
+  );
   await store.createSession({
     userId: holder.id,
     secretDigest: dupSecretDigest,
@@ -309,7 +319,7 @@ test('B19/B21: expected 4xx consumes completion, whereas unexpected 5xx rolls ba
         idleExpiresAt: times.idleExpiresAt,
         absoluteExpiresAt: times.absoluteExpiresAt,
       }),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 503
+    (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
 
   // Because the whole transaction rolled back, the completion attempt still exists and can succeed.

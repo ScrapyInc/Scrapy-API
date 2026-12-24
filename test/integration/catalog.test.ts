@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { after, test } from 'node:test';
 
 import pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
 import { loadConfig } from '../../src/config.ts';
-import { createMarketRegistry, LOCAL_CATALOG_ADAPTER } from '../../src/contracts/markets.ts';
+import type { SourceBinding } from '../../src/contracts/markets.ts';
 import {
+  createMarketRegistry,
+  LOCAL_CATALOG_ADAPTER,
+} from '../../src/contracts/markets.ts';
+import {
+  type CatalogScope,
+  type CatalogSnapshotStore,
   PgCatalog,
   readLocalKeywordPhase,
   readRankedKeywordLists,
   resolveLocalVectorPhase,
   runSearch,
-  type CatalogScope,
-  type CatalogSnapshotStore,
   type VectorCatalogReader,
   type VectorDocumentRequest,
 } from '../../src/db/catalog.ts';
@@ -24,19 +28,25 @@ import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { Logger } from '../../src/logger/types.ts';
 import { PgRefreshStore } from '../../src/refresh/store.ts';
-import { NAME_CANDIDATE_SQL, READY_VECTOR_PRODUCTS_SQL, nameCandidatesBatchSql } from '../../src/search/candidates.ts';
-import { fuseRankedLists, type CandidateRow } from '../../src/search/fusion.ts';
+import {
+  NAME_CANDIDATE_SQL,
+  nameCandidatesBatchSql,
+  READY_VECTOR_PRODUCTS_SQL,
+} from '../../src/search/candidates.ts';
+import { type CandidateRow, fuseRankedLists } from '../../src/search/fusion.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
-import type { SourceBinding } from '../../src/contracts/markets.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
-import { tokenize, normalizeQuery } from '../../src/search/score.ts';
+import { normalizeQuery, tokenize } from '../../src/search/score.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 import { applyScraperSchema } from './scraper-schema.ts';
 
 const RUN_ID = '00000000-0000-4000-8000-000000000010';
 const CAMEL_CASE = /^[a-z][A-Za-z0-9]*$/;
-const israel: CatalogScope = { country: 'IL', chainIds: ['carrefour', 'shufersal', 'victory'] };
+const israel: CatalogScope = {
+  country: 'IL',
+  chainIds: ['carrefour', 'shufersal', 'victory'],
+};
 
 after(async () => {
   await stopLocalTestDatabase();
@@ -47,7 +57,9 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   assertLocalTestDatabase(databaseUrl);
   const pool = createPool(databaseUrl, 15_000);
   await applyScraperSchema(pool);
-  await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+  await pool.query(
+    "ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'",
+  );
 
   const logger = createLoggerFactory({
     level: 'error',
@@ -59,48 +71,107 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   await seed(pool);
   const catalog = new PgCatalog(pool, logger);
 
-  const sku = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10, israel);
-  assert.deepEqual(sku.items.map((row) => [row.chainId, row.score]), [
-    ['shufersal', 10000],
-    ['victory', 10000],
-  ]);
+  const sku = await runSearch(
+    catalog,
+    { queryType: 'sku', q: '0123' },
+    10,
+    israel,
+  );
+  assert.deepEqual(
+    sku.items.map((row) => [row.chainId, row.score]),
+    [
+      ['shufersal', 10000],
+      ['victory', 10000],
+    ],
+  );
   assert.equal(sku.items[0]?.itemName, 'חלב טרי');
-  assert.equal(await runSearch(catalog, { queryType: 'sku', q: '123' }, 10, israel).then((result) => result.items.length), 0);
+  assert.equal(
+    await runSearch(catalog, { queryType: 'sku', q: '123' }, 10, israel).then(
+      (result) => result.items.length,
+    ),
+    0,
+  );
 
-  const names = await runSearch(catalog, { queryType: 'name', q: 'חלב' }, 10, israel);
-  assert.equal(names.items.some((row) => row.itemCode === '999'), false);
-  assert.equal(names.items.some((row) => row.itemCode === 'best'), true);
+  const names = await runSearch(
+    catalog,
+    { queryType: 'name', q: 'חלב' },
+    10,
+    israel,
+  );
+  assert.equal(
+    names.items.some((row) => row.itemCode === '999'),
+    false,
+  );
+  assert.equal(
+    names.items.some((row) => row.itemCode === 'best'),
+    true,
+  );
   assert.equal(names.items.length, 3);
 
-  const keywordLists = await catalog.withSnapshot((reader) => readRankedKeywordLists(
-    reader,
-    { q: 'חלב טרי', alternativeQuery: 'חלב' },
+  const keywordLists = await catalog.withSnapshot((reader) =>
+    readRankedKeywordLists(
+      reader,
+      { q: 'חלב טרי', alternativeQuery: 'חלב' },
+      israel,
+    ),
+  );
+  assert.deepEqual(
+    keywordLists.map(({ phrase, hits }) => [
+      phrase,
+      hits[0]?.product.chainId,
+      hits[0]?.score,
+    ]),
+    [
+      ['חלב טרי', 'shufersal', 9500],
+      ['חלב', 'carrefour', 9500],
+    ],
+  );
+  assert.ok(
+    keywordLists[1]?.hits.some(({ product }) => product.chainId === 'victory'),
+  );
+  assert.ok(
+    keywordLists.every(({ hits }) =>
+      hits.every(({ product }) => product.itemCode !== '999'),
+    ),
+  );
+
+  const punctuation = await runSearch(
+    catalog,
+    { queryType: 'name', q: '!!!' },
+    10,
     israel,
-  ));
-  assert.deepEqual(keywordLists.map(({ phrase, hits }) => [
-    phrase,
-    hits[0]?.product.chainId,
-    hits[0]?.score,
-  ]), [
-    ['חלב טרי', 'shufersal', 9500],
-    ['חלב', 'carrefour', 9500],
-  ]);
-  assert.ok(keywordLists[1]?.hits.some(({ product }) => product.chainId === 'victory'));
-  assert.ok(keywordLists.every(({ hits }) => hits.every(({ product }) => product.itemCode !== '999')));
+  );
+  assert.deepEqual(
+    punctuation.items.map((row) => [row.itemCode, row.score]),
+    [['555', 9500]],
+  );
 
-  const punctuation = await runSearch(catalog, { queryType: 'name', q: '!!!' }, 10, israel);
-  assert.deepEqual(punctuation.items.map((row) => [row.itemCode, row.score]), [['555', 9500]]);
-
-  const missingName = await runSearch(catalog, { queryType: 'sku', q: '0000' }, 10, israel);
+  const missingName = await runSearch(
+    catalog,
+    { queryType: 'sku', q: '0000' },
+    10,
+    israel,
+  );
   assert.equal(missingName.items.length, 1);
   assert.equal(missingName.items[0]?.itemName, null);
-  assert.equal((await runSearch(catalog, { queryType: 'name', q: 'אין' }, 10, israel)).items.length, 0);
+  assert.equal(
+    (await runSearch(catalog, { queryType: 'name', q: 'אין' }, 10, israel))
+      .items.length,
+    0,
+  );
 
   for (const row of [...sku.items, ...names.items, ...punctuation.items]) {
     for (const key of Object.keys(row)) {
       assert.match(key, CAMEL_CASE, `unexpected response key ${key}`);
     }
-    for (const key of ['runId', 'updatedAt', 'nameTokens', 'normalizedName', 'item_code', 'unit_of_measure_price']) {
+    for (const key of [
+      'runId',
+      'updatedAt',
+      'nameTokens',
+      'normalizedName',
+      'item_code',
+      'unit_of_measure_price',
+    ]) {
       assert.equal(key in row, false, `leaked ${key}`);
     }
   }
@@ -110,17 +181,28 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
   assert.equal(carrefour?.storeId, 'store-1');
 
   await pool.query(`ALTER TABLE public.products ADD COLUMN future_note text`);
-  await pool.query(`UPDATE public.products SET future_note = 'hello' WHERE item_code = '0123'`);
-  const added = await runSearch(catalog, { queryType: 'sku', q: '0123' }, 10, israel);
-  assert.deepEqual(added.items.map((row) => row.futureNote), ['hello', 'hello']);
+  await pool.query(
+    `UPDATE public.products SET future_note = 'hello' WHERE item_code = '0123'`,
+  );
+  const added = await runSearch(
+    catalog,
+    { queryType: 'sku', q: '0123' },
+    10,
+    israel,
+  );
+  assert.deepEqual(
+    added.items.map((row) => row.futureNote),
+    ['hello', 'hello'],
+  );
 
   const refresh = new PgRefreshStore(pool);
   const first = await refresh.admit(['shufersal', 'rami-levy']);
   const second = await refresh.admit(['rami-levy']);
   assert.ok('runId' in first);
   assert.ok('conflicts' in second);
-  if ('conflicts' in second) assert.equal(second.conflicts[0]?.chainId, 'rami-levy');
-  assert.ok('runId' in await refresh.admit(['yochananof']));
+  if ('conflicts' in second)
+    assert.equal(second.conflicts[0]?.chainId, 'rami-levy');
+  assert.ok('runId' in (await refresh.admit(['yochananof'])));
 
   if ('runId' in first) {
     await refresh.recordDispatch(first.runId, 'uncertain');
@@ -129,7 +211,10 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
     assert.equal(status?.status, 'PENDING');
     await pool.query(
       `UPDATE public.refresh_run_chains SET error_message = $2 WHERE run_id = $1`,
-      [first.runId, 'failed bearer super-secret https://user:pass@example.com/file'],
+      [
+        first.runId,
+        'failed bearer super-secret https://user:pass@example.com/file',
+      ],
     );
     await refresh.recordDispatch(first.runId, 'rejected');
     const failed = await refresh.getRun(first.runId, new Date(), 48);
@@ -141,14 +226,20 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
     assert.equal(planted.includes('user:pass'), false);
   }
 
-  const chains = await refresh.listChains(new Date('2026-10-31T12:00:00.000Z'), 48);
+  const chains = await refresh.listChains(
+    new Date('2026-10-31T12:00:00.000Z'),
+    48,
+  );
   const quiet = chains.find((chain) => chain.id === 'keshet-teamim');
   assert.equal(quiet?.productCount, 0);
   assert.equal(quiet?.catalogUpdatedAt, null);
   assert.equal(quiet?.sourceUpdatedAt, null);
   assert.equal(quiet?.isStale, false);
 
-  const raced = await Promise.all([refresh.admit(['victory']), refresh.admit(['victory'])]);
+  const raced = await Promise.all([
+    refresh.admit(['victory']),
+    refresh.admit(['victory']),
+  ]);
   assert.equal(raced.filter((outcome) => 'runId' in outcome).length, 1);
   assert.equal(raced.filter((outcome) => 'conflicts' in outcome).length, 1);
 
@@ -171,7 +262,9 @@ test('batched keyword candidates preserve scoping, predicates, and per-phrase ra
   assertLocalTestDatabase(databaseUrl);
   const pool = createPool(databaseUrl, 15_000);
   await applyScraperSchema(pool);
-  await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+  await pool.query(
+    "ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'",
+  );
 
   const logger = createLoggerFactory({
     level: 'error',
@@ -208,47 +301,92 @@ test('batched keyword candidates preserve scoping, predicates, and per-phrase ra
   );
 
   try {
-    const codes = (hits: { product: { chainId: string; itemCode: string } }[] | undefined) =>
-      (hits ?? []).map(({ product }) => [product.chainId, product.itemCode]).sort();
+    const codes = (
+      hits: { product: { chainId: string; itemCode: string } }[] | undefined,
+    ) =>
+      (hits ?? [])
+        .map(({ product }) => [product.chainId, product.itemCode])
+        .sort();
 
     // Parity: batched per-phrase lists match individual lookups on real PG.
     const batched = await catalog.withSnapshot((reader) =>
-      readRankedKeywordLists(reader, { q: 'oat milk', alternativeQuery: 'barista' }, israel));
+      readRankedKeywordLists(
+        reader,
+        { q: 'oat milk', alternativeQuery: 'barista' },
+        israel,
+      ),
+    );
     const individualOat = await catalog.withSnapshot((reader) =>
-      readRankedKeywordLists(reader, { q: 'oat milk' }, israel));
+      readRankedKeywordLists(reader, { q: 'oat milk' }, israel),
+    );
     const individualBarista = await catalog.withSnapshot((reader) =>
-      readRankedKeywordLists(reader, { q: 'barista' }, israel));
+      readRankedKeywordLists(reader, { q: 'barista' }, israel),
+    );
 
-    assert.deepEqual(batched.map(({ phrase }) => phrase), ['oat milk', 'barista']);
+    assert.deepEqual(
+      batched.map(({ phrase }) => phrase),
+      ['oat milk', 'barista'],
+    );
     assert.deepEqual(codes(batched[0]?.hits), codes(individualOat[0]?.hits));
-    assert.deepEqual(codes(batched[1]?.hits), codes(individualBarista[0]?.hits));
+    assert.deepEqual(
+      codes(batched[1]?.hits),
+      codes(individualBarista[0]?.hits),
+    );
 
     // Empty group: a phrase with no match keeps an entry with no hits.
     const empty = await catalog.withSnapshot((reader) =>
-      readRankedKeywordLists(reader, { q: 'zzz-no-match', alternativeQuery: 'barista' }, israel));
+      readRankedKeywordLists(
+        reader,
+        { q: 'zzz-no-match', alternativeQuery: 'barista' },
+        israel,
+      ),
+    );
     assert.equal(empty[0]?.hits.length, 0);
     assert.equal(empty[1]?.hits.length, individualBarista[0]?.hits.length);
 
     // Repeated group: a product matching both phrases ('oat milk barista') appears in each.
-    assert.ok(batched[0]?.hits.some(({ product }) => product.itemCode === 'K03'));
-    assert.ok(batched[1]?.hits.some(({ product }) => product.itemCode === 'K03'));
+    assert.ok(
+      batched[0]?.hits.some(({ product }) => product.itemCode === 'K03'),
+    );
+    assert.ok(
+      batched[1]?.hits.some(({ product }) => product.itemCode === 'K03'),
+    );
 
     // Exact SKU lookup is unaffected by keyword batching.
-    const sku = await runSearch(catalog, { queryType: 'sku', q: 'K01' }, 10, israel);
-    assert.deepEqual(sku.items.map((row) => [row.chainId, row.itemCode, row.score]), [
-      ['shufersal', 'K01', 10000],
-    ]);
+    const sku = await runSearch(
+      catalog,
+      { queryType: 'sku', q: 'K01' },
+      10,
+      israel,
+    );
+    assert.deepEqual(
+      sku.items.map((row) => [row.chainId, row.itemCode, row.score]),
+      [['shufersal', 'K01', 10000]],
+    );
 
     // Plan review: one statement, no early cutoff (Limit), products scanned.
     const phrases = ['oat milk', 'barista'];
     const planValues: unknown[] = [israel.country, israel.chainIds];
     for (const phrase of phrases) {
-      planValues.push(phrase.trim(), normalizeQuery(phrase.trim()), tokenize(phrase.trim()));
+      planValues.push(
+        phrase.trim(),
+        normalizeQuery(phrase.trim()),
+        tokenize(phrase.trim()),
+      );
     }
-    const explain = await pool.query(`EXPLAIN ${nameCandidatesBatchSql(phrases.length)}`, planValues);
-    const plan = explain.rows.map((row) => (row as { 'QUERY PLAN'?: string })['QUERY PLAN'] ?? '').join('\n');
+    const explain = await pool.query(
+      `EXPLAIN ${nameCandidatesBatchSql(phrases.length)}`,
+      planValues,
+    );
+    const plan = explain.rows
+      .map((row) => (row as { 'QUERY PLAN'?: string })['QUERY PLAN'] ?? '')
+      .join('\n');
     assert.ok(plan.length > 0, 'EXPLAIN returned a plan');
-    assert.equal(/\bLimit\b/.test(plan), false, 'batch plan must not apply an early cutoff');
+    assert.equal(
+      /\bLimit\b/.test(plan),
+      false,
+      'batch plan must not apply an early cutoff',
+    );
     assert.ok(/products/.test(plan), 'batch plan scans public.products');
   } finally {
     await pool.end();
@@ -261,8 +399,14 @@ async function verifyScopedSearch(
   logger: Logger,
   databaseUrl: string,
 ): Promise<void> {
-  const fixture = readFileSync(new URL('../fixtures/scoped-catalog.sql', import.meta.url), 'utf8');
-  for (const statement of fixture.split(';').map((sql) => sql.trim()).filter(Boolean)) {
+  const fixture = readFileSync(
+    new URL('../fixtures/scoped-catalog.sql', import.meta.url),
+    'utf8',
+  );
+  for (const statement of fixture
+    .split(';')
+    .map((sql) => sql.trim())
+    .filter(Boolean)) {
     if (statement.includes('$1')) {
       await pool.query(statement, [RUN_ID]);
     } else {
@@ -271,8 +415,20 @@ async function verifyScopedSearch(
   }
 
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
-    { country: 'ES', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['carrefour-es'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
+    {
+      country: 'ES',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['carrefour-es'],
+    },
   ]);
   const config = loadConfig({
     DATABASE_URL: databaseUrl,
@@ -284,16 +440,44 @@ async function verifyScopedSearch(
     GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
     GOOGLE_OAUTH_FLOW_KEY: 'a'.repeat(64),
   });
-  const app = buildApp({ config, logger, catalog, searchConfig: { markets, chainShortlistCap: 1 } });
+  const app = buildApp({
+    config,
+    logger,
+    catalog,
+    searchConfig: { markets, chainShortlistCap: 1 },
+  });
   try {
     const sku = await app.inject('/v1/search?country=es&queryType=sku&q=00123');
     assert.equal(sku.statusCode, 200);
-    assert.deepEqual(sku.json().map(({ chainId, itemCode, countryCode, score }: Record<string, unknown>) =>
-      [chainId, itemCode, countryCode, score]), [['carrefour-es', '00123', 'ES', 10000]]);
+    assert.deepEqual(
+      sku
+        .json()
+        .map(
+          ({
+            chainId,
+            itemCode,
+            countryCode,
+            score,
+          }: Record<string, unknown>) => [
+            chainId,
+            itemCode,
+            countryCode,
+            score,
+          ],
+        ),
+      [['carrefour-es', '00123', 'ES', 10000]],
+    );
 
     const scopedCandidates = await catalog.withSnapshot((reader) =>
-      reader.findNameCandidates('oat milk', { country: 'ES', chainIds: ['shufersal', 'carrefour-es'] }));
-    assert.deepEqual(scopedCandidates.map((row) => row.chainId), ['carrefour-es']);
+      reader.findNameCandidates('oat milk', {
+        country: 'ES',
+        chainIds: ['shufersal', 'carrefour-es'],
+      }),
+    );
+    assert.deepEqual(
+      scopedCandidates.map((row) => row.chainId),
+      ['carrefour-es'],
+    );
     await pool.query(`
       CREATE TABLE public.fixture_ready_embeddings (
         document_id bigint PRIMARY KEY, chain_id text, item_code text, country_code text
@@ -307,20 +491,42 @@ async function verifyScopedSearch(
         (5, 'carrefour-es', 'missing', 'ES');
     `);
     const documentIds = ['2', '5', '9007199254740993', '3', '4', '999'];
-    const resolveHits = (chainIds: string[]) => catalog.withSnapshot((reader) =>
-      reader.findByDocumentIds(documentIds, { country: 'ES', chainIds }));
-    const mixed = await resolveHits(['carrefour-es', 'fixture-es', 'shufersal']);
-    assert.deepEqual(mixed.map(({ chainId }) => chainId), ['fixture-es', 'carrefour-es']);
+    const resolveHits = (chainIds: string[]) =>
+      catalog.withSnapshot((reader) =>
+        reader.findByDocumentIds(documentIds, { country: 'ES', chainIds }),
+      );
+    const mixed = await resolveHits([
+      'carrefour-es',
+      'fixture-es',
+      'shufersal',
+    ]);
+    assert.deepEqual(
+      mixed.map(({ chainId }) => chainId),
+      ['fixture-es', 'carrefour-es'],
+    );
     const enabled = await resolveHits(['carrefour-es']);
-    assert.deepEqual(enabled.map(({ chainId }) => chainId), ['carrefour-es']);
-    const israeliSku = await runSearch(catalog, { queryType: 'sku', q: '00123' }, 10, israel);
-    assert.deepEqual(israeliSku.items.map((row) => row.chainId), ['shufersal']);
+    assert.deepEqual(
+      enabled.map(({ chainId }) => chainId),
+      ['carrefour-es'],
+    );
+    const israeliSku = await runSearch(
+      catalog,
+      { queryType: 'sku', q: '00123' },
+      10,
+      israel,
+    );
+    assert.deepEqual(
+      israeliSku.items.map((row) => row.chainId),
+      ['shufersal'],
+    );
   } finally {
     await app.close();
   }
 }
 
-async function seed(pool: { query: (sql: string, values?: unknown[]) => Promise<unknown> }): Promise<void> {
+async function seed(pool: {
+  query: (sql: string, values?: unknown[]) => Promise<unknown>;
+}): Promise<void> {
   await pool.query(
     `INSERT INTO public.refresh_runs(id, origin, status, requested_chains, dispatch_state, started_at, finished_at)
      VALUES ($1, 'MANUAL', 'SUCCEEDED', '{carrefour,shufersal,victory}', 'ACKNOWLEDGED', now(), now())`,
@@ -334,9 +540,22 @@ async function seed(pool: { query: (sql: string, values?: unknown[]) => Promise<
       [RUN_ID, chainId],
     );
   }
-  await insertProduct(pool, { chainId: 'shufersal', itemCode: '0123', itemName: 'חלב טרי' });
-  await insertProduct(pool, { chainId: 'victory', itemCode: '0123', itemName: 'חלב' });
-  await insertProduct(pool, { chainId: 'shufersal', itemCode: '999', itemName: 'לחם', manufactureName: 'חלב' });
+  await insertProduct(pool, {
+    chainId: 'shufersal',
+    itemCode: '0123',
+    itemName: 'חלב טרי',
+  });
+  await insertProduct(pool, {
+    chainId: 'victory',
+    itemCode: '0123',
+    itemName: 'חלב',
+  });
+  await insertProduct(pool, {
+    chainId: 'shufersal',
+    itemCode: '999',
+    itemName: 'לחם',
+    manufactureName: 'חלב',
+  });
   await insertProduct(pool, {
     chainId: 'carrefour',
     itemCode: 'best',
@@ -344,8 +563,18 @@ async function seed(pool: { query: (sql: string, values?: unknown[]) => Promise<
     subchainId: '001',
     storeId: 'store-1',
   });
-  await insertProduct(pool, { chainId: 'shufersal', itemCode: '555', itemName: '!!!', nameTokens: [] });
-  await insertProduct(pool, { chainId: 'shufersal', itemCode: '0000', itemName: null, nameTokens: [] });
+  await insertProduct(pool, {
+    chainId: 'shufersal',
+    itemCode: '555',
+    itemName: '!!!',
+    nameTokens: [],
+  });
+  await insertProduct(pool, {
+    chainId: 'shufersal',
+    itemCode: '0000',
+    itemName: null,
+    nameTokens: [],
+  });
 }
 
 async function insertProduct(
@@ -391,14 +620,35 @@ const SNAPSHOT_COST_SAMPLES = 100;
 
 // Same column order as Scrapy-Scraper's publication _INSERT statement.
 const CATALOG_INSERT_COLUMNS = [
-  'country_code', 'chain_id',
-  'price_update_time', 'item_code', 'last_sale_date_time', 'item_type', 'item_name',
-  'manufacture_name', 'manufacture_country', 'manufacture_item_description', 'unit_qty',
-  'quantity', 'unit_of_measure', 'b_is_weighted', 'qty_in_package', 'item_price',
-  'unit_of_measure_price', 'allow_discount', 'item_status', 'is_weighted',
-  'sample_count', 'subchain_id', 'store_id', 'name_tokens', 'updated_at', 'run_id',
+  'country_code',
+  'chain_id',
+  'price_update_time',
+  'item_code',
+  'last_sale_date_time',
+  'item_type',
+  'item_name',
+  'manufacture_name',
+  'manufacture_country',
+  'manufacture_item_description',
+  'unit_qty',
+  'quantity',
+  'unit_of_measure',
+  'b_is_weighted',
+  'qty_in_package',
+  'item_price',
+  'unit_of_measure_price',
+  'allow_discount',
+  'item_status',
+  'is_weighted',
+  'sample_count',
+  'subchain_id',
+  'store_id',
+  'name_tokens',
+  'updated_at',
+  'run_id',
 ] as const;
-const CATALOG_INSERT_SQL = `INSERT INTO public.products (${CATALOG_INSERT_COLUMNS.join(', ')}) ` +
+const CATALOG_INSERT_SQL =
+  `INSERT INTO public.products (${CATALOG_INSERT_COLUMNS.join(', ')}) ` +
   `VALUES (${CATALOG_INSERT_COLUMNS.map((_, index) => `$${index + 1}`).join(', ')})`;
 
 interface CatalogProductInput {
@@ -485,7 +735,9 @@ async function provisionSnapshotFixtureDatabase(): Promise<string> {
   const pool = createPool(databaseUrl, 15_000);
   try {
     await applyScraperSchema(pool);
-    await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+    await pool.query(
+      "ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'",
+    );
     await pool.query('ALTER TABLE public.chains ADD COLUMN country_code text');
     await pool.query(`
       CREATE TABLE public.fixture_ready_embeddings (
@@ -501,7 +753,10 @@ async function provisionSnapshotFixtureDatabase(): Promise<string> {
   return databaseUrl;
 }
 
-async function insertCatalogProduct(client: pg.Client, product: CatalogProductInput): Promise<void> {
+async function insertCatalogProduct(
+  client: pg.Client,
+  product: CatalogProductInput,
+): Promise<void> {
   await client.query(CATALOG_INSERT_SQL, [
     product.countryCode ?? 'IL',
     product.chainId,
@@ -532,7 +787,10 @@ async function insertCatalogProduct(client: pg.Client, product: CatalogProductIn
   ]);
 }
 
-async function insertSnapshotProducts(client: pg.Client, version: CatalogVersion): Promise<void> {
+async function insertSnapshotProducts(
+  client: pg.Client,
+  version: CatalogVersion,
+): Promise<void> {
   await insertCatalogProduct(client, {
     chainId: SNAPSHOT_CHAIN,
     itemCode: 'A1',
@@ -555,7 +813,10 @@ async function insertSnapshotProducts(client: pg.Client, version: CatalogVersion
   });
 }
 
-async function resetSnapshotCatalog(client: pg.Client, version: CatalogVersion): Promise<void> {
+async function resetSnapshotCatalog(
+  client: pg.Client,
+  version: CatalogVersion,
+): Promise<void> {
   await client.query('BEGIN');
   try {
     await client.query(`
@@ -592,7 +853,9 @@ async function resetSnapshotCatalog(client: pg.Client, version: CatalogVersion):
        WHERE id = $2`,
       [version.runId, SNAPSHOT_CHAIN],
     );
-    await client.query("UPDATE public.task1_unrelated SET note = 'initial' WHERE id = 1");
+    await client.query(
+      "UPDATE public.task1_unrelated SET note = 'initial' WHERE id = 1",
+    );
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -600,10 +863,18 @@ async function resetSnapshotCatalog(client: pg.Client, version: CatalogVersion):
   }
 }
 
-async function beginCatalogReplacement(client: pg.Client, version: CatalogVersion): Promise<void> {
+async function beginCatalogReplacement(
+  client: pg.Client,
+  version: CatalogVersion,
+): Promise<void> {
   await client.query('BEGIN');
-  await client.query('SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE', [SNAPSHOT_CHAIN]);
-  await client.query('DELETE FROM public.products WHERE chain_id = $1', [SNAPSHOT_CHAIN]);
+  await client.query(
+    'SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE',
+    [SNAPSHOT_CHAIN],
+  );
+  await client.query('DELETE FROM public.products WHERE chain_id = $1', [
+    SNAPSHOT_CHAIN,
+  ]);
   await insertCatalogProduct(client, {
     chainId: SNAPSHOT_CHAIN,
     itemCode: 'A1',
@@ -645,7 +916,9 @@ async function withSnapshotTransaction<T>(
 ): Promise<{ snapshot: string; value: T }> {
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
   try {
-    const result = await client.query<{ snapshot: string }>('SELECT pg_current_snapshot()::text AS snapshot');
+    const result = await client.query<{ snapshot: string }>(
+      'SELECT pg_current_snapshot()::text AS snapshot',
+    );
     const snapshot = result.rows[0]?.snapshot;
     assert.ok(snapshot, 'pg_current_snapshot() returned no snapshot');
     const value = await fn(client, snapshot);
@@ -657,7 +930,10 @@ async function withSnapshotTransaction<T>(
   }
 }
 
-async function withPlainSnapshotTransaction<T>(client: pg.Client, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+async function withPlainSnapshotTransaction<T>(
+  client: pg.Client,
+  fn: (client: pg.Client) => Promise<T>,
+): Promise<T> {
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
   try {
     const value = await fn(client);
@@ -683,33 +959,45 @@ function catalogRow(row: {
   };
 }
 
-function compareCatalogRows(left: CatalogVersionRow, right: CatalogVersionRow): number {
-  return left.chainId.localeCompare(right.chainId) || left.itemCode.localeCompare(right.itemCode);
+function compareCatalogRows(
+  left: CatalogVersionRow,
+  right: CatalogVersionRow,
+): number {
+  return (
+    left.chainId.localeCompare(right.chainId) ||
+    left.itemCode.localeCompare(right.itemCode)
+  );
 }
 
-async function queryKeywordRows(client: pg.Client, phrase: string): Promise<CatalogVersionRow[]> {
+async function queryKeywordRows(
+  client: pg.Client,
+  phrase: string,
+): Promise<CatalogVersionRow[]> {
   const result = await client.query<{
     chain_id: string;
     item_code: string;
     item_name: string | null;
     item_price: string;
-  }>(
-    NAME_CANDIDATE_SQL,
-    [phrase.trim(), normalizeQuery(phrase), tokenize(phrase), 'IL', [SNAPSHOT_CHAIN]],
-  );
+  }>(NAME_CANDIDATE_SQL, [
+    phrase.trim(),
+    normalizeQuery(phrase),
+    tokenize(phrase),
+    'IL',
+    [SNAPSHOT_CHAIN],
+  ]);
   return result.rows.map(catalogRow).sort(compareCatalogRows);
 }
 
-async function queryVectorRows(client: pg.Client, documentIds: readonly string[]): Promise<CatalogVersionRow[]> {
+async function queryVectorRows(
+  client: pg.Client,
+  documentIds: readonly string[],
+): Promise<CatalogVersionRow[]> {
   const result = await client.query<{
     chain_id: string;
     item_code: string;
     item_name: string | null;
     item_price: string;
-  }>(
-    READY_VECTOR_PRODUCTS_SQL,
-    [documentIds, 'IL', [SNAPSHOT_CHAIN]],
-  );
+  }>(READY_VECTOR_PRODUCTS_SQL, [documentIds, 'IL', [SNAPSHOT_CHAIN]]);
   return result.rows.map(catalogRow).sort(compareCatalogRows);
 }
 
@@ -720,15 +1008,30 @@ async function runGuardedSnapshotRead(
   documentIds: readonly string[],
   between: () => Promise<void>,
 ): Promise<SnapshotReadOutcome> {
-  const first = await withSnapshotTransaction(keywordClient, (client) => queryKeywordRows(client, phrase));
+  const first = await withSnapshotTransaction(keywordClient, (client) =>
+    queryKeywordRows(client, phrase),
+  );
   await between();
-  const second = await withSnapshotTransaction(resolutionClient, async (client, snapshot) => {
-    const vectors = await queryVectorRows(client, documentIds);
-    if (snapshot === first.snapshot) {
-      return { vectors, keywordsUsed: first.value, equal: true, reread: false };
-    }
-    return { vectors, keywordsUsed: await queryKeywordRows(client, phrase), equal: false, reread: true };
-  });
+  const second = await withSnapshotTransaction(
+    resolutionClient,
+    async (client, snapshot) => {
+      const vectors = await queryVectorRows(client, documentIds);
+      if (snapshot === first.snapshot) {
+        return {
+          vectors,
+          keywordsUsed: first.value,
+          equal: true,
+          reread: false,
+        };
+      }
+      return {
+        vectors,
+        keywordsUsed: await queryKeywordRows(client, phrase),
+        equal: false,
+        reread: true,
+      };
+    },
+  );
   return {
     firstSnapshot: first.snapshot,
     secondSnapshot: second.snapshot,
@@ -752,8 +1055,14 @@ async function readSingleSnapshotReference(
   }));
 }
 
-function catalogPrices(rows: readonly CatalogVersionRow[]): Record<string, string> {
-  return Object.fromEntries([...rows].sort(compareCatalogRows).map((row) => [row.itemCode, row.itemPrice]));
+function catalogPrices(
+  rows: readonly CatalogVersionRow[],
+): Record<string, string> {
+  return Object.fromEntries(
+    [...rows]
+      .sort(compareCatalogRows)
+      .map((row) => [row.itemCode, row.itemPrice]),
+  );
 }
 
 function recordGuardOutcome(
@@ -774,7 +1083,11 @@ function recordGuardOutcome(
     if (firstPrices === usedPrices) metrics.falseMismatches += 1;
     else metrics.necessaryMismatches += 1;
   }
-  if (usedPrices !== vectorPrices || usedPrices !== referenceKeywords || vectorPrices !== referenceVectors) {
+  if (
+    usedPrices !== vectorPrices ||
+    usedPrices !== referenceKeywords ||
+    vectorPrices !== referenceVectors
+  ) {
     metrics.staleReuse += 1;
   }
 }
@@ -788,7 +1101,10 @@ function summarize(samples: readonly number[]): {
 } {
   const sorted = [...samples].sort((left, right) => left - right);
   const pick = (percentile: number): number => {
-    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((percentile / 100) * sorted.length) - 1));
+    const index = Math.min(
+      sorted.length - 1,
+      Math.max(0, Math.ceil((percentile / 100) * sorted.length) - 1),
+    );
     return sorted[index] ?? 0;
   };
   return {
@@ -827,14 +1143,23 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
   const readerB = new pg.Client({ connectionString: databaseUrl });
   const writer = new pg.Client({ connectionString: databaseUrl });
   const reference = new pg.Client({ connectionString: databaseUrl });
-  await Promise.all([readerA.connect(), readerB.connect(), writer.connect(), reference.connect()]);
+  await Promise.all([
+    readerA.connect(),
+    readerB.connect(),
+    writer.connect(),
+    reference.connect(),
+  ]);
   try {
     const pidRows = await Promise.all([
       readerA.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'),
       readerB.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'),
     ]);
     assert.ok(pidRows[0].rows[0]?.pid && pidRows[1].rows[0]?.pid);
-    assert.notEqual(pidRows[0].rows[0].pid, pidRows[1].rows[0].pid, 'guard reads must use two backends');
+    assert.notEqual(
+      pidRows[0].rows[0].pid,
+      pidRows[1].rows[0].pid,
+      'guard reads must use two backends',
+    );
 
     const metrics: GuardMetrics = {
       comparisons: 0,
@@ -849,51 +1174,117 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
     for (let repeat = 0; repeat < SNAPSHOT_REPEATS; repeat += 1) {
       // Stable data: equal snapshots reuse the first read.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
-      const stable = await runGuardedSnapshotRead(readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS, async () => undefined);
+      const stable = await runGuardedSnapshotRead(
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => undefined,
+      );
       assert.equal(stable.equal, true);
       assert.equal(stable.reused, true);
       assert.equal(stable.reread, false);
       assert.equal(stable.firstSnapshot, stable.secondSnapshot);
       assert.deepEqual(catalogPrices(stable.keywordsUsed), SNAPSHOT_V1.prices);
       assert.deepEqual(catalogPrices(stable.vectors), SNAPSHOT_V1.prices);
-      const stableReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(stableReference.keywords), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(stableReference.vectors), SNAPSHOT_V1.prices);
+      const stableReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(stableReference.keywords),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(stableReference.vectors),
+        SNAPSHOT_V1.prices,
+      );
       recordGuardOutcome(metrics, stable, stableReference);
 
       // Unrelated commit: snapshot changes conservatively even though catalog rows do not.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
       const unrelated = await runGuardedSnapshotRead(
-        readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS,
-        async () => { await writer.query("UPDATE public.task1_unrelated SET note = $1 WHERE id = 1", [`unrelated-${repeat}`]); },
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => {
+          await writer.query(
+            'UPDATE public.task1_unrelated SET note = $1 WHERE id = 1',
+            [`unrelated-${repeat}`],
+          );
+        },
       );
       assert.equal(unrelated.equal, false);
       assert.equal(unrelated.reused, false);
       assert.equal(unrelated.reread, true);
-      assert.deepEqual(catalogPrices(unrelated.firstKeywords), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(unrelated.keywordsUsed), SNAPSHOT_V1.prices);
+      assert.deepEqual(
+        catalogPrices(unrelated.firstKeywords),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(unrelated.keywordsUsed),
+        SNAPSHOT_V1.prices,
+      );
       assert.deepEqual(catalogPrices(unrelated.vectors), SNAPSHOT_V1.prices);
-      const unrelatedReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
+      const unrelatedReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
       recordGuardOutcome(metrics, unrelated, unrelatedReference);
 
       // In-flight replacement across both reads: both snapshots see pre-publication rows.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
       await beginCatalogReplacement(writer, SNAPSHOT_V2);
-      const inFlight = await runGuardedSnapshotRead(readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS, async () => undefined);
+      const inFlight = await runGuardedSnapshotRead(
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => undefined,
+      );
       assert.equal(inFlight.equal, true);
       assert.equal(inFlight.reused, true);
-      assert.deepEqual(catalogPrices(inFlight.keywordsUsed), SNAPSHOT_V1.prices);
+      assert.deepEqual(
+        catalogPrices(inFlight.keywordsUsed),
+        SNAPSHOT_V1.prices,
+      );
       assert.deepEqual(catalogPrices(inFlight.vectors), SNAPSHOT_V1.prices);
-      const inFlightReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(inFlightReference.keywords), SNAPSHOT_V1.prices);
+      const inFlightReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(inFlightReference.keywords),
+        SNAPSHOT_V1.prices,
+      );
       recordGuardOutcome(metrics, inFlight, inFlightReference);
       await writer.query('COMMIT');
-      const afterCommit = await runGuardedSnapshotRead(readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS, async () => undefined);
+      const afterCommit = await runGuardedSnapshotRead(
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => undefined,
+      );
       assert.equal(afterCommit.equal, true);
-      assert.deepEqual(catalogPrices(afterCommit.keywordsUsed), SNAPSHOT_V2.prices);
+      assert.deepEqual(
+        catalogPrices(afterCommit.keywordsUsed),
+        SNAPSHOT_V2.prices,
+      );
       assert.deepEqual(catalogPrices(afterCommit.vectors), SNAPSHOT_V2.prices);
-      const afterReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(afterReference.keywords), SNAPSHOT_V2.prices);
+      const afterReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(afterReference.keywords),
+        SNAPSHOT_V2.prices,
+      );
       recordGuardOutcome(metrics, afterCommit, afterReference);
 
       // A writer that starts (but does not commit) after the keyword read leaves the
@@ -901,31 +1292,74 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
       // so reuse is safe; once it commits, later snapshots must change.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
       const startsBetween = await runGuardedSnapshotRead(
-        readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS,
-        async () => { await beginCatalogReplacement(writer, SNAPSHOT_V2); },
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => {
+          await beginCatalogReplacement(writer, SNAPSHOT_V2);
+        },
       );
       assert.equal(startsBetween.equal, true);
       assert.equal(startsBetween.reused, true);
       assert.equal(startsBetween.reread, false);
-      assert.deepEqual(catalogPrices(startsBetween.firstKeywords), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(startsBetween.keywordsUsed), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(startsBetween.vectors), SNAPSHOT_V1.prices);
-      const startsBetweenReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(startsBetweenReference.keywords), SNAPSHOT_V1.prices);
+      assert.deepEqual(
+        catalogPrices(startsBetween.firstKeywords),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(startsBetween.keywordsUsed),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(startsBetween.vectors),
+        SNAPSHOT_V1.prices,
+      );
+      const startsBetweenReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(startsBetweenReference.keywords),
+        SNAPSHOT_V1.prices,
+      );
       recordGuardOutcome(metrics, startsBetween, startsBetweenReference);
       await writer.query('COMMIT');
-      const afterBetweenCommit = await runGuardedSnapshotRead(readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS, async () => undefined);
+      const afterBetweenCommit = await runGuardedSnapshotRead(
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => undefined,
+      );
       assert.equal(afterBetweenCommit.reread, false);
-      assert.deepEqual(catalogPrices(afterBetweenCommit.keywordsUsed), SNAPSHOT_V2.prices);
-      assert.deepEqual(catalogPrices(afterBetweenCommit.vectors), SNAPSHOT_V2.prices);
-      const betweenReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(betweenReference.keywords), SNAPSHOT_V2.prices);
+      assert.deepEqual(
+        catalogPrices(afterBetweenCommit.keywordsUsed),
+        SNAPSHOT_V2.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(afterBetweenCommit.vectors),
+        SNAPSHOT_V2.prices,
+      );
+      const betweenReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(betweenReference.keywords),
+        SNAPSHOT_V2.prices,
+      );
       recordGuardOutcome(metrics, afterBetweenCommit, betweenReference);
 
       // Production-like replacement committed between reads: stale keyword rows are never reused.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
       const replacement = await runGuardedSnapshotRead(
-        readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS,
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
         async () => {
           await beginCatalogReplacement(writer, SNAPSHOT_V2);
           await writer.query('COMMIT');
@@ -934,49 +1368,112 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
       assert.equal(replacement.equal, false);
       assert.equal(replacement.reused, false);
       assert.equal(replacement.reread, true);
-      assert.deepEqual(catalogPrices(replacement.firstKeywords), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(replacement.keywordsUsed), SNAPSHOT_V2.prices);
+      assert.deepEqual(
+        catalogPrices(replacement.firstKeywords),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(replacement.keywordsUsed),
+        SNAPSHOT_V2.prices,
+      );
       assert.deepEqual(catalogPrices(replacement.vectors), SNAPSHOT_V2.prices);
-      const replacementReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(replacementReference.keywords), SNAPSHOT_V2.prices);
-      assert.deepEqual(catalogPrices(replacementReference.vectors), SNAPSHOT_V2.prices);
+      const replacementReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(replacementReference.keywords),
+        SNAPSHOT_V2.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(replacementReference.vectors),
+        SNAPSHOT_V2.prices,
+      );
       recordGuardOutcome(metrics, replacement, replacementReference);
 
       // Replacement already in flight at the first snapshot, committed before the second.
       await resetSnapshotCatalog(reference, SNAPSHOT_V1);
       await beginCatalogReplacement(writer, SNAPSHOT_V2);
       const commitBetween = await runGuardedSnapshotRead(
-        readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS,
-        async () => { await writer.query('COMMIT'); },
+        readerA,
+        readerB,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+        async () => {
+          await writer.query('COMMIT');
+        },
       );
       assert.equal(commitBetween.equal, false);
       assert.equal(commitBetween.reused, false);
-      assert.deepEqual(catalogPrices(commitBetween.firstKeywords), SNAPSHOT_V1.prices);
-      assert.deepEqual(catalogPrices(commitBetween.keywordsUsed), SNAPSHOT_V2.prices);
-      assert.deepEqual(catalogPrices(commitBetween.vectors), SNAPSHOT_V2.prices);
-      const commitBetweenReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-      assert.deepEqual(catalogPrices(commitBetweenReference.keywords), SNAPSHOT_V2.prices);
+      assert.deepEqual(
+        catalogPrices(commitBetween.firstKeywords),
+        SNAPSHOT_V1.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(commitBetween.keywordsUsed),
+        SNAPSHOT_V2.prices,
+      );
+      assert.deepEqual(
+        catalogPrices(commitBetween.vectors),
+        SNAPSHOT_V2.prices,
+      );
+      const commitBetweenReference = await readSingleSnapshotReference(
+        reference,
+        SNAPSHOT_PHRASE,
+        SNAPSHOT_DOCUMENT_IDS,
+      );
+      assert.deepEqual(
+        catalogPrices(commitBetweenReference.keywords),
+        SNAPSHOT_V2.prices,
+      );
       recordGuardOutcome(metrics, commitBetween, commitBetweenReference);
     }
 
     // Direct UPDATE committed between reads is also detected.
     await resetSnapshotCatalog(reference, SNAPSHOT_V2);
     const directUpdate = await runGuardedSnapshotRead(
-      readerA, readerB, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS,
+      readerA,
+      readerB,
+      SNAPSHOT_PHRASE,
+      SNAPSHOT_DOCUMENT_IDS,
       async () => {
-        await writer.query("UPDATE public.products SET item_price = '30.00' WHERE chain_id = $1 AND item_code = 'A1'", [SNAPSHOT_CHAIN]);
+        await writer.query(
+          "UPDATE public.products SET item_price = '30.00' WHERE chain_id = $1 AND item_code = 'A1'",
+          [SNAPSHOT_CHAIN],
+        );
       },
     );
     assert.equal(directUpdate.equal, false);
     assert.equal(directUpdate.reread, true);
-    assert.deepEqual(catalogPrices(directUpdate.firstKeywords), SNAPSHOT_V2.prices);
-    assert.deepEqual(catalogPrices(directUpdate.keywordsUsed), { A1: '30.00', A2: SNAPSHOT_V2.prices.A2 });
-    assert.deepEqual(catalogPrices(directUpdate.vectors), { A1: '30.00', A2: SNAPSHOT_V2.prices.A2 });
-    const directReference = await readSingleSnapshotReference(reference, SNAPSHOT_PHRASE, SNAPSHOT_DOCUMENT_IDS);
-    assert.deepEqual(catalogPrices(directReference.keywords), { A1: '30.00', A2: SNAPSHOT_V2.prices.A2 });
+    assert.deepEqual(
+      catalogPrices(directUpdate.firstKeywords),
+      SNAPSHOT_V2.prices,
+    );
+    assert.deepEqual(catalogPrices(directUpdate.keywordsUsed), {
+      A1: '30.00',
+      A2: SNAPSHOT_V2.prices.A2,
+    });
+    assert.deepEqual(catalogPrices(directUpdate.vectors), {
+      A1: '30.00',
+      A2: SNAPSHOT_V2.prices.A2,
+    });
+    const directReference = await readSingleSnapshotReference(
+      reference,
+      SNAPSHOT_PHRASE,
+      SNAPSHOT_DOCUMENT_IDS,
+    );
+    assert.deepEqual(catalogPrices(directReference.keywords), {
+      A1: '30.00',
+      A2: SNAPSHOT_V2.prices.A2,
+    });
     recordGuardOutcome(metrics, directUpdate, directReference);
 
-    assert.equal(metrics.staleReuse, 0, 'guard reused rows that did not match the resolution snapshot reference');
+    assert.equal(
+      metrics.staleReuse,
+      0,
+      'guard reused rows that did not match the resolution snapshot reference',
+    );
     assert.equal(metrics.errors, 0);
     assert.deepEqual(metrics, {
       comparisons: SNAPSHOT_REPEATS * 8 + 1,
@@ -1020,18 +1517,56 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
     const guardedMismatchCosts: number[] = [];
     for (let warmup = 0; warmup < 5; warmup += 1) {
       await measureSingleSnapshotLocalMs(readerA, costPhrases, costDocumentIds);
-      await measureGuardedLocalMs(readerA, readerB, costPhrases, costDocumentIds, async () => undefined);
-      await measureGuardedLocalMs(readerA, readerB, costPhrases, costDocumentIds, async () => {
-        await writer.query("UPDATE public.task1_unrelated SET note = 'mismatch-warmup' WHERE id = 1");
-      });
+      await measureGuardedLocalMs(
+        readerA,
+        readerB,
+        costPhrases,
+        costDocumentIds,
+        async () => undefined,
+      );
+      await measureGuardedLocalMs(
+        readerA,
+        readerB,
+        costPhrases,
+        costDocumentIds,
+        async () => {
+          await writer.query(
+            "UPDATE public.task1_unrelated SET note = 'mismatch-warmup' WHERE id = 1",
+          );
+        },
+      );
     }
     await resetSnapshotCatalog(reference, SNAPSHOT_V1);
     for (let index = 0; index < SNAPSHOT_COST_SAMPLES; index += 1) {
-      singleSnapshotCosts.push(await measureSingleSnapshotLocalMs(readerA, costPhrases, costDocumentIds));
-      guardedStableCosts.push((await measureGuardedLocalMs(readerA, readerB, costPhrases, costDocumentIds, async () => undefined)).localMs);
+      singleSnapshotCosts.push(
+        await measureSingleSnapshotLocalMs(
+          readerA,
+          costPhrases,
+          costDocumentIds,
+        ),
+      );
+      guardedStableCosts.push(
+        (
+          await measureGuardedLocalMs(
+            readerA,
+            readerB,
+            costPhrases,
+            costDocumentIds,
+            async () => undefined,
+          )
+        ).localMs,
+      );
       const mismatch = await measureGuardedLocalMs(
-        readerA, readerB, costPhrases, costDocumentIds,
-        async () => { await writer.query("UPDATE public.task1_unrelated SET note = $1 WHERE id = 1", [`mismatch-${index}`]); },
+        readerA,
+        readerB,
+        costPhrases,
+        costDocumentIds,
+        async () => {
+          await writer.query(
+            'UPDATE public.task1_unrelated SET note = $1 WHERE id = 1',
+            [`mismatch-${index}`],
+          );
+        },
       );
       assert.equal(mismatch.reread, true);
       guardedMismatchCosts.push(mismatch.localMs);
@@ -1043,12 +1578,18 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
       clients: 'two distinct PostgreSQL backends (pg.Client)',
       scenarios: {
         stable: 'equal snapshots, keyword rows reused',
-        unrelatedCommit: 'snapshot changes, conservative reread, catalog rows unchanged',
-        inFlightReplacement: 'equal snapshots, pre-publication rows visible to both reads',
-        writerStartsBetweenReads: 'snapshot unchanged (uncommitted xid invisible in both), pre-publication rows reused safely',
-        replacementCommittedBetweenReads: 'snapshot changes, stale keyword rows rejected, reread sees new prices',
-        replacementInFlightThenCommitted: 'snapshot changes when in-flight xid commits, reread sees new prices',
-        directUpdateCommittedBetweenReads: 'snapshot changes, reread sees updated price',
+        unrelatedCommit:
+          'snapshot changes, conservative reread, catalog rows unchanged',
+        inFlightReplacement:
+          'equal snapshots, pre-publication rows visible to both reads',
+        writerStartsBetweenReads:
+          'snapshot unchanged (uncommitted xid invisible in both), pre-publication rows reused safely',
+        replacementCommittedBetweenReads:
+          'snapshot changes, stale keyword rows rejected, reread sees new prices',
+        replacementInFlightThenCommitted:
+          'snapshot changes when in-flight xid commits, reread sees new prices',
+        directUpdateCommittedBetweenReads:
+          'snapshot changes, reread sees updated price',
       },
       guardMetrics: metrics,
       snapshotQueryCostUs: {
@@ -1069,7 +1610,11 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
     };
     console.log(`TASK1_SNAPSHOT ${JSON.stringify(snapshotReport)}`);
   } finally {
-    await Promise.all([readerA, readerB, writer, reference].map((client) => client.end().catch(() => undefined)));
+    await Promise.all(
+      [readerA, readerB, writer, reference].map((client) =>
+        client.end().catch(() => undefined),
+      ),
+    );
   }
 });
 
@@ -1226,14 +1771,24 @@ const BASELINE_V2: BaselineVersion = {
 };
 
 const BASELINE_QUERY_ONE = { queryType: 'name' as const, q: 'oat milk' };
-const BASELINE_QUERY_TWO = { queryType: 'name' as const, q: 'oat milk', alternativeQuery: 'barista' };
+const BASELINE_QUERY_TWO = {
+  queryType: 'name' as const,
+  q: 'oat milk',
+  alternativeQuery: 'barista',
+};
 const BASELINE_ONE_URL = `/v1/search?country=IL&queryType=name&q=${encodeURIComponent('oat milk')}`;
 const BASELINE_TWO_URL =
   `/v1/search?country=IL&queryType=name&q=${encodeURIComponent('oat milk')}` +
   `&alternativeQuery=${encodeURIComponent('barista')}`;
 
-const BASELINE_EMBEDDING_DELAYS_MS: Readonly<Record<string, number>> = { 'oat milk': 12, barista: 24 };
-const BASELINE_ZILLIZ_DELAYS_MS: Readonly<Record<string, number>> = { 'oat milk': 18, barista: 12 };
+const BASELINE_EMBEDDING_DELAYS_MS: Readonly<Record<string, number>> = {
+  'oat milk': 12,
+  barista: 24,
+};
+const BASELINE_ZILLIZ_DELAYS_MS: Readonly<Record<string, number>> = {
+  'oat milk': 18,
+  barista: 12,
+};
 const BASELINE_RERANK_DELAY_MS = 15;
 const BASELINE_RERANK_SCORES: Readonly<Record<string, number>> = {
   'oat milk': 9,
@@ -1241,7 +1796,9 @@ const BASELINE_RERANK_SCORES: Readonly<Record<string, number>> = {
   'oat milk barista': 4,
   'milk chocolate': 2,
 };
-const BASELINE_VECTOR_HITS: Readonly<Record<string, readonly { documentId: string; similarity: number }[]>> = {
+const BASELINE_VECTOR_HITS: Readonly<
+  Record<string, readonly { documentId: string; similarity: number }[]>
+> = {
   'oat milk': [
     { documentId: '9203', similarity: 0.93 },
     { documentId: '9201', similarity: 0.88 },
@@ -1274,7 +1831,9 @@ async function provisionBaselineFixtureDatabase(): Promise<string> {
   const pool = createPool(databaseUrl, 15_000);
   try {
     await applyScraperSchema(pool);
-    await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+    await pool.query(
+      "ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'",
+    );
     await pool.query('ALTER TABLE public.chains ADD COLUMN country_code text');
     await pool.query(`
       CREATE TABLE public.fixture_ready_embeddings (
@@ -1321,7 +1880,10 @@ async function resetBaselineCatalog(client: pg.Client): Promise<void> {
     await client.query('DELETE FROM public.schedule_claims');
     await client.query('DELETE FROM public.refresh_run_chains');
     await client.query('DELETE FROM public.refresh_runs');
-    await client.query("UPDATE public.chains SET country_code = 'IL' WHERE id = ANY($1::text[])", [BASELINE_CHAIN_IDS]);
+    await client.query(
+      "UPDATE public.chains SET country_code = 'IL' WHERE id = ANY($1::text[])",
+      [BASELINE_CHAIN_IDS],
+    );
     await client.query(
       `INSERT INTO public.refresh_runs(id, origin, status, requested_chains, dispatch_state, started_at)
        VALUES ($1, 'MANUAL', 'RUNNING', $3::text[], 'ACKNOWLEDGED', now()),
@@ -1361,10 +1923,18 @@ async function resetBaselineCatalog(client: pg.Client): Promise<void> {
   }
 }
 
-async function beginBaselineReplacement(client: pg.Client, version: BaselineVersion): Promise<void> {
+async function beginBaselineReplacement(
+  client: pg.Client,
+  version: BaselineVersion,
+): Promise<void> {
   await client.query('BEGIN');
-  await client.query('SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE', ['shufersal']);
-  await client.query('DELETE FROM public.products WHERE chain_id = $1', ['shufersal']);
+  await client.query(
+    'SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE',
+    ['shufersal'],
+  );
+  await client.query('DELETE FROM public.products WHERE chain_id = $1', [
+    'shufersal',
+  ]);
   await insertBaselineProducts(client, version, ['shufersal']);
   await client.query(
     `UPDATE public.refresh_run_chains
@@ -1390,23 +1960,50 @@ function validateBaselineResponse(
   phraseMode: BaselinePhraseMode,
   allowRefreshVersions: boolean,
 ): void {
-  const expected = phraseMode === 'one'
-    ? [['B01', 9], ['B03', 4]]
-    : [['B01', 9], ['B02', 6], ['B03', 4]];
+  const expected =
+    phraseMode === 'one'
+      ? [
+          ['B01', 9],
+          ['B03', 4],
+        ]
+      : [
+          ['B01', 9],
+          ['B02', 6],
+          ['B03', 4],
+        ];
   assert.ok(Array.isArray(body), 'baseline search response must be an array');
   const items = body as BaselineResponseItem[];
-  assert.deepEqual(items.map((item) => [item.itemCode, item.score]), expected);
-  const versions = allowRefreshVersions ? [BASELINE_V1, BASELINE_V2] : [BASELINE_V1];
-  const matchesVersion = versions.some((version) => items.every((item) => {
-    const product = BASELINE_PRODUCTS.find(({ itemCode }) => itemCode === item.itemCode);
-    if (!product) return false;
-    return item.chainId === product.chainId && item.itemPrice === version.prices[product.itemCode];
-  }));
+  assert.deepEqual(
+    items.map((item) => [item.itemCode, item.score]),
+    expected,
+  );
+  const versions = allowRefreshVersions
+    ? [BASELINE_V1, BASELINE_V2]
+    : [BASELINE_V1];
+  const matchesVersion = versions.some((version) =>
+    items.every((item) => {
+      const product = BASELINE_PRODUCTS.find(
+        ({ itemCode }) => itemCode === item.itemCode,
+      );
+      if (!product) return false;
+      return (
+        item.chainId === product.chainId &&
+        item.itemPrice === version.prices[product.itemCode]
+      );
+    }),
+  );
   assert.equal(
     matchesVersion,
     true,
     `baseline response did not match a single catalog version: ` +
-      JSON.stringify(items.map(({ itemCode, chainId, itemPrice, score }) => ({ itemCode, chainId, itemPrice, score }))),
+      JSON.stringify(
+        items.map(({ itemCode, chainId, itemPrice, score }) => ({
+          itemCode,
+          chainId,
+          itemPrice,
+          score,
+        })),
+      ),
   );
 }
 
@@ -1419,7 +2016,11 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
-  const searchTimingEvents: { stage: string; reread?: boolean; durationMs?: number }[] = [];
+  const searchTimingEvents: {
+    stage: string;
+    reread?: boolean;
+    durationMs?: number;
+  }[] = [];
   const resetClient = new pg.Client({ connectionString: databaseUrl });
   await resetClient.connect();
   await resetBaselineCatalog(resetClient);
@@ -1444,13 +2045,20 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       const embeddingDelay = BASELINE_EMBEDDING_DELAYS_MS[phrase];
       const zillizDelay = BASELINE_ZILLIZ_DELAYS_MS[phrase];
       const hits = BASELINE_VECTOR_HITS[phrase];
-      if (embeddingDelay === undefined || zillizDelay === undefined || !hits) return [];
+      if (embeddingDelay === undefined || zillizDelay === undefined || !hits)
+        return [];
       const embeddingStarted = performance.now();
       await delay(embeddingDelay);
-      searchTimingEvents.push({ stage: 'embedding', durationMs: performance.now() - embeddingStarted });
+      searchTimingEvents.push({
+        stage: 'embedding',
+        durationMs: performance.now() - embeddingStarted,
+      });
       const zillizStarted = performance.now();
       await delay(zillizDelay);
-      searchTimingEvents.push({ stage: 'zilliz', durationMs: performance.now() - zillizStarted });
+      searchTimingEvents.push({
+        stage: 'zilliz',
+        durationMs: performance.now() - zillizStarted,
+      });
       return hits.map((hit) => ({ ...hit }));
     },
     async rerank(_query, passages) {
@@ -1458,7 +2066,8 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       return passages.map((passage) => {
         const name = passage.split('\n')[0] ?? '';
         const score = BASELINE_RERANK_SCORES[name];
-        if (score === undefined) throw new Error(`Missing baseline rerank score for ${name}`);
+        if (score === undefined)
+          throw new Error(`Missing baseline rerank score for ${name}`);
         return score;
       });
     },
@@ -1472,8 +2081,16 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
   });
 
   try {
-    const directOne = await hybridSearch(BASELINE_QUERY_ONE, 'IL', markets.sourcesFor('IL'));
-    const directTwo = await hybridSearch(BASELINE_QUERY_TWO, 'IL', markets.sourcesFor('IL'));
+    const directOne = await hybridSearch(
+      BASELINE_QUERY_ONE,
+      'IL',
+      markets.sourcesFor('IL'),
+    );
+    const directTwo = await hybridSearch(
+      BASELINE_QUERY_TWO,
+      'IL',
+      markets.sourcesFor('IL'),
+    );
     assert.ok(directOne.trace && directTwo.trace);
 
     const expectedOneRrf = 1 / 61 + 1 / 62;
@@ -1484,33 +2101,56 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     };
     const oneFused = directOne.trace.stageOutputs.fusedResults;
     const twoFused = directTwo.trace.stageOutputs.fusedResults;
-    assert.deepEqual(oneFused.map(({ sku, chainId }) => [sku, chainId]), [
-      ['B03', 'carrefour'],
-      ['B01', 'shufersal'],
-    ]);
+    assert.deepEqual(
+      oneFused.map(({ sku, chainId }) => [sku, chainId]),
+      [
+        ['B03', 'carrefour'],
+        ['B01', 'shufersal'],
+      ],
+    );
     for (const row of oneFused) {
-      assert.ok(Math.abs(row.rrfScore - expectedOneRrf) < 1e-12, `one-phrase RRF score mismatch: ${row.rrfScore}`);
+      assert.ok(
+        Math.abs(row.rrfScore - expectedOneRrf) < 1e-12,
+        `one-phrase RRF score mismatch: ${row.rrfScore}`,
+      );
     }
-    assert.deepEqual(twoFused.map(({ sku, chainId }) => [sku, chainId]), [
-      ['B03', 'carrefour'],
-      ['B02', 'shufersal'],
-      ['B01', 'shufersal'],
-    ]);
-    assert.ok(Math.abs((twoFused[0]?.rrfScore ?? 0) - expectedTwoRrf.B03) < 1e-12);
-    assert.ok(Math.abs((twoFused[1]?.rrfScore ?? 0) - expectedTwoRrf.B02) < 1e-12);
-    assert.ok(Math.abs((twoFused[2]?.rrfScore ?? 0) - expectedTwoRrf.B01) < 1e-12);
-    assert.deepEqual(directOne.items.map((item) => [item.itemCode, item.score]), [
-      ['B01', 9],
-      ['B03', 4],
-    ]);
-    assert.deepEqual(directTwo.items.map((item) => [item.itemCode, item.score]), [
-      ['B01', 9],
-      ['B02', 6],
-      ['B03', 4],
-    ]);
+    assert.deepEqual(
+      twoFused.map(({ sku, chainId }) => [sku, chainId]),
+      [
+        ['B03', 'carrefour'],
+        ['B02', 'shufersal'],
+        ['B01', 'shufersal'],
+      ],
+    );
+    assert.ok(
+      Math.abs((twoFused[0]?.rrfScore ?? 0) - expectedTwoRrf.B03) < 1e-12,
+    );
+    assert.ok(
+      Math.abs((twoFused[1]?.rrfScore ?? 0) - expectedTwoRrf.B02) < 1e-12,
+    );
+    assert.ok(
+      Math.abs((twoFused[2]?.rrfScore ?? 0) - expectedTwoRrf.B01) < 1e-12,
+    );
+    assert.deepEqual(
+      directOne.items.map((item) => [item.itemCode, item.score]),
+      [
+        ['B01', 9],
+        ['B03', 4],
+      ],
+    );
+    assert.deepEqual(
+      directTwo.items.map((item) => [item.itemCode, item.score]),
+      [
+        ['B01', 9],
+        ['B02', 6],
+        ['B03', 4],
+      ],
+    );
 
     // Warm all four pooled connections before instrumenting acquisition waits.
-    const warmedClients = await Promise.all(Array.from({ length: 4 }, () => pool.connect()));
+    const warmedClients = await Promise.all(
+      Array.from({ length: 4 }, () => pool.connect()),
+    );
     for (const client of warmedClients) client.release();
 
     const poolWaitSamples: number[] = [];
@@ -1535,9 +2175,13 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       poolConnectErrors = 0;
     };
 
-    const runScenario = async (spec: BaselineScenarioSpec): Promise<BaselineScenarioResult> => {
-      const url = spec.phraseMode === 'one' ? BASELINE_ONE_URL : BASELINE_TWO_URL;
-      const sequentialSamples = spec.sequentialSamples ?? BASELINE_SEQUENTIAL_SAMPLES;
+    const runScenario = async (
+      spec: BaselineScenarioSpec,
+    ): Promise<BaselineScenarioResult> => {
+      const url =
+        spec.phraseMode === 'one' ? BASELINE_ONE_URL : BASELINE_TWO_URL;
+      const sequentialSamples =
+        spec.sequentialSamples ?? BASELINE_SEQUENTIAL_SAMPLES;
       const concurrency = spec.concurrency ?? BASELINE_CONCURRENCY;
       const waves = spec.waves ?? BASELINE_WAVES;
       const durations: number[] = [];
@@ -1559,16 +2203,26 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
           const response = await app.inject(url);
           const durationMs = performance.now() - started;
           if (response.statusCode !== 200) {
-            throw new Error(`status ${response.statusCode}: ${response.body.slice(0, 200)}`);
+            throw new Error(
+              `status ${response.statusCode}: ${response.body.slice(0, 200)}`,
+            );
           }
-          validateBaselineResponse(response.json(), spec.phraseMode, allowRefreshVersions);
+          validateBaselineResponse(
+            response.json(),
+            spec.phraseMode,
+            allowRefreshVersions,
+          );
           durations.push(durationMs);
         } catch (error) {
           errors += 1;
-          requestErrors.push(error instanceof Error ? error.message : String(error));
+          requestErrors.push(
+            error instanceof Error ? error.message : String(error),
+          );
         }
       };
-      const runWorkload = async (allowRefreshVersions: boolean): Promise<void> => {
+      const runWorkload = async (
+        allowRefreshVersions: boolean,
+      ): Promise<void> => {
         if (spec.mode === 'sequential') {
           for (let index = 0; index < sequentialSamples; index += 1) {
             await measure(allowRefreshVersions);
@@ -1576,7 +2230,11 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
           return;
         }
         for (let wave = 0; wave < waves; wave += 1) {
-          await Promise.all(Array.from({ length: concurrency }, () => measure(allowRefreshVersions)));
+          await Promise.all(
+            Array.from({ length: concurrency }, () =>
+              measure(allowRefreshVersions),
+            ),
+          );
         }
       };
 
@@ -1599,7 +2257,9 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
               useV2 = !useV2;
             } catch (error) {
               writerErrors += 1;
-              errorMessages.push(error instanceof Error ? error.message : String(error));
+              errorMessages.push(
+                error instanceof Error ? error.message : String(error),
+              );
               await writerClient.query('ROLLBACK').catch(() => undefined);
               break;
             }
@@ -1613,14 +2273,21 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
           await writerTask;
           await writerClient.end().catch(() => undefined);
         }
-        refresh = { replacementsCommitted, errors: writerErrors, errorMessages };
+        refresh = {
+          replacementsCommitted,
+          errors: writerErrors,
+          errorMessages,
+        };
       } else {
         await runWorkload(false);
       }
 
-      const timingSummary = (stage: string) => roundedSummary(searchTimingEvents
-        .filter((event) => event.stage === stage)
-        .map((event) => event.durationMs ?? 0));
+      const timingSummary = (stage: string) =>
+        roundedSummary(
+          searchTimingEvents
+            .filter((event) => event.stage === stage)
+            .map((event) => event.durationMs ?? 0),
+        );
 
       return {
         name: spec.name,
@@ -1633,9 +2300,12 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
         poolAcquisitions,
         poolConnectErrors,
         poolWaitMs: roundedSummary(poolWaitSamples),
-        hydrationReads: searchTimingEvents.filter(({ stage }) => stage === 'hydration').length,
-        authoritativeRereads: searchTimingEvents.filter(({ stage, reread }) =>
-          stage === 'hydration' && reread === true).length,
+        hydrationReads: searchTimingEvents.filter(
+          ({ stage }) => stage === 'hydration',
+        ).length,
+        authoritativeRereads: searchTimingEvents.filter(
+          ({ stage, reread }) => stage === 'hydration' && reread === true,
+        ).length,
         stableRankingValidatedSamples: durations.length,
         stageMs: {
           embedding: timingSummary('embedding'),
@@ -1694,30 +2364,34 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       }),
     ];
 
-    const fusedSummary = (rows: typeof oneFused) => rows.map(({ sku, chainId, rrfScore }) => ({
-      sku,
-      chainId,
-      rrfScore: round(rrfScore, 10),
-    }));
-    const finalSummary = (items: typeof directOne.items) => items.map((item, index) => ({
-      rank: index + 1,
-      sku: item.itemCode,
-      chainId: item.chainId,
-      price: item.itemPrice,
-      score: item.score,
-    }));
+    const fusedSummary = (rows: typeof oneFused) =>
+      rows.map(({ sku, chainId, rrfScore }) => ({
+        sku,
+        chainId,
+        rrfScore: round(rrfScore, 10),
+      }));
+    const finalSummary = (items: typeof directOne.items) =>
+      items.map((item, index) => ({
+        rank: index + 1,
+        sku: item.itemCode,
+        chainId: item.chainId,
+        price: item.itemPrice,
+        score: item.score,
+      }));
     const baselineReport = {
       task: 'Concurrent hybrid search',
       percentileMethod: 'nearest-rank',
       fixture: {
         database: BASELINE_DB_NAME,
         chains: BASELINE_CHAIN_IDS,
-        products: BASELINE_PRODUCTS.map(({ chainId, itemCode, itemName, documentId }) => ({
-          chainId,
-          itemCode,
-          itemName,
-          documentId,
-        })),
+        products: BASELINE_PRODUCTS.map(
+          ({ chainId, itemCode, itemName, documentId }) => ({
+            chainId,
+            itemCode,
+            itemName,
+            documentId,
+          }),
+        ),
         readyDocumentIds: BASELINE_PRODUCTS.map(({ documentId }) => documentId),
         rerankScores: BASELINE_RERANK_SCORES,
       },
@@ -1753,16 +2427,38 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     console.log(`HYBRID_SEARCH_MEASUREMENT ${JSON.stringify(baselineReport)}`);
 
     for (const scenario of scenarios) {
-      assert.equal(scenario.errors, 0, `${scenario.name}: ${scenario.requestErrors.join('; ')}`);
-      assert.equal(scenario.poolConnectErrors, 0, `${scenario.name}: pool connect errors`);
-      assert.ok(scenario.samples > 0, `${scenario.name}: no successful samples`);
-      assert.equal(scenario.poolAcquisitions, scenario.samples * 2, `${scenario.name}: expected keyword and hydration acquisitions per request`);
+      assert.equal(
+        scenario.errors,
+        0,
+        `${scenario.name}: ${scenario.requestErrors.join('; ')}`,
+      );
+      assert.equal(
+        scenario.poolConnectErrors,
+        0,
+        `${scenario.name}: pool connect errors`,
+      );
+      assert.ok(
+        scenario.samples > 0,
+        `${scenario.name}: no successful samples`,
+      );
+      assert.equal(
+        scenario.poolAcquisitions,
+        scenario.samples * 2,
+        `${scenario.name}: expected keyword and hydration acquisitions per request`,
+      );
       assert.equal(scenario.poolWaitMs.samples, scenario.poolAcquisitions);
       assert.equal(scenario.hydrationReads, scenario.samples);
       assert.equal(scenario.stableRankingValidatedSamples, scenario.samples);
       if (scenario.refresh) {
-        assert.equal(scenario.refresh.errors, 0, `${scenario.name}: ${scenario.refresh.errorMessages.join('; ')}`);
-        assert.ok(scenario.refresh.replacementsCommitted > 0, `${scenario.name}: refresh writer made no commits`);
+        assert.equal(
+          scenario.refresh.errors,
+          0,
+          `${scenario.name}: ${scenario.refresh.errorMessages.join('; ')}`,
+        );
+        assert.ok(
+          scenario.refresh.replacementsCommitted > 0,
+          `${scenario.name}: refresh writer made no commits`,
+        );
       }
     }
   } finally {
@@ -1777,7 +2473,10 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
 const TASK4_DB_NAME = 'supermarket_api_test_catalog_t4';
 const TASK4_POOL_APPLICATION_NAME = 'task4-catalog-pool';
 const TASK4_CHAINS = ['shufersal', 'carrefour', 'victory'] as const;
-const TASK4_SCOPE: CatalogScope = { country: 'IL', chainIds: ['shufersal', 'carrefour'] };
+const TASK4_SCOPE: CatalogScope = {
+  country: 'IL',
+  chainIds: ['shufersal', 'carrefour'],
+};
 const TASK4_QUERY = { q: 'oat milk', alternativeQuery: 'barista' };
 const TASK4_RUN_V1 = '00000000-0000-4000-8000-000000000301';
 const TASK4_RUN_V2 = '00000000-0000-4000-8000-000000000302';
@@ -1804,12 +2503,42 @@ interface Task4Product {
 }
 
 const TASK4_PRODUCTS: readonly Task4Product[] = [
-  { chainId: 'shufersal', itemCode: 'P1', itemName: 'oat milk', countryCode: 'IL' },
-  { chainId: 'shufersal', itemCode: 'P2', itemName: 'barista oat drink', countryCode: 'IL' },
-  { chainId: 'shufersal', itemCode: 'P3', itemName: 'oat milk barista', countryCode: 'IL' },
-  { chainId: 'shufersal', itemCode: 'P4', itemName: 'plain bread', countryCode: 'ES' },
-  { chainId: 'carrefour', itemCode: 'C1', itemName: 'oat milk', countryCode: 'IL' },
-  { chainId: 'victory', itemCode: 'V1', itemName: 'oat milk', countryCode: 'IL' },
+  {
+    chainId: 'shufersal',
+    itemCode: 'P1',
+    itemName: 'oat milk',
+    countryCode: 'IL',
+  },
+  {
+    chainId: 'shufersal',
+    itemCode: 'P2',
+    itemName: 'barista oat drink',
+    countryCode: 'IL',
+  },
+  {
+    chainId: 'shufersal',
+    itemCode: 'P3',
+    itemName: 'oat milk barista',
+    countryCode: 'IL',
+  },
+  {
+    chainId: 'shufersal',
+    itemCode: 'P4',
+    itemName: 'plain bread',
+    countryCode: 'ES',
+  },
+  {
+    chainId: 'carrefour',
+    itemCode: 'C1',
+    itemName: 'oat milk',
+    countryCode: 'IL',
+  },
+  {
+    chainId: 'victory',
+    itemCode: 'V1',
+    itemName: 'oat milk',
+    countryCode: 'IL',
+  },
 ];
 
 interface Task4Version {
@@ -1819,11 +2548,25 @@ interface Task4Version {
 
 const TASK4_VERSION_V1: Task4Version = {
   runId: TASK4_RUN_V1,
-  prices: { P1: '10.00', P2: '11.00', P3: '12.00', P4: '13.00', C1: '9.00', V1: '8.00' },
+  prices: {
+    P1: '10.00',
+    P2: '11.00',
+    P3: '12.00',
+    P4: '13.00',
+    C1: '9.00',
+    V1: '8.00',
+  },
 };
 const TASK4_VERSION_V2: Task4Version = {
   runId: TASK4_RUN_V2,
-  prices: { P1: '20.00', P2: '21.00', P3: '22.00', P4: '13.00', C1: '9.00', V1: '8.00' },
+  prices: {
+    P1: '20.00',
+    P2: '21.00',
+    P3: '22.00',
+    P4: '13.00',
+    C1: '9.00',
+    V1: '8.00',
+  },
 };
 
 interface Task4ReadyRow {
@@ -1834,16 +2577,66 @@ interface Task4ReadyRow {
 }
 
 const TASK4_READY_ROWS: readonly Task4ReadyRow[] = [
-  { documentId: TASK4_DOCS.neighborOfP1, chainId: 'shufersal', itemCode: 'P2', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.p1, chainId: 'shufersal', itemCode: 'P1', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.p2, chainId: 'shufersal', itemCode: 'P2', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.p3, chainId: 'shufersal', itemCode: 'P3', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.neighborOfP3, chainId: 'carrefour', itemCode: 'C1', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.c1, chainId: 'carrefour', itemCode: 'C1', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.missing, chainId: 'shufersal', itemCode: 'MISSING', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.readyCountryMismatch, chainId: 'shufersal', itemCode: 'P1', countryCode: 'ES' },
-  { documentId: TASK4_DOCS.excludedChain, chainId: 'victory', itemCode: 'V1', countryCode: 'IL' },
-  { documentId: TASK4_DOCS.productCountryMismatch, chainId: 'shufersal', itemCode: 'P4', countryCode: 'IL' },
+  {
+    documentId: TASK4_DOCS.neighborOfP1,
+    chainId: 'shufersal',
+    itemCode: 'P2',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.p1,
+    chainId: 'shufersal',
+    itemCode: 'P1',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.p2,
+    chainId: 'shufersal',
+    itemCode: 'P2',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.p3,
+    chainId: 'shufersal',
+    itemCode: 'P3',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.neighborOfP3,
+    chainId: 'carrefour',
+    itemCode: 'C1',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.c1,
+    chainId: 'carrefour',
+    itemCode: 'C1',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.missing,
+    chainId: 'shufersal',
+    itemCode: 'MISSING',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.readyCountryMismatch,
+    chainId: 'shufersal',
+    itemCode: 'P1',
+    countryCode: 'ES',
+  },
+  {
+    documentId: TASK4_DOCS.excludedChain,
+    chainId: 'victory',
+    itemCode: 'V1',
+    countryCode: 'IL',
+  },
+  {
+    documentId: TASK4_DOCS.productCountryMismatch,
+    chainId: 'shufersal',
+    itemCode: 'P4',
+    countryCode: 'IL',
+  },
 ];
 
 let task4Database: Promise<string> | undefined;
@@ -1868,7 +2661,9 @@ async function provisionTask4FixtureDatabase(): Promise<string> {
   const pool = createPool(databaseUrl, 15_000);
   try {
     await applyScraperSchema(pool);
-    await pool.query("ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'");
+    await pool.query(
+      "ALTER TABLE public.products ADD COLUMN country_code text NOT NULL DEFAULT 'IL'",
+    );
     await pool.query('ALTER TABLE public.chains ADD COLUMN country_code text');
     await pool.query(`
       CREATE TABLE public.fixture_ready_embeddings (
@@ -1893,7 +2688,10 @@ function createTask4SinglePool(databaseUrl: string): pg.Pool {
   });
 }
 
-function task4Logger(): { logger: Logger; transport: ReturnType<typeof createMemoryTransport> } {
+function task4Logger(): {
+  logger: Logger;
+  transport: ReturnType<typeof createMemoryTransport>;
+} {
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
     level: 'info',
@@ -1917,13 +2715,20 @@ async function assertTask4PoolReleased(pool: pg.Pool): Promise<void> {
          AND state LIKE 'idle in transaction%'`,
       [TASK4_POOL_APPLICATION_NAME],
     );
-    assert.equal(result.rows[0]?.count, 0, 'a catalog transaction remained open');
+    assert.equal(
+      result.rows[0]?.count,
+      0,
+      'a catalog transaction remained open',
+    );
   } finally {
     probe.release();
   }
 }
 
-async function resetTask4Catalog(client: pg.Client, version: Task4Version): Promise<void> {
+async function resetTask4Catalog(
+  client: pg.Client,
+  version: Task4Version,
+): Promise<void> {
   await client.query('BEGIN');
   try {
     await client.query(`
@@ -1974,7 +2779,9 @@ async function resetTask4Catalog(client: pg.Client, version: Task4Version): Prom
       });
     }
     for (const chainId of TASK4_CHAINS) {
-      const count = TASK4_PRODUCTS.filter((product) => product.chainId === chainId).length;
+      const count = TASK4_PRODUCTS.filter(
+        (product) => product.chainId === chainId,
+      ).length;
       await client.query(
         `UPDATE public.chains
          SET current_run_id = $1, catalog_updated_at = now(), source_updated_at = now(), product_count = $2
@@ -1995,9 +2802,16 @@ async function beginTask4Replacement(
   chainId: string,
 ): Promise<void> {
   await client.query('BEGIN');
-  await client.query('SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE', [chainId]);
-  await client.query('DELETE FROM public.products WHERE chain_id = $1', [chainId]);
-  const products = TASK4_PRODUCTS.filter((product) => product.chainId === chainId);
+  await client.query(
+    'SELECT id FROM public.chains WHERE id = $1 FOR NO KEY UPDATE',
+    [chainId],
+  );
+  await client.query('DELETE FROM public.products WHERE chain_id = $1', [
+    chainId,
+  ]);
+  const products = TASK4_PRODUCTS.filter(
+    (product) => product.chainId === chainId,
+  );
   for (const product of products) {
     await insertCatalogProduct(client, {
       chainId: product.chainId,
@@ -2033,7 +2847,10 @@ function task4Codes(products: readonly StoredProduct[]): [string, string][] {
 function task4VectorIds(): Map<string, readonly string[]> {
   return new Map<string, readonly string[]>([
     ['oat milk', [TASK4_DOCS.p1, TASK4_DOCS.c1, TASK4_DOCS.p1]],
-    ['barista', [TASK4_DOCS.p2, TASK4_DOCS.p1, TASK4_DOCS.missing, TASK4_DOCS.p2]],
+    [
+      'barista',
+      [TASK4_DOCS.p2, TASK4_DOCS.p1, TASK4_DOCS.missing, TASK4_DOCS.p2],
+    ],
   ]);
 }
 
@@ -2041,7 +2858,10 @@ function assertTask4ProductVersion(
   product: StoredProduct,
   prices: Readonly<Record<Task4ItemCode, string>>,
 ): void {
-  assert.ok(product.itemCode in prices, `unexpected product ${product.chainId}/${product.itemCode}`);
+  assert.ok(
+    product.itemCode in prices,
+    `unexpected product ${product.chainId}/${product.itemCode}`,
+  );
   assert.equal(product.itemPrice, prices[product.itemCode as Task4ItemCode]);
   for (const key of ['phrase_idx', 'phraseIdx', 'hit_idx', 'hitIdx']) {
     assert.equal(key in product, false, `leaked internal ordinal ${key}`);
@@ -2049,7 +2869,10 @@ function assertTask4ProductVersion(
 }
 
 function assertTask4KeywordVersion(
-  lists: readonly { phrase: string; hits: readonly { product: StoredProduct }[] }[],
+  lists: readonly {
+    phrase: string;
+    hits: readonly { product: StoredProduct }[];
+  }[],
   prices: Readonly<Record<Task4ItemCode, string>>,
 ): void {
   for (const { hits } of lists) {
@@ -2119,19 +2942,30 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
       return batch.call(reader, requests, TASK4_SCOPE);
     });
 
-    assert.deepEqual(groups.map(({ phrase }) => phrase), requests.map(({ phrase }) => phrase));
-    assert.deepEqual(groups.map(({ products }) => task4Codes(products)), [
-      [['carrefour', 'C1'], ['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
-      [],
-      [],
+    assert.deepEqual(
+      groups.map(({ phrase }) => phrase),
+      requests.map(({ phrase }) => phrase),
+    );
+    assert.deepEqual(
+      groups.map(({ products }) => task4Codes(products)),
       [
-        ['shufersal', 'P3'],
-        ['carrefour', 'C1'],
-        ['shufersal', 'P2'],
-        ['shufersal', 'P2'],
-        ['carrefour', 'C1'],
+        [
+          ['carrefour', 'C1'],
+          ['shufersal', 'P1'],
+          ['carrefour', 'C1'],
+          ['shufersal', 'P1'],
+        ],
+        [],
+        [],
+        [
+          ['shufersal', 'P3'],
+          ['carrefour', 'C1'],
+          ['shufersal', 'P2'],
+          ['shufersal', 'P2'],
+          ['carrefour', 'C1'],
+        ],
       ],
-    ]);
+    );
     for (const { products } of groups) {
       for (const product of products) {
         assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
@@ -2142,21 +2976,42 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
     // Batch results match the existing ordered per-call hydration query.
     for (const [index, request] of requests.entries()) {
       const individual = await catalog.withSnapshot((reader) =>
-        reader.findByDocumentIds(request.documentIds, TASK4_SCOPE));
-      assert.deepEqual(groups[index]?.products, individual, `batch hydration mismatch for ${request.phrase}`);
+        reader.findByDocumentIds(request.documentIds, TASK4_SCOPE),
+      );
+      assert.deepEqual(
+        groups[index]?.products,
+        individual,
+        `batch hydration mismatch for ${request.phrase}`,
+      );
     }
 
     // Chain scope is applied to every hit and remains independent of the phrase ordinals.
-    const altScope: CatalogScope = { country: 'IL', chainIds: ['shufersal', 'victory'] };
+    const altScope: CatalogScope = {
+      country: 'IL',
+      chainIds: ['shufersal', 'victory'],
+    };
     const alternate = await catalog.withSnapshot((reader) => {
       const batch = reader.findByDocumentIdsBatch;
       if (!batch) throw new Error('batch hydration is required');
-      return batch.call(reader, [{
-        phrase: 'mixed scope',
-        documentIds: [TASK4_DOCS.p1, TASK4_DOCS.excludedChain, TASK4_DOCS.c1],
-      }], altScope);
+      return batch.call(
+        reader,
+        [
+          {
+            phrase: 'mixed scope',
+            documentIds: [
+              TASK4_DOCS.p1,
+              TASK4_DOCS.excludedChain,
+              TASK4_DOCS.c1,
+            ],
+          },
+        ],
+        altScope,
+      );
     });
-    assert.deepEqual(task4Codes(alternate[0]!.products), [['shufersal', 'P1'], ['victory', 'V1']]);
+    assert.deepEqual(task4Codes(alternate[0]!.products), [
+      ['shufersal', 'P1'],
+      ['victory', 'V1'],
+    ]);
     await assertTask4PoolReleased(pool);
   } finally {
     await pool.end().catch(() => undefined);
@@ -2174,24 +3029,43 @@ test('local catalog phases reuse keyword lists, hydrate in one batch, skip zero 
   try {
     await resetTask4Catalog(setup, TASK4_VERSION_V1);
     const referenceKeywordLists = await catalog.withSnapshot((reader) =>
-      readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE));
+      readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE),
+    );
     await assertTask4PoolReleased(pool);
 
-    const keywordPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+    const keywordPhase = await readLocalKeywordPhase(
+      catalog,
+      TASK4_QUERY,
+      TASK4_SCOPE,
+    );
     await assertTask4PoolReleased(pool);
     assert.ok(keywordPhase.snapshot);
     assert.match(keywordPhase.snapshot, /^\d+:\d+:/);
-    assert.deepEqual(keywordPhase.lists.map(({ phrase }) => phrase), ['oat milk', 'barista']);
+    assert.deepEqual(
+      keywordPhase.lists.map(({ phrase }) => phrase),
+      ['oat milk', 'barista'],
+    );
     assert.deepEqual(keywordPhase.lists, referenceKeywordLists);
     assertTask4KeywordVersion(keywordPhase.lists, TASK4_VERSION_V1.prices);
-    assert.ok(keywordPhase.lists.every(({ hits }) =>
-      hits.every(({ product }) => product.chainId !== 'victory')));
+    assert.ok(
+      keywordPhase.lists.every(({ hits }) =>
+        hits.every(({ product }) => product.chainId !== 'victory'),
+      ),
+    );
     const phaseP1 = keywordPhase.lists
       .flatMap(({ hits }) => hits.map(({ product }) => product))
-      .find((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+      .find(
+        (product) =>
+          product.chainId === 'shufersal' && product.itemCode === 'P1',
+      );
     assert.equal(phaseP1?.itemPrice, '10.00');
 
-    const resolution = await resolveLocalVectorPhase(catalog, keywordPhase, task4VectorIds(), TASK4_SCOPE);
+    const resolution = await resolveLocalVectorPhase(
+      catalog,
+      keywordPhase,
+      task4VectorIds(),
+      TASK4_SCOPE,
+    );
     await assertTask4PoolReleased(pool);
     assert.equal(resolution.hydrated, true);
     assert.equal(resolution.reread, false);
@@ -2199,18 +3073,35 @@ test('local catalog phases reuse keyword lists, hydrate in one batch, skip zero 
     assert.deepEqual(resolution.keywordLists, keywordPhase.lists);
     assert.deepEqual(resolution.keywordLists, referenceKeywordLists);
     assertTask4KeywordVersion(resolution.keywordLists, TASK4_VERSION_V1.prices);
-    assert.deepEqual(resolution.vectorLists.map(({ phrase }) => phrase), ['oat milk', 'barista']);
-    assert.deepEqual(resolution.vectorLists.map(({ products }) => task4Codes(products)), [
-      [['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
-      [['shufersal', 'P2'], ['shufersal', 'P1'], ['shufersal', 'P2']],
-    ]);
+    assert.deepEqual(
+      resolution.vectorLists.map(({ phrase }) => phrase),
+      ['oat milk', 'barista'],
+    );
+    assert.deepEqual(
+      resolution.vectorLists.map(({ products }) => task4Codes(products)),
+      [
+        [
+          ['shufersal', 'P1'],
+          ['carrefour', 'C1'],
+          ['shufersal', 'P1'],
+        ],
+        [
+          ['shufersal', 'P2'],
+          ['shufersal', 'P1'],
+          ['shufersal', 'P2'],
+        ],
+      ],
+    );
     for (const { products } of resolution.vectorLists) {
-      for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+      for (const product of products)
+        assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
     }
 
     let openedTransactions = 0;
     const spy: CatalogSnapshotStore = {
-      withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      withSnapshot<T>(
+        fn: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         openedTransactions += 1;
         return catalog.withSnapshot(fn);
       },
@@ -2218,10 +3109,17 @@ test('local catalog phases reuse keyword lists, hydrate in one batch, skip zero 
     const skipped = await resolveLocalVectorPhase(
       spy,
       keywordPhase,
-      new Map([['oat milk', []], ['barista', []]]),
+      new Map([
+        ['oat milk', []],
+        ['barista', []],
+      ]),
       TASK4_SCOPE,
     );
-    assert.equal(openedTransactions, 0, 'zero-hit input must not open the hydration transaction');
+    assert.equal(
+      openedTransactions,
+      0,
+      'zero-hit input must not open the hydration transaction',
+    );
     assert.equal(skipped.hydrated, false);
     assert.equal(skipped.reread, false);
     assert.equal(skipped.snapshot, null);
@@ -2248,49 +3146,89 @@ test('production-like refresh committed between local phases forces one authorit
   try {
     for (let repeat = 0; repeat < 2; repeat += 1) {
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
-      const keywordPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      const keywordPhase = await readLocalKeywordPhase(
+        catalog,
+        TASK4_QUERY,
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.ok(keywordPhase.snapshot);
       assertTask4KeywordVersion(keywordPhase.lists, TASK4_VERSION_V1.prices);
       const staleP1 = keywordPhase.lists
         .flatMap(({ hits }) => hits.map(({ product }) => product))
-        .find((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+        .find(
+          (product) =>
+            product.chainId === 'shufersal' && product.itemCode === 'P1',
+        );
       assert.equal(staleP1?.itemPrice, '10.00');
 
       await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
       await writer.query('COMMIT');
 
-      const resolution = await resolveLocalVectorPhase(catalog, keywordPhase, task4VectorIds(), TASK4_SCOPE);
+      const resolution = await resolveLocalVectorPhase(
+        catalog,
+        keywordPhase,
+        task4VectorIds(),
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.equal(resolution.hydrated, true);
       assert.equal(resolution.reread, true);
       assert.ok(resolution.snapshot);
       assert.notEqual(resolution.snapshot, keywordPhase.snapshot);
-      assertTask4KeywordVersion(resolution.keywordLists, TASK4_VERSION_V2.prices);
+      assertTask4KeywordVersion(
+        resolution.keywordLists,
+        TASK4_VERSION_V2.prices,
+      );
       const freshP1 = resolution.keywordLists
         .flatMap(({ hits }) => hits.map(({ product }) => product))
-        .filter((product) => product.chainId === 'shufersal' && product.itemCode === 'P1');
+        .filter(
+          (product) =>
+            product.chainId === 'shufersal' && product.itemCode === 'P1',
+        );
       assert.ok(freshP1.length > 0);
       assert.ok(freshP1.every((product) => product.itemPrice === '20.00'));
       for (const { products } of resolution.vectorLists) {
-        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+        for (const product of products)
+          assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
       }
-      assert.deepEqual(resolution.vectorLists.map(({ products }) => task4Codes(products)), [
-        [['shufersal', 'P1'], ['carrefour', 'C1'], ['shufersal', 'P1']],
-        [['shufersal', 'P2'], ['shufersal', 'P1'], ['shufersal', 'P2']],
-      ]);
-      assert.equal(new Set(task4Codes(resolution.vectorLists[0]!.products).map(String)).size, 2);
-      assert.ok(resolution.vectorLists[0]!.products.length > 2, 'fixture must keep the repeated hydrated row');
+      assert.deepEqual(
+        resolution.vectorLists.map(({ products }) => task4Codes(products)),
+        [
+          [
+            ['shufersal', 'P1'],
+            ['carrefour', 'C1'],
+            ['shufersal', 'P1'],
+          ],
+          [
+            ['shufersal', 'P2'],
+            ['shufersal', 'P1'],
+            ['shufersal', 'P2'],
+          ],
+        ],
+      );
+      assert.equal(
+        new Set(task4Codes(resolution.vectorLists[0]!.products).map(String))
+          .size,
+        2,
+      );
+      assert.ok(
+        resolution.vectorLists[0]!.products.length > 2,
+        'fixture must keep the repeated hydrated row',
+      );
 
       const referenceKeywordLists = await catalog.withSnapshot((reader) =>
-        readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE));
+        readRankedKeywordLists(reader, TASK4_QUERY, TASK4_SCOPE),
+      );
       await assertTask4PoolReleased(pool);
       assert.deepEqual(resolution.keywordLists, referenceKeywordLists);
 
       const keywordRows = resolution.keywordLists.map(({ hits }) =>
-        hits.map(({ product }) => task4CandidateRow(product)));
+        hits.map(({ product }) => task4CandidateRow(product)),
+      );
       const vectorRows = resolution.vectorLists.map(({ products }) =>
-        products.map((product) => task4CandidateRow(product)));
+        products.map((product) => task4CandidateRow(product)),
+      );
       const dedupedVectorRows = resolution.vectorLists.map(({ products }) => {
         const seen = new Set<string>();
         return products
@@ -2303,12 +3241,23 @@ test('production-like refresh committed between local phases forces one authorit
           .map((product) => task4CandidateRow(product));
       });
       const fused = fuseRankedLists([...keywordRows, ...vectorRows], 10, 60);
-      const fusedDeduped = fuseRankedLists([...keywordRows, ...dedupedVectorRows], 10, 60);
-      assert.deepEqual(fused, fusedDeduped, 'repeated hydrated rows must not add duplicate fusion votes');
+      const fusedDeduped = fuseRankedLists(
+        [...keywordRows, ...dedupedVectorRows],
+        10,
+        60,
+      );
+      assert.deepEqual(
+        fused,
+        fusedDeduped,
+        'repeated hydrated rows must not add duplicate fusion votes',
+      );
       assert.ok(fused.some((group) => group.rows[0]?.rowId === 'P1'));
       for (const group of fused) {
         for (const row of group.rows) {
-          assertTask4ProductVersion(row.data as StoredProduct, TASK4_VERSION_V2.prices);
+          assertTask4ProductVersion(
+            row.data as StoredProduct,
+            TASK4_VERSION_V2.prices,
+          );
         }
       }
     }
@@ -2335,7 +3284,11 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       // Replacement already in flight before phase 1: both phases see v1 and reuse safely.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
       await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
-      const inFlightPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      const inFlightPhase = await readLocalKeywordPhase(
+        catalog,
+        TASK4_QUERY,
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.ok(inFlightPhase.snapshot);
       assertTask4KeywordVersion(inFlightPhase.lists, TASK4_VERSION_V1.prices);
@@ -2348,28 +3301,49 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       await assertTask4PoolReleased(pool);
       assert.equal(inFlightResolution.reread, false);
       assert.equal(inFlightResolution.snapshot, inFlightPhase.snapshot);
-      assertTask4KeywordVersion(inFlightResolution.keywordLists, TASK4_VERSION_V1.prices);
+      assertTask4KeywordVersion(
+        inFlightResolution.keywordLists,
+        TASK4_VERSION_V1.prices,
+      );
       for (const { products } of inFlightResolution.vectorLists) {
-        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+        for (const product of products)
+          assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
       }
       await writer.query('COMMIT');
 
-      const afterPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      const afterPhase = await readLocalKeywordPhase(
+        catalog,
+        TASK4_QUERY,
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.ok(afterPhase.snapshot);
       assertTask4KeywordVersion(afterPhase.lists, TASK4_VERSION_V2.prices);
-      const afterResolution = await resolveLocalVectorPhase(catalog, afterPhase, task4VectorIds(), TASK4_SCOPE);
+      const afterResolution = await resolveLocalVectorPhase(
+        catalog,
+        afterPhase,
+        task4VectorIds(),
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.equal(afterResolution.reread, false);
       assert.equal(afterResolution.snapshot, afterPhase.snapshot);
-      assertTask4KeywordVersion(afterResolution.keywordLists, TASK4_VERSION_V2.prices);
+      assertTask4KeywordVersion(
+        afterResolution.keywordLists,
+        TASK4_VERSION_V2.prices,
+      );
       for (const { products } of afterResolution.vectorLists) {
-        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+        for (const product of products)
+          assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
       }
 
       // Writer starts between phases and stays uncommitted while phase 2 runs.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
-      const beforePhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      const beforePhase = await readLocalKeywordPhase(
+        catalog,
+        TASK4_QUERY,
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assert.ok(beforePhase.snapshot);
       assertTask4KeywordVersion(beforePhase.lists, TASK4_VERSION_V1.prices);
@@ -2383,13 +3357,21 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       await assertTask4PoolReleased(pool);
       assert.equal(duringResolution.reread, false);
       assert.equal(duringResolution.snapshot, beforePhase.snapshot);
-      assertTask4KeywordVersion(duringResolution.keywordLists, TASK4_VERSION_V1.prices);
+      assertTask4KeywordVersion(
+        duringResolution.keywordLists,
+        TASK4_VERSION_V1.prices,
+      );
       for (const { products } of duringResolution.vectorLists) {
-        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
+        for (const product of products)
+          assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
       }
       await writer.query('COMMIT');
 
-      const afterStartPhase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+      const afterStartPhase = await readLocalKeywordPhase(
+        catalog,
+        TASK4_QUERY,
+        TASK4_SCOPE,
+      );
       await assertTask4PoolReleased(pool);
       assertTask4KeywordVersion(afterStartPhase.lists, TASK4_VERSION_V2.prices);
       const afterStartResolution = await resolveLocalVectorPhase(
@@ -2401,9 +3383,13 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       await assertTask4PoolReleased(pool);
       assert.equal(afterStartResolution.reread, false);
       assert.equal(afterStartResolution.snapshot, afterStartPhase.snapshot);
-      assertTask4KeywordVersion(afterStartResolution.keywordLists, TASK4_VERSION_V2.prices);
+      assertTask4KeywordVersion(
+        afterStartResolution.keywordLists,
+        TASK4_VERSION_V2.prices,
+      );
       for (const { products } of afterStartResolution.vectorLists) {
-        for (const product of products) assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
+        for (const product of products)
+          assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
       }
     }
   } finally {
@@ -2429,12 +3415,19 @@ test('real database failure rolls back and releases the catalog client with safe
         return reader.findByDocumentIds(['not-a-bigint'], TASK4_SCOPE);
       }),
       (error: unknown) =>
-        error instanceof HttpError && error.statusCode === 503 && error.message === 'Database unavailable',
+        error instanceof HttpError &&
+        error.statusCode === 503 &&
+        error.message === 'Database unavailable',
     );
     await assertTask4PoolReleased(pool);
-    const record = transport.records.find((entry) => entry.meta.databaseCode === '22P02');
+    const record = transport.records.find(
+      (entry) => entry.meta.databaseCode === '22P02',
+    );
     assert.ok(record, 'expected invalid bigint SQLSTATE to be logged');
-    assert.equal(JSON.stringify(transport.records).includes('not-a-bigint'), false);
+    assert.equal(
+      JSON.stringify(transport.records).includes('not-a-bigint'),
+      false,
+    );
   } finally {
     await pool.end().catch(() => undefined);
   }

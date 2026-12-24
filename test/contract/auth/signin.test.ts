@@ -5,12 +5,18 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../../src/app.ts';
 import { hashPassword } from '../../../src/auth/password.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import { signInAccountKey, signInIpKey } from '../../../src/auth/signin-limiter.ts';
+import {
+  signInAccountKey,
+  signInIpKey,
+} from '../../../src/auth/signin-limiter.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { ServiceStore } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import { FakeAuthStore } from './fake-store.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
@@ -51,10 +57,9 @@ interface Harness {
   redis: FakeRedis;
 }
 
-async function harness(options: {
-  store?: FakeAuthStore;
-  redis?: FakeRedis;
-} = {}): Promise<Harness> {
+async function harness(
+  options: { store?: FakeAuthStore; redis?: FakeRedis } = {},
+): Promise<Harness> {
   const store = options.store ?? new FakeAuthStore();
   const redis = options.redis ?? new FakeRedis();
   const app = buildApp({
@@ -97,7 +102,7 @@ function signin(
   app: FastifyInstance,
   binding: Binding,
   body: unknown,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ) {
   return app.inject({
     method: 'POST',
@@ -113,9 +118,11 @@ function signin(
   });
 }
 
-function sessionCookieValue(response: { headers: Record<string, unknown> }): string {
+function sessionCookieValue(response: {
+  headers: Record<string, unknown>;
+}): string {
   const match = /scrapy-session-local=([A-Za-z0-9_-]{43})/.exec(
-    String(response.headers['set-cookie'])
+    String(response.headers['set-cookie']),
   );
   assert.ok(match, String(response.headers['set-cookie']));
   return match[1]!;
@@ -132,7 +139,10 @@ test('sign-in issues a password session, consumes the context, and releases the 
   store.addUser({ email: EMAIL, passwordHash: HASH });
   const binding = await bootstrap(app);
 
-  const response = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+  const response = await signin(app, binding, {
+    email: EMAIL,
+    password: PASSWORD,
+  });
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), {
     user: {
@@ -172,7 +182,10 @@ test('sign-in issues a password session, consumes the context, and releases the 
   assert.equal(enrolled.json().user.email, EMAIL);
 
   // Replaying the consumed context is an explicit context change.
-  const replay = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+  const replay = await signin(app, binding, {
+    email: EMAIL,
+    password: PASSWORD,
+  });
   assert.equal(replay.statusCode, 409);
   assert.equal(replay.json().error.code, 'AUTH_CONTEXT_CHANGED');
   assert.equal(store.findUserByEmailCalls, 1);
@@ -184,7 +197,11 @@ test('sign-in issues a password session, consumes the context, and releases the 
 test('unknown, wrong password, and Google-only are identical 401s', async () => {
   const { app, store } = await harness();
   store.addUser({ email: EMAIL, passwordHash: HASH });
-  store.addUser({ email: 'google@example.com', passwordHash: null, id: 'user-google' });
+  store.addUser({
+    email: 'google@example.com',
+    passwordHash: null,
+    id: 'user-google',
+  });
 
   const cases = [
     { email: 'nobody@example.com', password: PASSWORD },
@@ -205,7 +222,7 @@ test('unknown, wrong password, and Google-only are identical 401s', async () => 
   assert.equal((bodies[0] as { code: string }).code, 'UNAUTHORIZED');
   assert.equal(
     (bodies[0] as { message: string }).message,
-    'Invalid email or password'
+    'Invalid email or password',
   );
   assert.equal(store.sessions.length, 0);
   assert.equal(store.signinCalls, 0);
@@ -223,7 +240,10 @@ test('limiter denial and Redis failure stop before any account lookup', async ()
     const { app, redis } = await harness({ store, redis: new FakeRedis(mode) });
     const binding = await bootstrap(app);
 
-    const response = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+    const response = await signin(app, binding, {
+      email: EMAIL,
+      password: PASSWORD,
+    });
     assert.equal(response.statusCode, status);
     assert.equal(response.json().error.code, code);
     assert.equal(store.findUserByEmailCalls, 0);
@@ -259,10 +279,13 @@ test('an expired context is 403 before the limiter', async () => {
   const binding = await bootstrap(app);
   store.contexts.set(
     digestSessionSecret(contextSecret(binding)),
-    new Date(NOW.getTime() - 1)
+    new Date(NOW.getTime() - 1),
   );
 
-  const response = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+  const response = await signin(app, binding, {
+    email: EMAIL,
+    password: PASSWORD,
+  });
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error.message, 'Browser context expired');
   assert.equal(redis.evalCalls.length, 0);
@@ -279,9 +302,15 @@ test('credentials changed during hashing is 401 and issues no session', async ()
     user.passwordHash = CHANGED_HASH;
   };
 
-  const response = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+  const response = await signin(app, binding, {
+    email: EMAIL,
+    password: PASSWORD,
+  });
   assert.equal(response.statusCode, 401);
-  assert.equal(response.json().error.message, 'Credentials changed. Sign in again.');
+  assert.equal(
+    response.json().error.message,
+    'Credentials changed. Sign in again.',
+  );
   assert.equal(response.headers['set-cookie'], undefined);
   assert.equal(store.sessions.length, 0);
 
@@ -293,7 +322,10 @@ test('a failed account-slot release never fails a successful sign-in', async () 
   store.addUser({ email: EMAIL, passwordHash: HASH });
   const binding = await bootstrap(app);
 
-  const response = await signin(app, binding, { email: EMAIL, password: PASSWORD });
+  const response = await signin(app, binding, {
+    email: EMAIL,
+    password: PASSWORD,
+  });
   assert.equal(response.statusCode, 200);
   assert.equal(store.sessions.length, 1);
 
@@ -309,7 +341,7 @@ test('X-Forwarded-For is ignored when trustProxy is false', async () => {
     app,
     binding,
     { email: EMAIL, password: PASSWORD },
-    { 'x-forwarded-for': '203.0.113.9' }
+    { 'x-forwarded-for': '203.0.113.9' },
   );
   assert.equal(response.statusCode, 200);
   assert.equal(redis.evalCalls[0]?.[3], signInIpKey('127.0.0.1'));

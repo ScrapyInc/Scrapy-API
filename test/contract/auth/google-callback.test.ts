@@ -9,10 +9,20 @@ import { decryptPkceVerifier } from '../../../src/auth/google-attempts.ts';
 import { GOOGLE_AUTH_ENDPOINT } from '../../../src/auth/google-oidc.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
-import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
-import { createMemoryTransport, type LogRecord } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createMemoryTransport,
+  type LogRecord,
+} from '../../../src/logger/transports/memory.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
@@ -50,16 +60,20 @@ interface Harness {
   clock: { now: Date };
 }
 
-async function harness(options: {
-  store?: FakeAuthStore;
-  redis?: RedisInstance;
-  fetch?: typeof fetch;
-  jwks?: Awaited<ReturnType<typeof createGoogleTestAuthority>>['jwks'];
-} = {}): Promise<Harness> {
+async function harness(
+  options: {
+    store?: FakeAuthStore;
+    redis?: RedisInstance;
+    fetch?: typeof fetch;
+    jwks?: Awaited<ReturnType<typeof createGoogleTestAuthority>>['jwks'];
+  } = {},
+): Promise<Harness> {
   const clock = { now: NOW };
   const store = options.store ?? new FakeAuthStore();
   const transport = createMemoryTransport();
-  const authority = options.jwks ? undefined : await createGoogleTestAuthority();
+  const authority = options.jwks
+    ? undefined
+    : await createGoogleTestAuthority();
   const jwks = options.jwks ?? authority!.jwks;
 
   const app = buildApp({
@@ -108,7 +122,7 @@ function seedSession(
   store: FakeAuthStore,
   user: User,
   secret: string,
-  overrides: Partial<UserSession> = {}
+  overrides: Partial<UserSession> = {},
 ): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: `session-${store.sessions.length + 1}`,
@@ -123,7 +137,10 @@ function seedSession(
 
 test('GET /v1/auth/google/status always returns enabled true with no-store', async () => {
   const { app } = await harness();
-  const response = await app.inject({ method: 'GET', url: '/v1/auth/google/status' });
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/auth/google/status',
+  });
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), { enabled: true });
   assert.equal(response.headers['cache-control'], 'no-store');
@@ -150,7 +167,10 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
   const url = new URL(started.json().authorizationUrl);
   assert.equal(`${url.origin}${url.pathname}`, GOOGLE_AUTH_ENDPOINT);
   assert.equal(url.searchParams.get('client_id'), CLIENT_ID);
-  assert.equal(url.searchParams.get('redirect_uri'), `${ORIGIN}/v1/auth/google/callback`);
+  assert.equal(
+    url.searchParams.get('redirect_uri'),
+    `${ORIGIN}/v1/auth/google/callback`,
+  );
   assert.equal(url.searchParams.get('response_type'), 'code');
   assert.equal(url.searchParams.get('scope'), 'openid email profile');
   assert.equal(url.searchParams.get('prompt'), 'select_account');
@@ -166,11 +186,11 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
   const decryptedVerifier = decryptPkceVerifier(
     stored.encryptedVerifier!,
     digestSessionSecret(state),
-    FLOW_KEY
+    FLOW_KEY,
   );
   assert.equal(
     createHash('sha256').update(decryptedVerifier, 'utf8').digest('base64url'),
-    url.searchParams.get('code_challenge')
+    url.searchParams.get('code_challenge'),
   );
 
   // 2nd and 3rd attempts succeed; 4th is 429 GOOGLE_ATTEMPT_LIMIT.
@@ -309,7 +329,10 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
 
 test('POST /v1/auth/google/start enforces live session rules for sign_in and link', async () => {
   const { app, store } = await harness();
-  const user = store.addUser({ email: 'dev@example.com', googleLinkRevision: 2 });
+  const user = store.addUser({
+    email: 'dev@example.com',
+    googleLinkRevision: 2,
+  });
   const secret = 's'.repeat(43);
   const session = seedSession(store, user, secret);
   const sessionCookie = `scrapy-session-local=${secret}`;
@@ -368,7 +391,9 @@ test('POST /v1/auth/google/start enforces live session rules for sign_in and lin
     payload: { purpose: 'link' },
   });
   assert.equal(linkedStart.statusCode, 200);
-  const state = new URL(linkedStart.json().authorizationUrl).searchParams.get('state')!;
+  const state = new URL(linkedStart.json().authorizationUrl).searchParams.get(
+    'state',
+  )!;
   const attempt = store.googleAttempts.get(digestSessionSecret(state));
   assert.equal(attempt?.sessionId, session.id);
   assert.equal(attempt?.linkRevision, 2);
@@ -404,7 +429,10 @@ test('POST /v1/auth/google/start honors the 12/min Redis write limiter and fails
 test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes completion, and redirects 303 without leaking secrets', async () => {
   const authority = await createGoogleTestAuthority();
   const store = new FakeAuthStore();
-  const linkedUser = store.addUser({ email: 'existing@example.com', googleLinkRevision: 4 });
+  const linkedUser = store.addUser({
+    email: 'existing@example.com',
+    googleLinkRevision: 4,
+  });
   store.addGoogleIdentity(linkedUser.id, 'sub-existing');
 
   let expectedNonce = '';
@@ -457,7 +485,9 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
   assert.equal(callback.headers['cache-control'], 'no-store');
   assert.equal(callback.headers['referrer-policy'], 'no-referrer');
   const location = String(callback.headers.location);
-  const match = /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})$/.exec(location);
+  const match = /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})$/.exec(
+    location,
+  );
   assert.ok(match, location);
   const completionId = match[1]!;
 
@@ -482,8 +512,18 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
 
   // Secrets must never appear in log output.
   const serializedLogs = JSON.stringify(logs);
-  for (const secret of [state, expectedNonce, completionId, 'raw-oauth-code-secret', 'discarded-access-token']) {
-    assert.equal(serializedLogs.includes(secret), false, `Secret leaked in logs: ${secret}`);
+  for (const secret of [
+    state,
+    expectedNonce,
+    completionId,
+    'raw-oauth-code-secret',
+    'discarded-access-token',
+  ]) {
+    assert.equal(
+      serializedLogs.includes(secret),
+      false,
+      `Secret leaked in logs: ${secret}`,
+    );
   }
 
   await app.close();
@@ -549,7 +589,7 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   assert.equal(cbOk.statusCode, 303);
   assert.match(
     String(cbOk.headers.location),
-    /^\/auth\/complete#completionId=[A-Za-z0-9_-]{43}&purpose=link$/
+    /^\/auth\/complete#completionId=[A-Za-z0-9_-]{43}&purpose=link$/,
   );
 
   // access_denied without code -> canceled on /account, and deletes the attempt.
@@ -561,7 +601,10 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   });
   assert.equal(cbCanceled.statusCode, 303);
   assert.equal(cbCanceled.headers.location, '/account?google=canceled');
-  assert.equal(store.googleAttempts.has(digestSessionSecret(stateCanceled)), false);
+  assert.equal(
+    store.googleAttempts.has(digestSessionSecret(stateCanceled)),
+    false,
+  );
 
   // invalid_grant -> retry on /account and deletes the attempt.
   fetchMode = 'invalid_grant';
@@ -573,7 +616,10 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   });
   assert.equal(cbGrant.statusCode, 303);
   assert.equal(cbGrant.headers.location, '/account?google=retry');
-  assert.equal(store.googleAttempts.has(digestSessionSecret(stateGrant)), false);
+  assert.equal(
+    store.googleAttempts.has(digestSessionSecret(stateGrant)),
+    false,
+  );
 
   // Provider 5xx -> unavailable on /account.
   fetchMode = 'outage';

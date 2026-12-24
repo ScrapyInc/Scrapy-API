@@ -14,11 +14,18 @@ async function migrateSandbox(): Promise<void> {
   const config = loadConfig(process.env);
   if (!config.sandboxPayments) {
     throw new Error(
-      'Sandbox payments are not enabled. Set PAYMENT_SANDBOX_ENABLED=true and SANDBOX_SERVICE_DATABASE_URL.'
+      'Sandbox payments are not enabled. Set PAYMENT_SANDBOX_ENABLED=true and SANDBOX_SERVICE_DATABASE_URL.',
     );
   }
 
-  const schemaPath = join(__dirname, '..', 'src', 'db', 'service', 'schema.sql');
+  const schemaPath = join(
+    __dirname,
+    '..',
+    'src',
+    'db',
+    'service',
+    'schema.sql',
+  );
   const schema = readFileSync(schemaPath, 'utf-8');
 
   const sandboxUrl = new URL(config.sandboxPayments.serviceDatabaseUrl);

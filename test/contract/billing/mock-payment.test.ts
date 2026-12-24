@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { test } from 'node:test';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
-
-import type { MockPaymentService } from '../../../src/billing/mock-payment.ts';
 import { buildApp } from '../../../src/app.ts';
+import type { MockPaymentService } from '../../../src/billing/mock-payment.ts';
 import type { AppConfig } from '../../../src/config.ts';
-import { registerMockPayment, MOCK_PAYMENT_PATH } from '../../../src/routes/billing/mock-payment.ts';
 import { errorBody, HttpError, mapError } from '../../../src/http/errors.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import {
+  MOCK_PAYMENT_PATH,
+  registerMockPayment,
+} from '../../../src/routes/billing/mock-payment.ts';
 import { createTestConfig } from './helpers.ts';
 
 const DUMMY_POOL = {} as pg.Pool;
@@ -33,7 +35,10 @@ function sandboxConfig(): AppConfig {
   };
 }
 
-function createRouteApp(service: MockPaymentService, keyType: 'live' | 'test' | 'none' = 'test') {
+function createRouteApp(
+  service: MockPaymentService,
+  keyType: 'live' | 'test' | 'none' = 'test',
+) {
   const app = Fastify();
   app.setErrorHandler((error, request, reply) => {
     const mapped = mapError(error);
@@ -54,8 +59,12 @@ function createRouteApp(service: MockPaymentService, keyType: 'live' | 'test' | 
   return app;
 }
 
-function recordingService(): { service: MockPaymentService; calls: Array<{ userId: string; packId: string; referenceId: string }> } {
-  const calls: Array<{ userId: string; packId: string; referenceId: string }> = [];
+function recordingService(): {
+  service: MockPaymentService;
+  calls: Array<{ userId: string; packId: string; referenceId: string }>;
+} {
+  const calls: Array<{ userId: string; packId: string; referenceId: string }> =
+    [];
   return {
     calls,
     service: {
@@ -75,8 +84,16 @@ function recordingService(): { service: MockPaymentService; calls: Array<{ userI
 }
 
 test('the mock route is absent unless sandbox payments are enabled with a sandbox pool', async () => {
-  const disabled = buildApp({ config: createTestConfig(), logger: testLogger(), servicePool: DUMMY_POOL });
-  const noPool = buildApp({ config: sandboxConfig(), logger: testLogger(), servicePool: DUMMY_POOL });
+  const disabled = buildApp({
+    config: createTestConfig(),
+    logger: testLogger(),
+    servicePool: DUMMY_POOL,
+  });
+  const noPool = buildApp({
+    config: sandboxConfig(),
+    logger: testLogger(),
+    servicePool: DUMMY_POOL,
+  });
   const enabled = buildApp({
     config: sandboxConfig(),
     logger: testLogger(),
@@ -91,7 +108,10 @@ test('the mock route is absent unless sandbox payments are enabled with a sandbo
         payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
       });
       assert.equal(response.statusCode, 404);
-      assert.equal(response.json<{ error: { code: string } }>().error.code, 'NOT_FOUND');
+      assert.equal(
+        response.json<{ error: { code: string } }>().error.code,
+        'NOT_FOUND',
+      );
     }
 
     const response = await enabled.inject({
@@ -100,7 +120,10 @@ test('the mock route is absent unless sandbox payments are enabled with a sandbo
       payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
     });
     assert.equal(response.statusCode, 401);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'UNAUTHORIZED',
+    );
   } finally {
     await Promise.all([disabled.close(), noPool.close(), enabled.close()]);
   }
@@ -139,7 +162,10 @@ test('the mock route requires a test API key and returns the mock response', asy
       payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
     });
     assert.equal(response.statusCode, 403);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'TEST_KEY_REQUIRED');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'TEST_KEY_REQUIRED',
+    );
     assert.equal(recorder.calls.length, 1);
   } finally {
     await liveKeyApp.close();
@@ -154,9 +180,16 @@ test('the mock route validates its body before calling the service', async () =>
       [{ reference_id: 'ref-1' }, 'INVALID_PACK'],
       [{ pack_id: 'pack_10usd' }, 'INVALID_REFERENCE_ID'],
     ] as const) {
-      const response = await app.inject({ method: 'POST', url: MOCK_PAYMENT_PATH, payload });
+      const response = await app.inject({
+        method: 'POST',
+        url: MOCK_PAYMENT_PATH,
+        payload,
+      });
       assert.equal(response.statusCode, 400);
-      assert.equal(response.json<{ error: { code: string } }>().error.code, code);
+      assert.equal(
+        response.json<{ error: { code: string } }>().error.code,
+        code,
+      );
     }
     assert.equal(recorder.calls.length, 0);
   } finally {
@@ -178,7 +211,10 @@ test('the mock route preserves simulator errors in the shared error envelope', a
       payload: { pack_id: 'pack_10usd', reference_id: 'decline_ref-1' },
     });
     assert.equal(response.statusCode, 402);
-    const body = response.json<{ error: { code: string }; requestId: string }>();
+    const body = response.json<{
+      error: { code: string };
+      requestId: string;
+    }>();
     assert.equal(body.error.code, 'PAYMENT_DECLINED');
     assert.ok(body.requestId);
   } finally {

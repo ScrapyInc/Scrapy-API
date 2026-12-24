@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
-import { listCreditPacks, type CreditPack } from '../../billing/credit-packs.ts';
+import {
+  type CreditPack,
+  listCreditPacks,
+} from '../../billing/credit-packs.ts';
 
 function toPackResponse(pack: CreditPack) {
   return {
@@ -10,7 +13,10 @@ function toPackResponse(pack: CreditPack) {
   };
 }
 
-export function registerPacks(app: FastifyInstance, mockTopUpEnabled: boolean): void {
+export function registerPacks(
+  app: FastifyInstance,
+  mockTopUpEnabled: boolean,
+): void {
   app.get('/v1/billing/packs', async (_request, reply) => {
     return reply.send({
       packs: listCreditPacks().map(toPackResponse),

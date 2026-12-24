@@ -21,14 +21,20 @@ const payload = JSON.stringify(event, null, 2) + '\n';
 const url = '/v1/billing/webhooks/paddle/sandbox';
 
 function sign(body: string | Buffer = payload, ts = timestamp): string {
-  const signature = createHmac('sha256', secret).update(`${ts}:`).update(body).digest('hex');
+  const signature = createHmac('sha256', secret)
+    .update(`${ts}:`)
+    .update(body)
+    .digest('hex');
   return `ts=${ts};h1=${signature}`;
 }
 
 function setup() {
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
-    level: 'info', environment: 'test', version: 'test', transports: [transport],
+    level: 'info',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
   }).create();
   const inbox = new Map<string, unknown[]>();
   const servicePool = {
@@ -47,8 +53,11 @@ function setup() {
         checkoutEnvironment: 'sandbox',
         subscriptionsEnabled: true,
         sandbox: {
-          apiKey: 'test-key', clientToken: 'test-token', webhookSecret: secret,
-          starterPriceId: 'pri_starter', proPriceId: 'pri_pro',
+          apiKey: 'test-key',
+          clientToken: 'test-token',
+          webhookSecret: secret,
+          starterPriceId: 'pri_starter',
+          proPriceId: 'pri_pro',
         },
       },
     }),
@@ -66,18 +75,31 @@ test('a public webhook verifies the exact UTF-8 bytes and acknowledges duplicate
 
   for (const body of [payload, JSON.stringify({ ...event, data: {} })]) {
     const response = await app.inject({
-      method: 'POST', url, payload: body,
-      headers: { 'content-type': 'application/json; charset=utf-8', 'paddle-signature': sign(body) },
+      method: 'POST',
+      url,
+      payload: body,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'paddle-signature': sign(body),
+      },
     });
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual(response.json(), { received: true });
   }
   assert.equal(inbox.size, 1);
   assert.deepEqual(inbox.values().next().value?.slice(0, 5), [
-    'sandbox', event.event_id, event.event_type, new Date('2026-04-01T12:00:00Z'), JSON.stringify(event.data),
+    'sandbox',
+    event.event_id,
+    event.event_type,
+    new Date('2026-04-01T12:00:00Z'),
+    JSON.stringify(event.data),
   ]);
 
-  const unrelated = await app.inject({ method: 'POST', url: '/json-probe', payload: event.data });
+  const unrelated = await app.inject({
+    method: 'POST',
+    url: '/json-probe',
+    payload: event.data,
+  });
   assert.equal(unrelated.statusCode, 200);
   assert.deepEqual(unrelated.json(), { body: event.data });
 });
@@ -100,7 +122,8 @@ test('invalid signatures, media, envelopes and environments never enter the inbo
   ];
   for (const { body, signature, type, environment, code } of cases) {
     const response = await app.inject({
-      method: 'POST', url: environment ? `/v1/billing/webhooks/paddle/${environment}` : url,
+      method: 'POST',
+      url: environment ? `/v1/billing/webhooks/paddle/${environment}` : url,
       payload: body,
       headers: {
         'content-type': type ?? 'application/json',

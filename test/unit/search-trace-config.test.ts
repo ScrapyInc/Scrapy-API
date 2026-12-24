@@ -12,9 +12,12 @@ const SECRETS = {
   EMBEDDING_API_KEY: 'super-secret-embedding-key-11111',
   RERANK_API_KEY: 'super-secret-rerank-key-22222',
   ZILLIZ_TOKEN: 'super-secret-zilliz-token-67890',
-  DATABASE_URL: 'postgresql://catalog_user:catalog-secret@db.example:5432/postgres?sslmode=require',
-  SERVICE_DATABASE_URL: 'postgresql://service_user:service-secret@db.example:5432/service_db?sslmode=require',
-  EVALS_DATABASE_URL: 'postgresql://evals_user:evals-secret@db.example:5432/evals_db?sslmode=require',
+  DATABASE_URL:
+    'postgresql://catalog_user:catalog-secret@db.example:5432/postgres?sslmode=require',
+  SERVICE_DATABASE_URL:
+    'postgresql://service_user:service-secret@db.example:5432/service_db?sslmode=require',
+  EVALS_DATABASE_URL:
+    'postgresql://evals_user:evals-secret@db.example:5432/evals_db?sslmode=require',
   REDIS_URL: 'rediss://:redis-secret@db.example:6379',
   API_KEY_PEPPER: 'pepper-secret-32-characters-minimum-len',
 } as const;
@@ -50,7 +53,10 @@ test('loadConfig accepts valid local and remote EVALS_DATABASE_URL and bounded t
     EVALS_DATABASE_URL: 'postgresql://app@127.0.0.1:5432/evals_db',
     EVALS_TRACE_TIMEOUT_MS: '100',
   });
-  assert.equal(local.evalsDatabaseUrl, 'postgresql://app@127.0.0.1:5432/evals_db');
+  assert.equal(
+    local.evalsDatabaseUrl,
+    'postgresql://app@127.0.0.1:5432/evals_db',
+  );
   assert.equal(local.evalsTraceTimeoutMs, 100);
 
   const remote = loadConfig({
@@ -75,7 +81,10 @@ test('loadConfig rejects invalid EVALS_DATABASE_URL values', () => {
     assert.throws(
       () => loadConfig({ ...baseEnv(), EVALS_DATABASE_URL: url }),
       (error: unknown) => {
-        return error instanceof ConfigError && error.invalid.includes('EVALS_DATABASE_URL');
+        return (
+          error instanceof ConfigError &&
+          error.invalid.includes('EVALS_DATABASE_URL')
+        );
       },
       url,
     );
@@ -87,7 +96,10 @@ test('loadConfig rejects out-of-range or non-integer EVALS_TRACE_TIMEOUT_MS', ()
     assert.throws(
       () => loadConfig({ ...baseEnv(), EVALS_TRACE_TIMEOUT_MS: value }),
       (error: unknown) => {
-        return error instanceof ConfigError && error.invalid.includes('EVALS_TRACE_TIMEOUT_MS');
+        return (
+          error instanceof ConfigError &&
+          error.invalid.includes('EVALS_TRACE_TIMEOUT_MS')
+        );
       },
       value,
     );
@@ -131,7 +143,11 @@ test('buildSearchTraceConfigSnapshot captures active params and excludes all sec
 
   const serialized = JSON.stringify(snapshot);
   for (const secret of Object.values(SECRETS)) {
-    assert.equal(serialized.includes(secret), false, `secret leaked: ${secret}`);
+    assert.equal(
+      serialized.includes(secret),
+      false,
+      `secret leaked: ${secret}`,
+    );
   }
   assert.equal(serialized.includes('catalog-secret'), false);
   assert.equal(serialized.includes('service-secret'), false);

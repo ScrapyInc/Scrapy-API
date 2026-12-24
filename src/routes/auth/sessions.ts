@@ -3,8 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import type { SessionService } from '../../auth/session.ts';
 import { clearSessionCookie } from '../../auth/session-http.ts';
 import type { AuthConfig } from '../../config.ts';
-import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { setNoStore } from '../../http/credential-request.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
 import {
   requireRequestAuth,
@@ -25,7 +25,7 @@ export interface SessionsRouteDeps {
 
 export function registerSessionsRoute(
   app: FastifyInstance,
-  deps: SessionsRouteDeps
+  deps: SessionsRouteDeps,
 ): void {
   app.get(
     '/v1/auth/sessions',
@@ -43,7 +43,7 @@ export function registerSessionsRoute(
           current: session.id === auth.session.id,
         })),
       };
-    }
+    },
   );
 
   app.delete(
@@ -67,7 +67,7 @@ export function registerSessionsRoute(
 
       const result = await deps.sessions.revokeOwned(
         id.toLowerCase(),
-        auth.user.id
+        auth.user.id,
       );
       if (result === 'not_found') {
         throw new HttpError(404, 'NOT_FOUND', 'Session not found');
@@ -77,6 +77,6 @@ export function registerSessionsRoute(
       }
 
       return reply.code(204).send();
-    }
+    },
   );
 }

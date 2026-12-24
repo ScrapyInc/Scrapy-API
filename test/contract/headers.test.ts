@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
-import { createTestAuthConfig, createTestConfig } from '../fixtures/config.ts';
 import {
   assertCredentialRequest,
   CREDENTIAL_BODY_LIMIT_BYTES,
@@ -11,6 +10,7 @@ import {
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createTestAuthConfig, createTestConfig } from '../fixtures/config.ts';
 
 function createApp(auth = createTestAuthConfig()) {
   const app = buildApp({
@@ -31,14 +31,17 @@ function createApp(auth = createTestAuthConfig()) {
         assertCredentialRequest(request);
       },
     },
-    async () => ({ ok: true })
+    async () => ({ ok: true }),
   );
   app.post('/__test/global', async () => ({ ok: true }));
   app.get('/__test/ip', async (request) => ({ ip: request.ip }));
   app.get('/__test/error', async () => {
-    throw new HttpError(409, 'AUTH_CONTEXT_CHANGED', 'Authentication context changed', [
-      { path: 'email' },
-    ]);
+    throw new HttpError(
+      409,
+      'AUTH_CONTEXT_CHANGED',
+      'Authentication context changed',
+      [{ path: 'email' }],
+    );
   });
   return app;
 }
@@ -70,9 +73,18 @@ test('credential routes use a 32 KiB body limit without narrowing the global lim
     payload: JSON.stringify({ blob: 'x'.repeat(CREDENTIAL_BODY_LIMIT_BYTES) }),
   });
   assert.equal(credential.statusCode, 413);
-  assert.equal(credential.json<{ error: { code: string; message: string } }>().error.code, 'PAYLOAD_TOO_LARGE');
-  assert.equal(credential.json<{ error: { message: string } }>().error.message, 'Request body too large');
-  assert.equal(credential.headers['x-request-id'], credential.json<{ requestId: string }>().requestId);
+  assert.equal(
+    credential.json<{ error: { code: string; message: string } }>().error.code,
+    'PAYLOAD_TOO_LARGE',
+  );
+  assert.equal(
+    credential.json<{ error: { message: string } }>().error.message,
+    'Request body too large',
+  );
+  assert.equal(
+    credential.headers['x-request-id'],
+    credential.json<{ requestId: string }>().requestId,
+  );
 
   const global = await app.inject({
     method: 'POST',
@@ -91,7 +103,7 @@ test('credential routes use a 32 KiB body limit without narrowing the global lim
   assert.equal(tooLargeForGlobal.statusCode, 413);
   assert.equal(
     tooLargeForGlobal.json<{ error: { code: string } }>().error.code,
-    'PAYLOAD_TOO_LARGE'
+    'PAYLOAD_TOO_LARGE',
   );
   await app.close();
 });
@@ -108,11 +120,11 @@ test('credential routes reject non-JSON, compressed, and non-UTF-8 bodies', asyn
   assert.equal(textPlain.statusCode, 415);
   assert.equal(
     textPlain.json<{ error: { code: string; message: string } }>().error.code,
-    'UNSUPPORTED_MEDIA_TYPE'
+    'UNSUPPORTED_MEDIA_TYPE',
   );
   assert.equal(
     textPlain.json<{ error: { message: string } }>().error.message,
-    'Expected uncompressed UTF-8 JSON'
+    'Expected uncompressed UTF-8 JSON',
   );
 
   const compressed = await app.inject({
@@ -124,7 +136,7 @@ test('credential routes reject non-JSON, compressed, and non-UTF-8 bodies', asyn
   assert.equal(compressed.statusCode, 415);
   assert.equal(
     compressed.json<{ error: { code: string } }>().error.code,
-    'UNSUPPORTED_MEDIA_TYPE'
+    'UNSUPPORTED_MEDIA_TYPE',
   );
 
   const latin1 = await app.inject({
@@ -134,7 +146,10 @@ test('credential routes reject non-JSON, compressed, and non-UTF-8 bodies', asyn
     payload: '{"email":"dev@example.com"}',
   });
   assert.equal(latin1.statusCode, 415);
-  assert.equal(latin1.json<{ error: { code: string } }>().error.code, 'UNSUPPORTED_MEDIA_TYPE');
+  assert.equal(
+    latin1.json<{ error: { code: string } }>().error.code,
+    'UNSUPPORTED_MEDIA_TYPE',
+  );
 
   const utf8 = await app.inject({
     method: 'POST',

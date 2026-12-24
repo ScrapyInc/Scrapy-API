@@ -1,5 +1,9 @@
 import { nextRenewalAt } from '../../auth/session.ts';
-import type { ServiceStore, User, UserSession } from '../../db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../db/service/types.ts';
 import type { RequestAuth } from '../../http/session-middleware.ts';
 
 export interface SessionUserView {
@@ -47,7 +51,7 @@ export function toSessionInfo(session: UserSession): SessionInfoView {
 
 export async function buildSessionEnvelope(
   store: Pick<ServiceStore, 'hasGoogleIdentity'>,
-  auth: RequestAuth
+  auth: RequestAuth,
 ): Promise<SessionEnvelopeView> {
   return {
     user: toSessionUser(auth.user),

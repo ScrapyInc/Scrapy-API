@@ -29,8 +29,14 @@ function fakeRedis(handler: (call: EvalCall) => unknown): {
 }
 
 test('the credential-write key is per IP and inside the write hash tag', () => {
-  assert.equal(credentialWriteKey('203.0.113.9'), 'scrapy:auth:{write:v1}:ip:203.0.113.9');
-  assert.equal(credentialWriteKey('2001:db8::1'), 'scrapy:auth:{write:v1}:ip:2001:db8::1');
+  assert.equal(
+    credentialWriteKey('203.0.113.9'),
+    'scrapy:auth:{write:v1}:ip:203.0.113.9',
+  );
+  assert.equal(
+    credentialWriteKey('2001:db8::1'),
+    'scrapy:auth:{write:v1}:ip:2001:db8::1',
+  );
   assert.equal(CREDENTIAL_WRITE_LIMIT, 12);
 });
 
@@ -59,7 +65,7 @@ test('a denied take is 429 RATE_LIMIT_EXCEEDED', async () => {
       error.statusCode === 429 &&
       'code' in error &&
       error.code === 'RATE_LIMIT_EXCEEDED' &&
-      error.message === 'Too many credential-write attempts.'
+      error.message === 'Too many credential-write attempts.',
   );
 });
 
@@ -74,13 +80,18 @@ test('Redis errors and timeouts fail closed with 503', async () => {
       'statusCode' in error &&
       error.statusCode === 503 &&
       'code' in error &&
-      error.code === 'SERVICE_UNAVAILABLE'
+      error.code === 'SERVICE_UNAVAILABLE',
   );
 
-  const hanging = fakeRedis(() => new Promise(() => {}));
+  const hanging = fakeRedis(() => new Promise(() => undefined));
   await assert.rejects(
-    () => new CredentialWriteLimiter(hanging.redis, { timeoutMs: 10 }).take('203.0.113.9'),
+    () =>
+      new CredentialWriteLimiter(hanging.redis, { timeoutMs: 10 }).take(
+        '203.0.113.9',
+      ),
     (error: unknown) =>
-      error instanceof Error && 'statusCode' in error && error.statusCode === 503
+      error instanceof Error &&
+      'statusCode' in error &&
+      error.statusCode === 503,
   );
 });

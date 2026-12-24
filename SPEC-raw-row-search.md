@@ -28,21 +28,21 @@ Success means search works against the scraper's current schema (migrations 001â
 
 ## 2. Confirmed decisions
 
-| Id | Decision |
-| --- | --- |
-| D1 | Response result is flat `{ ...row, score }`. `score` is the only non-DB field. |
-| D2 | Columns are discovered with `SELECT *`; a single denylist is stripped in code. Exposure is fail-open for future columns. |
-| D3 | Internal columns are `run_id`, `updated_at`, `name_tokens`. `normalized_name` is added to the denylist defensively in case the scraper restores it later. |
-| D4 | `subchain_id` and `store_id` stay in the response. |
-| D5 | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields. |
-| D7 | Values are DB-native: `text` stays text, `numeric` arrives as a string from `pg`, `integer` as a number, `timestamptz` as an ISO string in JSON. The API does not format money or quantities. |
-| D8 | Exact-name recall uses option B: `lower(btrim(item_name)) = normalizeQuery(query)` in addition to `item_code` equality and `name_tokens` overlap. |
-| D9 | Scrapy-API never issues DDL and never owns migrations: no schema creation, no `db:migrate`. |
-| D10 | Response keys are `camelCase`, and the whole application flow (row type, scorer, ranker, result builder, routes, tests) uses `camelCase`. |
-| D11 | `score` is assigned last so a future DB column named `score` cannot override it. The current schema has no such column. |
+| Id  | Decision                                                                                                                                                                                                                                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | Response result is flat `{ ...row, score }`. `score` is the only non-DB field.                                                                                                                                                                   |
+| D2  | Columns are discovered with `SELECT *`; a single denylist is stripped in code. Exposure is fail-open for future columns.                                                                                                                         |
+| D3  | Internal columns are `run_id`, `updated_at`, `name_tokens`. `normalized_name` is added to the denylist defensively in case the scraper restores it later.                                                                                        |
+| D4  | `subchain_id` and `store_id` stay in the response.                                                                                                                                                                                               |
+| D5  | No legacy mapping: no `ItemCode`, `ItemName`, `ItemPrice`, `UnitQty`, `Quantity`, `isStale`, `price`, `currency`, `sourceUpdatedAt`, `UnitOfMeasurePrice`-style formatting, and no derived comparison fields.                                    |
+| D7  | Values are DB-native: `text` stays text, `numeric` arrives as a string from `pg`, `integer` as a number, `timestamptz` as an ISO string in JSON. The API does not format money or quantities.                                                    |
+| D8  | Exact-name recall uses option B: `lower(btrim(item_name)) = normalizeQuery(query)` in addition to `item_code` equality and `name_tokens` overlap.                                                                                                |
+| D9  | Scrapy-API never issues DDL and never owns migrations: no schema creation, no `db:migrate`.                                                                                                                                                      |
+| D10 | Response keys are `camelCase`, and the whole application flow (row type, scorer, ranker, result builder, routes, tests) uses `camelCase`.                                                                                                        |
+| D11 | `score` is assigned last so a future DB column named `score` cannot override it. The current schema has no such column.                                                                                                                          |
 | D12 | Key renaming happens in TypeScript, not SQL. A generic `camelizeRow()` converts every returned column, so unknown future columns are renamed too and no explicit `SELECT` alias list is needed. SQL continues to reference real DB column names. |
-| D13 | The API may trigger the scraper. Read-only refers to schema and catalog data, not to starting a refresh. |
-| D14 | `db:migrate` is deleted entirely, along with `src/db/migrate*.ts`, `db/migrations/`, and `db/rollback/`. Tests use the vendored scraper migrations. |
+| D13 | The API may trigger the scraper. Read-only refers to schema and catalog data, not to starting a refresh.                                                                                                                                         |
+| D14 | `db:migrate` is deleted entirely, along with `src/db/migrate*.ts`, `db/migrations/`, and `db/rollback/`. Tests use the vendored scraper migrations.                                                                                              |
 
 ## 3. Assumptions to correct before implementation
 
@@ -58,37 +58,37 @@ Success means search works against the scraper's current schema (migrations 001â
 
 The scraper's `public.products` after migrations 001â€“005, with the response key each column produces:
 
-| DB column | Response key | Internal |
-| --- | --- | --- |
-| `chain_id` | `chainId` | |
-| `price_update_time` | `priceUpdateTime` | |
-| `item_code` | `itemCode` | |
-| `last_sale_date_time` | `lastSaleDateTime` | |
-| `item_type` | `itemType` | |
-| `item_name` | `itemName` | |
-| `manufacture_name` | `manufactureName` | |
-| `manufacture_country` | `manufactureCountry` | |
-| `manufacture_item_description` | `manufactureItemDescription` | |
-| `unit_qty` | `unitQty` | |
-| `quantity` | `quantity` | |
-| `unit_of_measure` | `unitOfMeasure` | |
-| `b_is_weighted` | `bIsWeighted` | |
-| `qty_in_package` | `qtyInPackage` | |
-| `item_price` | `itemPrice` | |
-| `unit_of_measure_price` | `unitOfMeasurePrice` | |
-| `allow_discount` | `allowDiscount` | |
-| `item_status` | `itemStatus` | |
-| `is_weighted` | `isWeighted` | |
-| `sample_count` | `sampleCount` | |
-| `subchain_id` | `subchainId` | |
-| `store_id` | `storeId` | |
-| `updated_at` | `updatedAt` | yes |
-| `run_id` | `runId` | yes |
-| `name_tokens` | `nameTokens` | yes |
+| DB column                      | Response key                 | Internal |
+| ------------------------------ | ---------------------------- | -------- |
+| `chain_id`                     | `chainId`                    |          |
+| `price_update_time`            | `priceUpdateTime`            |          |
+| `item_code`                    | `itemCode`                   |          |
+| `last_sale_date_time`          | `lastSaleDateTime`           |          |
+| `item_type`                    | `itemType`                   |          |
+| `item_name`                    | `itemName`                   |          |
+| `manufacture_name`             | `manufactureName`            |          |
+| `manufacture_country`          | `manufactureCountry`         |          |
+| `manufacture_item_description` | `manufactureItemDescription` |          |
+| `unit_qty`                     | `unitQty`                    |          |
+| `quantity`                     | `quantity`                   |          |
+| `unit_of_measure`              | `unitOfMeasure`              |          |
+| `b_is_weighted`                | `bIsWeighted`                |          |
+| `qty_in_package`               | `qtyInPackage`               |          |
+| `item_price`                   | `itemPrice`                  |          |
+| `unit_of_measure_price`        | `unitOfMeasurePrice`         |          |
+| `allow_discount`               | `allowDiscount`              |          |
+| `item_status`                  | `itemStatus`                 |          |
+| `is_weighted`                  | `isWeighted`                 |          |
+| `sample_count`                 | `sampleCount`                |          |
+| `subchain_id`                  | `subchainId`                 |          |
+| `store_id`                     | `storeId`                    |          |
+| `updated_at`                   | `updatedAt`                  | yes      |
+| `run_id`                       | `runId`                      | yes      |
+| `name_tokens`                  | `nameTokens`                 | yes      |
 
 The table is documentation of the current mapping, not a code list. `camelizeRow()` derives every key generically; adding a column adds a key.
 
-Names that were "legacy" before are now legitimate raw columns under camelCase: `itemCode`, `itemName`, `itemPrice`, `unitOfMeasure`, `unitOfMeasurePrice`, `sampleCount`. They are response fields, not aliases. What stays forbidden is the old *envelope*: PascalCase keys, `price`/`currency`, `isStale`, `sourceUpdatedAt`, and any computed/derived field.
+Names that were "legacy" before are now legitimate raw columns under camelCase: `itemCode`, `itemName`, `itemPrice`, `unitOfMeasure`, `unitOfMeasurePrice`, `sampleCount`. They are response fields, not aliases. What stays forbidden is the old _envelope_: PascalCase keys, `price`/`currency`, `isStale`, `sourceUpdatedAt`, and any computed/derived field.
 
 ## 5. HTTP contract
 
@@ -184,17 +184,26 @@ return tokenize(q).some((token) => product.nameTokens.includes(token));
 `src/db/rows.ts` (new):
 
 ```ts
-const INTERNAL_COLUMNS = new Set(['runId', 'updatedAt', 'nameTokens', 'normalizedName']);
+const INTERNAL_COLUMNS = new Set([
+  'runId',
+  'updatedAt',
+  'nameTokens',
+  'normalizedName',
+]);
 
 export function toCamelCase(column: string): string {
   const parts = column.split('_').filter((part) => part.length > 0);
   const [first, ...rest] = parts;
   if (first === undefined) return column;
-  return first + rest.map((part) => part[0]!.toUpperCase() + part.slice(1)).join('');
+  return (
+    first + rest.map((part) => part[0]!.toUpperCase() + part.slice(1)).join('')
+  );
 }
 
 /** Renames every key once, at the DB boundary. */
-export function camelizeRow(row: Record<string, unknown>): Record<string, unknown> {
+export function camelizeRow(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [column, value] of Object.entries(row)) {
     result[toCamelCase(column)] = value;
@@ -228,9 +237,17 @@ export interface StoredProduct {
 `src/search/rank.ts` keeps the algorithm and threshold verbatim. Field names change:
 
 ```ts
-const score = query.queryType === 'sku'
-  ? product.itemCode === query.q ? 10000 : 0
-  : scoreMatch(product.itemName ?? '', product.itemCode, product.manufactureName ?? '', query.q);
+const score =
+  query.queryType === 'sku'
+    ? product.itemCode === query.q
+      ? 10000
+      : 0
+    : scoreMatch(
+        product.itemName ?? '',
+        product.itemCode,
+        product.manufactureName ?? '',
+        query.q,
+      );
 ```
 
 `createRanker(limitPerChain)` no longer takes `now` or `staleAfterHours`. Chunking, per-chain top-N, ordering (`score`, `chainId`, `itemCode`), and the `> 2500` threshold are unchanged. `finish()` maps each selected row through `toSearchResult`.
@@ -240,11 +257,19 @@ const score = query.queryType === 'sku'
 `src/search/product-result.ts` becomes `src/search/row-result.ts`:
 
 ```ts
-const INTERNAL_COLUMNS = new Set(['runId', 'updatedAt', 'nameTokens', 'normalizedName']);
+const INTERNAL_COLUMNS = new Set([
+  'runId',
+  'updatedAt',
+  'nameTokens',
+  'normalizedName',
+]);
 
 export type SearchResult = Record<string, unknown> & { score: number };
 
-export function toSearchResult(row: Record<string, unknown>, score: number): SearchResult {
+export function toSearchResult(
+  row: Record<string, unknown>,
+  score: number,
+): SearchResult {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
     if (!INTERNAL_COLUMNS.has(key)) result[key] = value;

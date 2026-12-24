@@ -1,17 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
 import { tryParseEmail } from '../../../src/auth/validation.ts';
-import { HttpError } from '../../../src/http/errors.ts';
 import type {
+  AddPasswordInput,
+  AddPasswordOutcome,
   ApiKey,
   ApiKeyMetadata,
   ApiKeyMetadataPatch,
-  IssuedApiKeyMaterial,
-  RotateOwnedApiKeyOptions,
-  RotateOwnedApiKeyResult,
-  UpdateOwnedApiKeyMetadataResult,
-  AddPasswordInput,
-  AddPasswordOutcome,
   ChangePasswordInput,
   ChangePasswordOutcome,
   ClaimGoogleAttemptInput,
@@ -25,10 +20,13 @@ import type {
   CreateGoogleAttemptInput,
   CreateGoogleAttemptOutcome,
   GoogleCompletionProof,
+  IssuedApiKeyMaterial,
   PreAuthContext,
   PublishGoogleCompletionInput,
   PublishGoogleCompletionOutcome,
   ResolvedSession,
+  RotateOwnedApiKeyOptions,
+  RotateOwnedApiKeyResult,
   ServiceStore,
   SessionRevocationReason,
   SessionRevokeResult,
@@ -38,9 +36,11 @@ import type {
   SignupPasswordInput,
   UnlinkGoogleInput,
   UnlinkGoogleOutcome,
+  UpdateOwnedApiKeyMetadataResult,
   User,
   UserSession,
 } from '../../../src/db/service/types.ts';
+import { HttpError } from '../../../src/http/errors.ts';
 
 export function makeUser(overrides: Partial<User> = {}): User {
   const now = new Date('2026-12-09T10:00:00.000Z');
@@ -130,9 +130,15 @@ export class FakeAuthStore {
     return user;
   }
 
-  addSession(userId: string, digest: string, overrides: Partial<UserSession> = {}): UserSession {
+  addSession(
+    userId: string,
+    digest: string,
+    overrides: Partial<UserSession> = {},
+  ): UserSession {
     this.sessionCounter += 1;
-    const user = this.users.find((candidate) => candidate.id === userId) ?? makeUser({ id: userId });
+    const user =
+      this.users.find((candidate) => candidate.id === userId) ??
+      makeUser({ id: userId });
     const session = makeSession({
       id: `session-${this.sessionCounter}`,
       userId,
@@ -143,22 +149,36 @@ export class FakeAuthStore {
     return session;
   }
 
-  async createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
+  async createPreAuthContext(
+    secretDigest: string,
+    expiresAt: Date,
+  ): Promise<void> {
     this.contexts.set(secretDigest, expiresAt);
   }
 
-  async findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null> {
+  async findPreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<PreAuthContext | null> {
     const expiresAt = this.contexts.get(secretDigest);
-    return expiresAt !== undefined && expiresAt > now ? { secretDigest, expiresAt } : null;
+    return expiresAt !== undefined && expiresAt > now
+      ? { secretDigest, expiresAt }
+      : null;
   }
 
-  async findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null> {
+  async findPreAuthContextRecord(
+    secretDigest: string,
+  ): Promise<PreAuthContext | null> {
     const expiresAt = this.contexts.get(secretDigest);
     return expiresAt !== undefined ? { secretDigest, expiresAt } : null;
   }
 
-  async consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean> {
-    if ((await this.findPreAuthContext(secretDigest, now)) === null) return false;
+  async consumePreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<boolean> {
+    if ((await this.findPreAuthContext(secretDigest, now)) === null)
+      return false;
     this.contexts.delete(secretDigest);
     return true;
   }
@@ -176,7 +196,7 @@ export class FakeAuthStore {
   }
 
   async createGoogleAttempt(
-    input: CreateGoogleAttemptInput
+    input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
     if (input.binding.kind === 'sign_in') {
       const ctxExpiry = this.contexts.get(input.binding.contextDigest);
@@ -196,7 +216,7 @@ export class FakeAuthStore {
         return { outcome: 'limit_exceeded' };
       }
       const expiresAt = new Date(
-        Math.min(input.expiresAt.getTime(), ctxExpiry.getTime())
+        Math.min(input.expiresAt.getTime(), ctxExpiry.getTime()),
       );
       this.googleAttempts.set(input.stateDigest, {
         stateDigest: input.stateDigest,
@@ -224,7 +244,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion
+        candidate.session.securityVersion === user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -234,7 +254,10 @@ export class FakeAuthStore {
     }
     let active = 0;
     for (const attempt of this.googleAttempts.values()) {
-      if (attempt.sessionId === link.sessionId && attempt.expiresAt > input.now) {
+      if (
+        attempt.sessionId === link.sessionId &&
+        attempt.expiresAt > input.now
+      ) {
         active += 1;
       }
     }
@@ -245,8 +268,8 @@ export class FakeAuthStore {
       Math.min(
         input.expiresAt.getTime(),
         sessionEntry.session.idleExpiresAt.getTime(),
-        sessionEntry.session.absoluteExpiresAt.getTime()
-      )
+        sessionEntry.session.absoluteExpiresAt.getTime(),
+      ),
     );
     this.googleAttempts.set(input.stateDigest, {
       stateDigest: input.stateDigest,
@@ -263,7 +286,7 @@ export class FakeAuthStore {
   }
 
   async claimGoogleAttempt(
-    input: ClaimGoogleAttemptInput
+    input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
     const attempt = this.googleAttempts.get(input.stateDigest);
     if (input.binding.kind === 'sign_in') {
@@ -305,7 +328,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion
+        candidate.session.securityVersion === user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -337,7 +360,7 @@ export class FakeAuthStore {
   }
 
   async publishGoogleCompletion(
-    input: PublishGoogleCompletionInput
+    input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
     const attempt = this.googleAttempts.get(input.stateDigest);
     if (
@@ -369,13 +392,16 @@ export class FakeAuthStore {
     attempt.completionDigest = input.completionDigest;
     attempt.completionProof = { identity: input.identity, observedLink };
     attempt.expiresAt = new Date(
-      Math.min(attempt.expiresAt.getTime(), input.completionExpiresAt.getTime())
+      Math.min(
+        attempt.expiresAt.getTime(),
+        input.completionExpiresAt.getTime(),
+      ),
     );
     return { outcome: 'published', expiresAt: attempt.expiresAt };
   }
 
   async consumeGoogleCompletion(
-    input: ConsumeGoogleCompletionInput
+    input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
     let found: FakeGoogleAttempt | undefined;
     for (const attempt of this.googleAttempts.values()) {
@@ -413,7 +439,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion
+        candidate.session.securityVersion === user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -441,7 +467,7 @@ export class FakeAuthStore {
   }
 
   async completeGoogleSignIn(
-    input: CompleteGoogleSignInInput
+    input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
     this.onCompleteSignIn?.();
     const ctxExpiry = this.contexts.get(input.contextDigest);
@@ -476,7 +502,9 @@ export class FakeAuthStore {
 
     if (proof.observedLink !== null) {
       const observed = proof.observedLink;
-      const existing = this.users.find((candidate) => candidate.id === observed.userId);
+      const existing = this.users.find(
+        (candidate) => candidate.id === observed.userId,
+      );
       const linkedIdentity = this.googleIdentities.get(observed.userId);
       if (
         existing === undefined ||
@@ -531,7 +559,7 @@ export class FakeAuthStore {
   }
 
   async completeGoogleLink(
-    input: CompleteGoogleLinkInput
+    input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
     const user = this.users.find((candidate) => candidate.id === input.userId);
     if (user === undefined || user.securityVersion !== input.securityVersion) {
@@ -544,7 +572,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion
+        candidate.session.securityVersion === user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -616,7 +644,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion
+        candidate.session.securityVersion === user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -651,14 +679,20 @@ export class FakeAuthStore {
     return this.users.find((user) => user.email === email) ?? null;
   }
 
-  async resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+  async resolveSession(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null> {
     const found = this.sessions.find((entry) => entry.digest === secretDigest);
     if (found === undefined) return null;
     const { session } = found;
-    const user = this.users.find((candidate) => candidate.id === session.userId);
+    const user = this.users.find(
+      (candidate) => candidate.id === session.userId,
+    );
     if (user === undefined) return null;
     if (session.revokedAt !== null) return null;
-    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) return null;
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now)
+      return null;
     if (session.securityVersion !== user.securityVersion) return null;
     return { user: { ...user }, session: { ...session } };
   }
@@ -702,9 +736,12 @@ export class FakeAuthStore {
       }
     }
 
-    const user = this.users.find((candidate) => candidate.email === input.email);
+    const user = this.users.find(
+      (candidate) => candidate.email === input.email,
+    );
     if (user === undefined) return { outcome: 'credentials_changed' };
-    if (user.passwordHash !== input.passwordHash) return { outcome: 'credentials_changed' };
+    if (user.passwordHash !== input.passwordHash)
+      return { outcome: 'credentials_changed' };
     if (user.securityVersion !== input.securityVersion) {
       return { outcome: 'credentials_changed' };
     }
@@ -735,7 +772,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === input.securityVersion
+        candidate.session.securityVersion === input.securityVersion,
     );
     if (entry === undefined) {
       return { outcome: 'session_changed' };
@@ -748,7 +785,9 @@ export class FakeAuthStore {
     return { outcome: 'added' };
   }
 
-  async changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
+  async changePassword(
+    input: ChangePasswordInput,
+  ): Promise<ChangePasswordOutcome> {
     this.changePasswordCalls += 1;
     this.onChangePassword?.();
     const user = this.users.find((candidate) => candidate.id === input.userId);
@@ -768,7 +807,7 @@ export class FakeAuthStore {
         candidate.session.revokedAt === null &&
         candidate.session.idleExpiresAt > input.now &&
         candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === input.securityVersion
+        candidate.session.securityVersion === input.securityVersion,
     );
     if (entry === undefined) {
       return { outcome: 'session_changed' };
@@ -777,7 +816,10 @@ export class FakeAuthStore {
     user.passwordHash = input.passwordHash;
     user.updatedAt = input.now;
     for (const candidate of this.sessions) {
-      if (candidate.session.userId === input.userId && candidate.session.revokedAt === null) {
+      if (
+        candidate.session.userId === input.userId &&
+        candidate.session.revokedAt === null
+      ) {
         candidate.session.revokedAt = input.now;
         candidate.session.revocationReason = 'password_change';
       }
@@ -793,14 +835,23 @@ export class FakeAuthStore {
     return { outcome: 'changed', session };
   }
 
-  async renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null> {
-    const entry = this.sessions.find((candidate) => candidate.session.id === id);
+  async renewSession(
+    id: string,
+    now: Date,
+    idleExpiresAt: Date,
+  ): Promise<UserSession | null> {
+    const entry = this.sessions.find(
+      (candidate) => candidate.session.id === id,
+    );
     if (entry === undefined) return null;
     const { session } = entry;
-    const user = this.users.find((candidate) => candidate.id === session.userId);
+    const user = this.users.find(
+      (candidate) => candidate.id === session.userId,
+    );
     if (user === undefined) return null;
     if (session.revokedAt !== null) return null;
-    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) return null;
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now)
+      return null;
     if (session.securityVersion !== user.securityVersion) return null;
     session.lastActivityAt = now;
     session.idleExpiresAt = idleExpiresAt;
@@ -811,10 +862,11 @@ export class FakeAuthStore {
     id: string,
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<SessionRevokeResult> {
     const entry = this.sessions.find(
-      (candidate) => candidate.session.id === id && candidate.session.userId === userId
+      (candidate) =>
+        candidate.session.id === id && candidate.session.userId === userId,
     );
     if (entry === undefined) return 'not_found';
     if (entry.session.revokedAt !== null) return 'already_revoked';
@@ -826,7 +878,7 @@ export class FakeAuthStore {
   async revokeAllSessions(
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<void> {
     const user = this.users.find((candidate) => candidate.id === userId);
     if (user !== undefined) user.securityVersion += 1;
@@ -848,18 +900,20 @@ export class FakeAuthStore {
           session.revokedAt === null &&
           session.idleExpiresAt > now &&
           session.absoluteExpiresAt > now &&
-          session.securityVersion === user.securityVersion
+          session.securityVersion === user.securityVersion,
       )
       .sort(
         (a, b) =>
           b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
-          b.id.localeCompare(a.id)
+          b.id.localeCompare(a.id),
       );
   }
 
-  async withSnapshot<T>(fn: (reader: {
-    findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
-  }) => Promise<T>): Promise<T> {
+  async withSnapshot<T>(
+    fn: (reader: {
+      findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
+    }) => Promise<T>,
+  ): Promise<T> {
     return fn({
       findApiKeysByUserId: async (userId: string) => this.listApiKeys(userId),
     });
@@ -872,7 +926,7 @@ export class FakeAuthStore {
     keyLast4: string,
     keyHash: string,
     expiresAt: Date | null,
-    metadata: ApiKeyMetadata = { label: null, description: null }
+    metadata: ApiKeyMetadata = { label: null, description: null },
   ): Promise<ApiKey> {
     this.keyClock += 1;
     const key: ApiKey = {
@@ -885,7 +939,9 @@ export class FakeAuthStore {
       isActive: true,
       revokedAt: null,
       expiresAt,
-      createdAt: new Date(Date.parse('2026-12-09T10:00:00.000Z') + this.keyClock * 1000),
+      createdAt: new Date(
+        Date.parse('2026-12-09T10:00:00.000Z') + this.keyClock * 1000,
+      ),
       label: metadata.label,
       description: metadata.description,
       allowedIps: null,
@@ -904,8 +960,13 @@ export class FakeAuthStore {
     key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
   }
 
-  async revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'> {
-    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+  async revokeOwnedApiKey(
+    userId: string,
+    id: string,
+  ): Promise<'revoked' | 'not_found'> {
+    const key = this.apiKeys.find(
+      (candidate) => candidate.id === id && candidate.userId === userId,
+    );
     if (key === undefined) return 'not_found';
     key.isActive = false;
     key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
@@ -915,16 +976,21 @@ export class FakeAuthStore {
   async updateOwnedApiKeyMetadata(
     userId: string,
     id: string,
-    patch: ApiKeyMetadataPatch
+    patch: ApiKeyMetadataPatch,
   ): Promise<UpdateOwnedApiKeyMetadataResult> {
-    const key = this.apiKeys.find((candidate) => candidate.id === id && candidate.userId === userId);
+    const key = this.apiKeys.find(
+      (candidate) => candidate.id === id && candidate.userId === userId,
+    );
     if (key === undefined) {
       return { outcome: 'not_found' };
     }
     if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
       key.label = patch.label;
     }
-    if (Object.hasOwn(patch, 'description') && patch.description !== undefined) {
+    if (
+      Object.hasOwn(patch, 'description') &&
+      patch.description !== undefined
+    ) {
       key.description = patch.description;
     }
     return { outcome: 'updated', key: { ...key } };
@@ -934,13 +1000,20 @@ export class FakeAuthStore {
     userId: string,
     id: string,
     { now, expiresAt }: RotateOwnedApiKeyOptions,
-    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial,
   ): Promise<RotateOwnedApiKeyResult> {
     const key = this.apiKeys.find(
-      (candidate) => candidate.id === id && candidate.userId === userId && candidate.revokedAt === null
+      (candidate) =>
+        candidate.id === id &&
+        candidate.userId === userId &&
+        candidate.revokedAt === null,
     );
     if (key === undefined) return { outcome: 'not_found' };
-    if (expiresAt === undefined && key.expiresAt !== null && key.expiresAt <= now) {
+    if (
+      expiresAt === undefined &&
+      key.expiresAt !== null &&
+      key.expiresAt <= now
+    ) {
       return { outcome: 'expiry_required' };
     }
     if (key.keyType !== 'live' && key.keyType !== 'test') {
@@ -954,7 +1027,7 @@ export class FakeAuthStore {
       issued.keyLast4,
       issued.keyHash,
       expiresAt === undefined ? key.expiresAt : expiresAt,
-      { label: key.label, description: key.description }
+      { label: key.label, description: key.description },
     );
     key.isActive = false;
     key.revokedAt = now;
@@ -967,14 +1040,21 @@ export class FakeAuthStore {
       .sort(
         (left, right) =>
           right.createdAt.getTime() - left.createdAt.getTime() ||
-          right.id.localeCompare(left.id)
+          right.id.localeCompare(left.id),
       );
   }
 
-  async touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
+  async touchApiKeyLastUsed(
+    id: string,
+    now: Date,
+    spacerMs: number,
+  ): Promise<void> {
     const key = this.apiKeys.find((k) => k.id === id);
     if (!key) return;
-    if (key.lastUsedAt === null || now.getTime() - key.lastUsedAt.getTime() >= spacerMs) {
+    if (
+      key.lastUsedAt === null ||
+      now.getTime() - key.lastUsedAt.getTime() >= spacerMs
+    ) {
       key.lastUsedAt = now;
     }
   }

@@ -50,15 +50,26 @@ export interface RenewedSession {
 
 export interface SessionStore {
   createSession(input: NewSession): Promise<UserSession>;
-  resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
-  renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null>;
+  resolveSession(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null>;
+  renewSession(
+    id: string,
+    now: Date,
+    idleExpiresAt: Date,
+  ): Promise<UserSession | null>;
   revokeSession(
     id: string,
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<SessionRevokeResult>;
-  revokeAllSessions(userId: string, reason: SessionRevocationReason, now: Date): Promise<void>;
+  revokeAllSessions(
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date,
+  ): Promise<void>;
   listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
 }
 
@@ -88,20 +99,31 @@ export function nextRenewalAt(lastActivityAt: Date): Date {
 }
 
 export function shouldRenew(lastActivityAt: Date, now: Date): boolean {
-  return now.getTime() - lastActivityAt.getTime() >= SESSION_RENEWAL_THROTTLE_MS;
+  return (
+    now.getTime() - lastActivityAt.getTime() >= SESSION_RENEWAL_THROTTLE_MS
+  );
 }
 
 export function renewedIdleExpiry(now: Date, absoluteExpiresAt: Date): Date {
   return new Date(
-    Math.min(now.getTime() + SESSION_IDLE_MS, absoluteExpiresAt.getTime())
+    Math.min(now.getTime() + SESSION_IDLE_MS, absoluteExpiresAt.getTime()),
   );
 }
 
-export function deviceLabelForUserAgent(userAgent: string | null | undefined): DeviceLabel {
-  if (userAgent === null || userAgent === undefined || userAgent.trim().length === 0) {
+export function deviceLabelForUserAgent(
+  userAgent: string | null | undefined,
+): DeviceLabel {
+  if (
+    userAgent === null ||
+    userAgent === undefined ||
+    userAgent.trim().length === 0
+  ) {
     return 'Unknown';
   }
-  if (/iPad/i.test(userAgent) || (/Macintosh/i.test(userAgent) && /Mobile\/\w+/i.test(userAgent))) {
+  if (
+    /iPad/i.test(userAgent) ||
+    (/Macintosh/i.test(userAgent) && /Mobile\/\w+/i.test(userAgent))
+  ) {
     return 'iPad';
   }
   if (/iPhone|iPod/i.test(userAgent)) return 'iPhone';
@@ -149,29 +171,34 @@ export class SessionService {
     const renewed = await this.store.renewSession(
       session.id,
       now,
-      renewedIdleExpiry(now, session.absoluteExpiresAt)
+      renewedIdleExpiry(now, session.absoluteExpiresAt),
     );
     return renewed ? { session: renewed, extended: true } : null;
   }
 
   async revokeCurrent(
     session: UserSession,
-    reason: SessionRevocationReason = 'sign_out'
+    reason: SessionRevocationReason = 'sign_out',
   ): Promise<SessionRevokeResult> {
-    return this.store.revokeSession(session.id, session.userId, reason, this.now());
+    return this.store.revokeSession(
+      session.id,
+      session.userId,
+      reason,
+      this.now(),
+    );
   }
 
   async revokeOwned(
     sessionId: string,
     userId: string,
-    reason: SessionRevocationReason = 'sign_out'
+    reason: SessionRevocationReason = 'sign_out',
   ): Promise<SessionRevokeResult> {
     return this.store.revokeSession(sessionId, userId, reason, this.now());
   }
 
   async revokeAll(
     userId: string,
-    reason: SessionRevocationReason = 'sign_out_all'
+    reason: SessionRevocationReason = 'sign_out_all',
   ): Promise<void> {
     await this.store.revokeAllSessions(userId, reason, this.now());
   }

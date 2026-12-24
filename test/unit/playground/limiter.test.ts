@@ -17,7 +17,11 @@ const LIMITS = {
 function fakeRedis(respond: () => unknown) {
   const calls: { numKeys: number; args: string[] }[] = [];
   const redis = {
-    async eval(_script: string, numKeys: number, ...args: string[]): Promise<unknown> {
+    async eval(
+      _script: string,
+      numKeys: number,
+      ...args: string[]
+    ): Promise<unknown> {
       calls.push({ numKeys, args });
       return respond();
     },
@@ -27,7 +31,10 @@ function fakeRedis(respond: () => unknown) {
 
 test('reserves three fixed-window buckets and claims a token digest in one call', async () => {
   const { redis, calls } = fakeRedis(() => [0, 1]);
-  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => NOW });
+  const limiter = new PlaygroundLimiter(redis, SECRET, {
+    ...LIMITS,
+    now: () => NOW,
+  });
   const admission = await limiter.reserve(IP, TOKEN);
 
   assert.equal(admission.kind, 'admitted');
@@ -52,7 +59,10 @@ test('reserves three fixed-window buckets and claims a token digest in one call'
     admission.reservation.reservationId,
     '300',
   ]);
-  assert.equal(calls[0]?.args.some((arg) => arg.includes(IP) || arg.includes(TOKEN)), false);
+  assert.equal(
+    calls[0]?.args.some((arg) => arg.includes(IP) || arg.includes(TOKEN)),
+    false,
+  );
 });
 
 test('denial reports the limiting window, remaining allowance, and rounded-up retry time', async () => {
@@ -61,7 +71,10 @@ test('denial reports the limiting window, remaining allowance, and rounded-up re
   for (const [index, window] of windows.entries()) {
     const dailyCount = window === 'ip_day' ? 20 : 3;
     const { redis, calls } = fakeRedis(() => [index + 1, dailyCount]);
-    const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => now });
+    const limiter = new PlaygroundLimiter(redis, SECRET, {
+      ...LIMITS,
+      now: () => now,
+    });
     assert.deepEqual(await limiter.reserve(IP, TOKEN), {
       kind: 'limited',
       window,
@@ -76,7 +89,10 @@ test('denial reports the limiting window, remaining allowance, and rounded-up re
 
 test('a token replay reports the daily allowance without granting a reservation', async () => {
   const { redis } = fakeRedis(() => [4, 5]);
-  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => NOW });
+  const limiter = new PlaygroundLimiter(redis, SECRET, {
+    ...LIMITS,
+    now: () => NOW,
+  });
   assert.deepEqual(await limiter.reserve(IP, TOKEN), {
     kind: 'replay',
     dailyLimit: 20,
@@ -87,14 +103,22 @@ test('a token replay reports the daily allowance without granting a reservation'
 
 test('Redis rejection, malformed response, and timeout all fail closed', async () => {
   for (const respond of [
-    () => { throw new Error('connection lost'); },
+    () => {
+      throw new Error('connection lost');
+    },
     () => [42, 0],
     () => Promise.resolve(null),
-    () => new Promise(() => {}),
+    () => new Promise(() => undefined),
   ]) {
     const { redis } = fakeRedis(respond);
-    const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, timeoutMs: 10 });
-    assert.deepEqual(await limiter.reserve(IP, TOKEN), { kind: 'unavailable', retryAfterSeconds: 5 });
+    const limiter = new PlaygroundLimiter(redis, SECRET, {
+      ...LIMITS,
+      timeoutMs: 10,
+    });
+    assert.deepEqual(await limiter.reserve(IP, TOKEN), {
+      kind: 'unavailable',
+      retryAfterSeconds: 5,
+    });
   }
 });
 
@@ -102,20 +126,30 @@ test('refund uses the original daily key and reservation ID after UTC rollover',
   let now = NOW;
   let reply = [0, 2];
   const { redis, calls } = fakeRedis(() => reply);
-  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, now: () => now });
+  const limiter = new PlaygroundLimiter(redis, SECRET, {
+    ...LIMITS,
+    now: () => now,
+  });
   const admission = await limiter.reserve(IP, TOKEN);
   assert.equal(admission.kind, 'admitted');
 
   now = Date.parse(RESET_AT);
   reply = [1, 1];
   assert.deepEqual(await limiter.refund(admission.reservation), {
-    kind: 'ok', refunded: true, dailyRemaining: 19,
+    kind: 'ok',
+    refunded: true,
+    dailyRemaining: 19,
   });
   reply = [0, 1];
   assert.deepEqual(await limiter.refund(admission.reservation), {
-    kind: 'ok', refunded: false, dailyRemaining: 19,
+    kind: 'ok',
+    refunded: false,
+    dailyRemaining: 19,
   });
-  const refundCall = { numKeys: 1, args: [admission.reservation.dailyKey, admission.reservation.reservationId] };
+  const refundCall = {
+    numKeys: 1,
+    args: [admission.reservation.dailyKey, admission.reservation.reservationId],
+  };
   assert.match(admission.reservation.dailyKey, /:2026-12-15$/);
   assert.deepEqual(calls.slice(1), [refundCall, refundCall]);
 });
@@ -123,12 +157,23 @@ test('refund uses the original daily key and reservation ID after UTC rollover',
 test('refund reports unavailable if Redis cannot confirm the remaining allowance', async () => {
   let respond: () => unknown = () => [0, 1];
   const { redis } = fakeRedis(() => respond());
-  const limiter = new PlaygroundLimiter(redis, SECRET, { ...LIMITS, timeoutMs: 10 });
+  const limiter = new PlaygroundLimiter(redis, SECRET, {
+    ...LIMITS,
+    timeoutMs: 10,
+  });
   const admission = await limiter.reserve(IP, TOKEN);
   assert.equal(admission.kind, 'admitted');
 
-  respond = () => { throw new Error('connection lost'); };
-  assert.deepEqual(await limiter.refund(admission.reservation), { kind: 'unavailable', retryAfterSeconds: 5 });
-  respond = () => new Promise(() => {});
-  assert.deepEqual(await limiter.refund(admission.reservation), { kind: 'unavailable', retryAfterSeconds: 5 });
+  respond = () => {
+    throw new Error('connection lost');
+  };
+  assert.deepEqual(await limiter.refund(admission.reservation), {
+    kind: 'unavailable',
+    retryAfterSeconds: 5,
+  });
+  respond = () => new Promise(() => undefined);
+  assert.deepEqual(await limiter.refund(admission.reservation), {
+    kind: 'unavailable',
+    retryAfterSeconds: 5,
+  });
 });

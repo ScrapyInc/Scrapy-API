@@ -19,17 +19,20 @@ import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
   createPaddleHttpClient,
-  PaddleHttpError,
   type PaddleHttpClient,
+  PaddleHttpError,
   type PaddleTransaction,
 } from './paddle-http.ts';
 import {
   assertPaddleEnvironment,
+  type PaddlePaidTier,
   paddlePriceForTier,
   requirePaddleEnvironment,
-  type PaddlePaidTier,
 } from './paddle-prices.ts';
-import { createPaddleProjector, PaddleProjectionConflictError } from './paddle-projection.ts';
+import {
+  createPaddleProjector,
+  PaddleProjectionConflictError,
+} from './paddle-projection.ts';
 import {
   createPaddleReader,
   PADDLE_CHECKOUT_REFERENCE,
@@ -40,7 +43,10 @@ const CHECKOUT_IDLE_RECONCILE_MS = 15 * 60_000;
 const CHECKOUT_VERIFY_RECONCILE_MS = 15_000;
 const RESET_CREATE_ATTEMPT_STATUSES = new Set([400, 401, 403, 404, 422, 429]);
 const PAID_TIERS: readonly PaddlePaidTier[] = ['paid_starter', 'paid_pro'];
-const FALLBACK_TIER_INFO: Record<PaddlePaidTier, { name: string; monthlyPriceCents: number }> = {
+const FALLBACK_TIER_INFO: Record<
+  PaddlePaidTier,
+  { name: string; monthlyPriceCents: number }
+> = {
   paid_starter: { name: 'Starter', monthlyPriceCents: 1000 },
   paid_pro: { name: 'Pro', monthlyPriceCents: 8000 },
 };
@@ -112,7 +118,10 @@ export interface SubscriptionViewDeps {
   config: PaddleConfig;
   paddleStore: Pick<
     PaddleStore,
-    'getSubscriptionByUserId' | 'getOpenCheckoutIntent' | 'getDowngradeByUserId' | 'getUpgradeByUserId'
+    | 'getSubscriptionByUserId'
+    | 'getOpenCheckoutIntent'
+    | 'getDowngradeByUserId'
+    | 'getUpgradeByUserId'
   >;
   serviceStore: Pick<ServiceStore, 'withSnapshot'>;
   now?: () => Date;
@@ -129,7 +138,9 @@ export type SubscriptionPaddleHttpClient = Pick<
   | 'listSubscriptionsByCustomer'
 >;
 
-export type SubscriptionPaddleProjector = ReturnType<typeof createPaddleProjector>;
+export type SubscriptionPaddleProjector = ReturnType<
+  typeof createPaddleProjector
+>;
 
 export interface SubscriptionCheckoutServiceDeps {
   config: PaddleConfig;
@@ -144,8 +155,14 @@ export interface SubscriptionCheckoutServiceDeps {
 
 export interface SubscriptionCheckoutService {
   getSubscription(userId: string): Promise<SubscriptionView>;
-  startCheckout(user: Pick<User, 'id' | 'email'>, tierId: PaddlePaidTier): Promise<CheckoutStartResult>;
-  verifyCheckout(userId: string, input: CheckoutVerifyInput): Promise<SubscriptionView>;
+  startCheckout(
+    user: Pick<User, 'id' | 'email'>,
+    tierId: PaddlePaidTier,
+  ): Promise<CheckoutStartResult>;
+  verifyCheckout(
+    userId: string,
+    input: CheckoutVerifyInput,
+  ): Promise<SubscriptionView>;
 }
 
 interface ActivePaddleEnv extends PaddleEnvConfig {
@@ -157,13 +174,13 @@ function getActivePaddleEnv(config: PaddleConfig): ActivePaddleEnv | null {
   if (!config.subscriptionsEnabled || !active) return null;
   const settings = config[active];
   if (
-    !settings
-    || !settings.apiKey.trim()
-    || !settings.clientToken.trim()
-    || !settings.webhookSecret.trim()
-    || !settings.starterPriceId.trim()
-    || !settings.proPriceId.trim()
-    || settings.starterPriceId.trim() === settings.proPriceId.trim()
+    !settings ||
+    !settings.apiKey.trim() ||
+    !settings.clientToken.trim() ||
+    !settings.webhookSecret.trim() ||
+    !settings.starterPriceId.trim() ||
+    !settings.proPriceId.trim() ||
+    settings.starterPriceId.trim() === settings.proPriceId.trim()
   ) {
     return null;
   }
@@ -183,7 +200,10 @@ function resolveTierForPriceSafe(
   return null;
 }
 
-function hasActiveSubscription(subscription: UserSubscription | null, now: Date): boolean {
+function hasActiveSubscription(
+  subscription: UserSubscription | null,
+  now: Date,
+): boolean {
   if (!subscription || subscription.providerStatus === null) return false;
   if (subscription.providerStatus === 'canceled') {
     return subscription.accessUntil !== null && now < subscription.accessUntil;
@@ -197,10 +217,17 @@ function toPendingDowngradeView(
   downgrade: PaddleDowngrade | null,
 ): PendingDowngradeView | null {
   if (!downgrade || downgrade.status === 'closed') return null;
-  if (subscription?.subscriptionId && downgrade.subscriptionId !== subscription.subscriptionId) {
+  if (
+    subscription?.subscriptionId &&
+    downgrade.subscriptionId !== subscription.subscriptionId
+  ) {
     return null;
   }
-  const resolvedTier = resolveTierForPriceSafe(config, downgrade.environment, downgrade.targetPriceId);
+  const resolvedTier = resolveTierForPriceSafe(
+    config,
+    downgrade.environment,
+    downgrade.targetPriceId,
+  );
   const targetTierId = resolvedTier ?? 'paid_starter';
   return {
     target_tier_id: targetTierId,
@@ -214,7 +241,10 @@ function toUpgradeStateView(
   upgrade: PaddleUpgrade | null,
 ): UpgradeStateView | null {
   if (!upgrade) return null;
-  if (subscription?.subscriptionId && upgrade.subscriptionId !== subscription.subscriptionId) {
+  if (
+    subscription?.subscriptionId &&
+    upgrade.subscriptionId !== subscription.subscriptionId
+  ) {
     return null;
   }
   return {
@@ -232,7 +262,11 @@ function toOpenIntentView(
   openIntent: PaddleCheckoutIntent | null,
 ): OpenIntentView | null {
   if (!openIntent) return null;
-  const tierId = resolveTierForPriceSafe(config, openIntent.environment, openIntent.priceId);
+  const tierId = resolveTierForPriceSafe(
+    config,
+    openIntent.environment,
+    openIntent.priceId,
+  );
   if (!tierId) return null;
   return {
     intent_id: openIntent.id,
@@ -250,7 +284,8 @@ function toAvailableTiers(tiers: readonly Tier[]): AvailableTierView[] {
     return {
       tier_id: tierId,
       name: tier?.name ?? fallback.name,
-      monthly_price_cents: tier?.monthlyPriceCents ?? fallback.monthlyPriceCents,
+      monthly_price_cents:
+        tier?.monthlyPriceCents ?? fallback.monthlyPriceCents,
     };
   });
 }
@@ -260,34 +295,39 @@ export async function buildSubscriptionView(
   deps: SubscriptionViewDeps,
 ): Promise<SubscriptionView> {
   const currentTime = deps.now ? deps.now() : new Date();
-  const [subscription, openIntent, downgrade, upgrade, snapshot] = await Promise.all([
-    deps.paddleStore.getSubscriptionByUserId(userId),
-    deps.paddleStore.getOpenCheckoutIntent(userId),
-    deps.paddleStore.getDowngradeByUserId(userId),
-    deps.paddleStore.getUpgradeByUserId(userId),
-    deps.serviceStore.withSnapshot(async (reader) => {
-      const [user, tiers] = await Promise.all([
-        reader.findUserById(userId),
-        reader.findAllTiers(),
-      ]);
-      return { user, tiers };
-    }),
-  ]);
+  const [subscription, openIntent, downgrade, upgrade, snapshot] =
+    await Promise.all([
+      deps.paddleStore.getSubscriptionByUserId(userId),
+      deps.paddleStore.getOpenCheckoutIntent(userId),
+      deps.paddleStore.getDowngradeByUserId(userId),
+      deps.paddleStore.getUpgradeByUserId(userId),
+      deps.serviceStore.withSnapshot(async (reader) => {
+        const [user, tiers] = await Promise.all([
+          reader.findUserById(userId),
+          reader.findAllTiers(),
+        ]);
+        return { user, tiers };
+      }),
+    ]);
 
   const userTierId = snapshot.user?.tierId ?? 'free';
   const tierId = subscription?.tierId ?? userTierId;
   const activeEnv = getActivePaddleEnv(deps.config);
-  const subscriptionEnvMatches = !subscription?.environment || subscription.environment === activeEnv?.environment;
-  const intentEnvMatches = !openIntent || openIntent.environment === activeEnv?.environment;
-  const canCheckout = activeEnv !== null
-    && subscriptionEnvMatches
-    && intentEnvMatches
-    && !hasActiveSubscription(subscription, currentTime);
+  const subscriptionEnvMatches =
+    !subscription?.environment ||
+    subscription.environment === activeEnv?.environment;
+  const intentEnvMatches =
+    !openIntent || openIntent.environment === activeEnv?.environment;
+  const canCheckout =
+    activeEnv !== null &&
+    subscriptionEnvMatches &&
+    intentEnvMatches &&
+    !hasActiveSubscription(subscription, currentTime);
 
   const portalAvailable = Boolean(
-    activeEnv
-    && subscription?.customerId
-    && subscription.environment === activeEnv.environment,
+    activeEnv &&
+      subscription?.customerId &&
+      subscription.environment === activeEnv.environment,
   );
 
   return {
@@ -298,7 +338,11 @@ export async function buildSubscriptionView(
     paid_through: subscription?.paidThrough?.toISOString() ?? null,
     access_until: subscription?.accessUntil?.toISOString() ?? null,
     cancellation_at: subscription?.cancellationAt?.toISOString() ?? null,
-    pending_downgrade: toPendingDowngradeView(deps.config, subscription, downgrade),
+    pending_downgrade: toPendingDowngradeView(
+      deps.config,
+      subscription,
+      downgrade,
+    ),
     upgrade_state: toUpgradeStateView(subscription, upgrade),
     checkout_options: {
       enabled: activeEnv !== null,
@@ -312,12 +356,14 @@ export async function buildSubscriptionView(
 
 function errorKind(error: unknown): string {
   if (error instanceof PaddleHttpError) return `paddle_http_${error.status}`;
-  if (error instanceof PaddleProjectionConflictError) return 'projection_conflict';
+  if (error instanceof PaddleProjectionConflictError)
+    return 'projection_conflict';
   return 'unexpected_error';
 }
 
 function singlePriceId(items: PaddleTransaction['items']): string | null {
-  if (!Array.isArray(items) || items.length !== 1 || items[0]?.quantity !== 1) return null;
+  if (!Array.isArray(items) || items.length !== 1 || items[0]?.quantity !== 1)
+    return null;
   const priceId = items[0].price?.id;
   return typeof priceId === 'string' ? priceId : null;
 }
@@ -346,7 +392,9 @@ function validateCheckoutScope(
   }
 }
 
-function isCheckoutTransactionOpen(status: PaddleTransaction['status']): boolean {
+function isCheckoutTransactionOpen(
+  status: PaddleTransaction['status'],
+): boolean {
   return status === 'draft' || status === 'ready';
 }
 
@@ -357,21 +405,33 @@ export function createSubscriptionCheckoutService(
   let cachedHttp: SubscriptionPaddleHttpClient | undefined;
   let cachedProjector: SubscriptionPaddleProjector | undefined;
 
-  function getHttpClient(activeEnv: ActivePaddleEnv): SubscriptionPaddleHttpClient {
+  function getHttpClient(
+    activeEnv: ActivePaddleEnv,
+  ): SubscriptionPaddleHttpClient {
     if (deps.paddleHttp) {
-      assertPaddleEnvironment(deps.paddleHttp.environment, activeEnv.environment);
+      assertPaddleEnvironment(
+        deps.paddleHttp.environment,
+        activeEnv.environment,
+      );
       return deps.paddleHttp;
     }
     if (!cachedHttp || cachedHttp.environment !== activeEnv.environment) {
-      cachedHttp = createPaddleHttpClient(activeEnv.environment, activeEnv.apiKey);
+      cachedHttp = createPaddleHttpClient(
+        activeEnv.environment,
+        activeEnv.apiKey,
+      );
     }
     return cachedHttp;
   }
 
-  function getProjector(activeEnv: ActivePaddleEnv): SubscriptionPaddleProjector {
+  function getProjector(
+    activeEnv: ActivePaddleEnv,
+  ): SubscriptionPaddleProjector {
     if (deps.paddleProjector) return deps.paddleProjector;
     if (!cachedProjector) {
-      const reader = deps.paddleReader ?? createPaddleReader(deps.config, getHttpClient(activeEnv));
+      const reader =
+        deps.paddleReader ??
+        createPaddleReader(deps.config, getHttpClient(activeEnv));
       cachedProjector = createPaddleProjector({
         config: deps.config,
         store: deps.paddleStore,
@@ -392,11 +452,16 @@ export function createSubscriptionCheckoutService(
     if (!intent.createAttemptedAt || !intent.customerId) {
       return null;
     }
-    const rows = await http.listTransactions({ customer_id: intent.customerId, origin: 'api' });
-    const match = rows.find((row) =>
-      row.customer_id === intent.customerId
-      && singlePriceId(row.items) === intent.priceId
-      && row.custom_data?.[PADDLE_CHECKOUT_REFERENCE] === intent.providerReference,
+    const rows = await http.listTransactions({
+      customer_id: intent.customerId,
+      origin: 'api',
+    });
+    const match = rows.find(
+      (row) =>
+        row.customer_id === intent.customerId &&
+        singlePriceId(row.items) === intent.priceId &&
+        row.custom_data?.[PADDLE_CHECKOUT_REFERENCE] ===
+          intent.providerReference,
     );
     return match ?? null;
   }
@@ -445,19 +510,31 @@ export function createSubscriptionCheckoutService(
       tierId: PaddlePaidTier,
     ): Promise<CheckoutStartResult> {
       const activeEnv = requirePaddleEnvironment(deps.config);
-      const priceId = paddlePriceForTier(deps.config, activeEnv.environment, tierId);
+      const priceId = paddlePriceForTier(
+        deps.config,
+        activeEnv.environment,
+        tierId,
+      );
       const http = getHttpClient(activeEnv);
 
       const [initialSub, initialIntent] = await Promise.all([
         deps.paddleStore.getSubscriptionByUserId(user.id),
         deps.paddleStore.getOpenCheckoutIntent(user.id),
       ]);
-      validateCheckoutScope(initialSub, initialIntent, activeEnv.environment, currentTime());
+      validateCheckoutScope(
+        initialSub,
+        initialIntent,
+        activeEnv.environment,
+        currentTime(),
+      );
 
       if (initialIntent) {
         let existingTxn: PaddleTransaction | null;
         try {
-          existingTxn = await findOrInspectExistingTransaction(http, initialIntent);
+          existingTxn = await findOrInspectExistingTransaction(
+            http,
+            initialIntent,
+          );
         } catch (error) {
           deps.logger.warn('Paddle checkout transaction inspection failed', {
             environment: activeEnv.environment,
@@ -472,13 +549,21 @@ export function createSubscriptionCheckoutService(
 
         if (existingTxn) {
           if (existingTxn.status === 'canceled') {
-            await deps.paddleStore.closeCheckoutIntent(user.id, initialIntent.id, currentTime());
+            await deps.paddleStore.closeCheckoutIntent(
+              user.id,
+              initialIntent.id,
+              currentTime(),
+            );
           } else if (!isCheckoutTransactionOpen(existingTxn.status)) {
-            await deps.paddleStore.updateCheckoutIntent(user.id, initialIntent.id, {
-              transactionId: existingTxn.id,
-              confirmationPending: true,
-              reconcileAt: currentTime(),
-            });
+            await deps.paddleStore.updateCheckoutIntent(
+              user.id,
+              initialIntent.id,
+              {
+                transactionId: existingTxn.id,
+                confirmationPending: true,
+                reconcileAt: currentTime(),
+              },
+            );
             throw new HttpError(
               409,
               'CHECKOUT_CONFIRMATION_PENDING',
@@ -486,9 +571,13 @@ export function createSubscriptionCheckoutService(
             );
           } else if (initialIntent.priceId === priceId) {
             if (!initialIntent.transactionId) {
-              await deps.paddleStore.updateCheckoutIntent(user.id, initialIntent.id, {
-                transactionId: existingTxn.id,
-              });
+              await deps.paddleStore.updateCheckoutIntent(
+                user.id,
+                initialIntent.id,
+                {
+                  transactionId: existingTxn.id,
+                },
+              );
             }
             return {
               environment: activeEnv.environment,
@@ -500,27 +589,46 @@ export function createSubscriptionCheckoutService(
         }
       }
 
-      const knownCustomerId = initialSub?.customerId ?? initialIntent?.customerId;
-      const customerId = await resolveCustomerId(http, activeEnv, user, knownCustomerId ?? null);
+      const knownCustomerId =
+        initialSub?.customerId ?? initialIntent?.customerId;
+      const customerId = await resolveCustomerId(
+        http,
+        activeEnv,
+        user,
+        knownCustomerId ?? null,
+      );
 
       const intent = await deps.paddleStore.withUserSubscriptionLock(
         user.id,
         async (lockedSub, lockedStore) => {
           const lockedNow = currentTime();
           const lockedIntent = await lockedStore.getOpenCheckoutIntent(user.id);
-          validateCheckoutScope(lockedSub, lockedIntent, activeEnv.environment, lockedNow);
+          validateCheckoutScope(
+            lockedSub,
+            lockedIntent,
+            activeEnv.environment,
+            lockedNow,
+          );
 
           if (lockedIntent) {
             if (lockedIntent.priceId === priceId) {
               if (!lockedIntent.customerId) {
-                const patched = await lockedStore.updateCheckoutIntent(user.id, lockedIntent.id, {
-                  customerId,
-                });
+                const patched = await lockedStore.updateCheckoutIntent(
+                  user.id,
+                  lockedIntent.id,
+                  {
+                    customerId,
+                  },
+                );
                 return patched ?? lockedIntent;
               }
               return lockedIntent;
             }
-            await lockedStore.closeCheckoutIntent(user.id, lockedIntent.id, lockedNow);
+            await lockedStore.closeCheckoutIntent(
+              user.id,
+              lockedIntent.id,
+              lockedNow,
+            );
           }
 
           const created = await lockedStore.createCheckoutIntent({
@@ -529,7 +637,9 @@ export function createSubscriptionCheckoutService(
             priceId,
             providerReference: randomUUID(),
             customerId,
-            reconcileAt: new Date(lockedNow.getTime() + CHECKOUT_IDLE_RECONCILE_MS),
+            reconcileAt: new Date(
+              lockedNow.getTime() + CHECKOUT_IDLE_RECONCILE_MS,
+            ),
           });
           if (created) return created;
 
@@ -541,7 +651,12 @@ export function createSubscriptionCheckoutService(
               'Checkout could not be initialized. Try again shortly.',
             );
           }
-          validateCheckoutScope(lockedSub, raced, activeEnv.environment, lockedNow);
+          validateCheckoutScope(
+            lockedSub,
+            raced,
+            activeEnv.environment,
+            lockedNow,
+          );
           return raced;
         },
       );
@@ -574,7 +689,10 @@ export function createSubscriptionCheckoutService(
           },
         });
       } catch (error) {
-        if (error instanceof PaddleHttpError && RESET_CREATE_ATTEMPT_STATUSES.has(error.status)) {
+        if (
+          error instanceof PaddleHttpError &&
+          RESET_CREATE_ATTEMPT_STATUSES.has(error.status)
+        ) {
           await deps.paddleStore.updateCheckoutIntent(user.id, intent.id, {
             createAttemptedAt: null,
           });
@@ -591,7 +709,11 @@ export function createSubscriptionCheckoutService(
       }
 
       if (transaction.status === 'canceled') {
-        await deps.paddleStore.closeCheckoutIntent(user.id, intent.id, currentTime());
+        await deps.paddleStore.closeCheckoutIntent(
+          user.id,
+          intent.id,
+          currentTime(),
+        );
         throw new HttpError(
           503,
           'BILLING_PROVIDER_UNAVAILABLE',
@@ -627,26 +749,33 @@ export function createSubscriptionCheckoutService(
       };
     },
 
-    async verifyCheckout(userId: string, input: CheckoutVerifyInput): Promise<SubscriptionView> {
+    async verifyCheckout(
+      userId: string,
+      input: CheckoutVerifyInput,
+    ): Promise<SubscriptionView> {
       const activeEnv = requirePaddleEnvironment(deps.config);
       const openIntent = await deps.paddleStore.getOpenCheckoutIntent(userId);
       let reconcileTransactionId: string | undefined;
 
       if (openIntent) {
         assertPaddleEnvironment(openIntent.environment, activeEnv.environment);
-        const intentMatches = input.intentId === undefined || openIntent.id === input.intentId;
+        const intentMatches =
+          input.intentId === undefined || openIntent.id === input.intentId;
         const txnMatches =
-          input.transactionId === undefined
-          || openIntent.transactionId === null
-          || openIntent.transactionId === input.transactionId;
+          input.transactionId === undefined ||
+          openIntent.transactionId === null ||
+          openIntent.transactionId === input.transactionId;
 
         if (intentMatches && txnMatches) {
           const verifyNow = currentTime();
           await deps.paddleStore.updateCheckoutIntent(userId, openIntent.id, {
             confirmationPending: true,
-            reconcileAt: new Date(verifyNow.getTime() + CHECKOUT_VERIFY_RECONCILE_MS),
+            reconcileAt: new Date(
+              verifyNow.getTime() + CHECKOUT_VERIFY_RECONCILE_MS,
+            ),
           });
-          reconcileTransactionId = openIntent.transactionId ?? input.transactionId;
+          reconcileTransactionId =
+            openIntent.transactionId ?? input.transactionId;
         }
       }
 
@@ -654,7 +783,9 @@ export function createSubscriptionCheckoutService(
         await getProjector(activeEnv).reconcileUserSubscription({
           userId,
           environment: activeEnv.environment,
-          ...(reconcileTransactionId ? { transactionId: reconcileTransactionId } : {}),
+          ...(reconcileTransactionId
+            ? { transactionId: reconcileTransactionId }
+            : {}),
         });
       } catch (error) {
         if (error instanceof HttpError) throw error;

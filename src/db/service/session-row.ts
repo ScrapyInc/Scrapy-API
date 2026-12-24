@@ -1,4 +1,9 @@
-import type { ResolvedSession, SignInMethod, User, UserSession } from './types.ts';
+import type {
+  ResolvedSession,
+  SignInMethod,
+  User,
+  UserSession,
+} from './types.ts';
 
 export const SESSION_COLUMNS =
   'id, user_id, security_version, sign_in_method, created_at, last_activity_at, idle_expires_at, absolute_expires_at, revoked_at, revocation_reason, device_label';
@@ -31,12 +36,15 @@ export function asUserSession(row: Record<string, unknown>): UserSession {
     idleExpiresAt: new Date(row.idle_expires_at as string),
     absoluteExpiresAt: new Date(row.absolute_expires_at as string),
     revokedAt: row.revoked_at ? new Date(row.revoked_at as string) : null,
-    revocationReason: (row.revocation_reason as string | null | undefined) ?? null,
+    revocationReason:
+      (row.revocation_reason as string | null | undefined) ?? null,
     deviceLabel: (row.device_label as string | null | undefined) ?? null,
   };
 }
 
-export function asResolvedSession(row: Record<string, unknown>): ResolvedSession {
+export function asResolvedSession(
+  row: Record<string, unknown>,
+): ResolvedSession {
   const user: User = {
     id: row.user_row_id as string,
     email: row.user_email as string,

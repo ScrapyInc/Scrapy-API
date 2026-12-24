@@ -2,10 +2,13 @@ import type { FastifyInstance } from 'fastify';
 
 import { createBillingService } from '../../billing/service.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
-import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { setNoStore } from '../../http/credential-request.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 
 const REFERENCE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
@@ -21,20 +24,30 @@ export interface MockTopUpRouteDeps {
   mockTopUpEnabled: boolean;
 }
 
-export function registerMockTopUp(app: FastifyInstance, deps: MockTopUpRouteDeps): void {
+export function registerMockTopUp(
+  app: FastifyInstance,
+  deps: MockTopUpRouteDeps,
+): void {
   const billing = createBillingService(deps.store);
 
   app.post<{ Body: MockTopUpBody }>(
     '/v1/billing/credits/mock-topup',
     {
       onRequest: async (_request, reply) => setNoStore(reply),
-      preHandler: [deps.guard.required, async (request) => deps.csrf.sessionMutation(request)],
+      preHandler: [
+        deps.guard.required,
+        async (request) => deps.csrf.sessionMutation(request),
+      ],
     },
     async (request) => {
       const { user } = requireRequestAuth(request);
 
       if (!deps.mockTopUpEnabled) {
-        throw new HttpError(403, 'MOCK_TOPUP_DISABLED', 'Mock credit top-up is disabled');
+        throw new HttpError(
+          403,
+          'MOCK_TOPUP_DISABLED',
+          'Mock credit top-up is disabled',
+        );
       }
 
       const body = request.body ?? {};
@@ -48,7 +61,7 @@ export function registerMockTopUp(app: FastifyInstance, deps: MockTopUpRouteDeps
         packId: body.pack_id,
         ...(referenceId !== undefined ? { referenceId } : {}),
       });
-    }
+    },
   );
 }
 
@@ -58,7 +71,7 @@ function readOptionalReferenceId(value: unknown): string | undefined {
     throw new HttpError(
       400,
       'INVALID_REFERENCE_ID',
-      'reference_id must be 1 to 128 characters of [A-Za-z0-9_.:-]'
+      'reference_id must be 1 to 128 characters of [A-Za-z0-9_.:-]',
     );
   }
   return value;

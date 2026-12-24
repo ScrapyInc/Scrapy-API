@@ -3,7 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 
 interface SummaryRouteDeps {
   store: ServiceStore;
@@ -11,7 +14,10 @@ interface SummaryRouteDeps {
   now?: () => Date;
 }
 
-export function registerSummary(app: FastifyInstance, deps: SummaryRouteDeps): void {
+export function registerSummary(
+  app: FastifyInstance,
+  deps: SummaryRouteDeps,
+): void {
   app.get(
     '/v1/billing/summary',
     {
@@ -25,7 +31,7 @@ export function registerSummary(app: FastifyInstance, deps: SummaryRouteDeps): v
       const window = parseBillingWindow({ period: query.period }, now);
 
       const totals = await deps.store.withSnapshot((reader) =>
-        reader.summarizeBillingPeriod(user.id, window.start, window.end)
+        reader.summarizeBillingPeriod(user.id, window.start, window.end),
       );
 
       return {
@@ -35,6 +41,6 @@ export function registerSummary(app: FastifyInstance, deps: SummaryRouteDeps): v
         money_spent_cents: totals.moneySpentCents,
         has_unpriced_purchases: totals.hasUnpricedPurchases,
       };
-    }
+    },
   );
 }

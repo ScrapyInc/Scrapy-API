@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { test, type TestContext } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
@@ -9,8 +9,8 @@ import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import {
   createPaddleHttpClient,
-  PaddleHttpError,
   type PaddleHttpClient,
+  PaddleHttpError,
   type PaddleSubscription,
   type PaddleTransaction,
 } from '../../../src/billing/paddle-http.ts';
@@ -164,13 +164,21 @@ function createHarness(
       return subscription;
     },
     async findSubscriptionByCustomerId(environment, customerId) {
-      if (subscription && subscription.environment === environment && subscription.customerId === customerId) {
+      if (
+        subscription &&
+        subscription.environment === environment &&
+        subscription.customerId === customerId
+      ) {
         return subscription;
       }
       return null;
     },
     async findSubscriptionBySubscriptionId(environment, subscriptionId) {
-      if (subscription && subscription.environment === environment && subscription.subscriptionId === subscriptionId) {
+      if (
+        subscription &&
+        subscription.environment === environment &&
+        subscription.subscriptionId === subscriptionId
+      ) {
         return subscription;
       }
       return null;
@@ -179,8 +187,16 @@ function createHarness(
       const current = await paddleStore.ensureSubscriptionRow(userId);
       return fn(current, paddleStore);
     },
-    async applyProjectedSubscription(userId, expectedVersion, projection: SubscriptionProjection) {
-      if (!subscription || subscription.userId !== userId || subscription.projectionVersion !== expectedVersion) {
+    async applyProjectedSubscription(
+      userId,
+      expectedVersion,
+      projection: SubscriptionProjection,
+    ) {
+      if (
+        !subscription ||
+        subscription.userId !== userId ||
+        subscription.projectionVersion !== expectedVersion
+      ) {
         return null;
       }
       subscription = {
@@ -202,10 +218,18 @@ function createHarness(
       assert.fail('Unexpected subscription change');
     },
     async getOpenCheckoutIntent(userId) {
-      return openIntent && openIntent.userId === userId && openIntent.closedAt === null ? openIntent : null;
+      return openIntent &&
+        openIntent.userId === userId &&
+        openIntent.closedAt === null
+        ? openIntent
+        : null;
     },
     async createCheckoutIntent(input: NewCheckoutIntent) {
-      if (openIntent && openIntent.userId === input.userId && openIntent.closedAt === null) {
+      if (
+        openIntent &&
+        openIntent.userId === input.userId &&
+        openIntent.closedAt === null
+      ) {
         return null;
       }
       openIntent = {
@@ -226,25 +250,50 @@ function createHarness(
       return openIntent;
     },
     async updateCheckoutIntent(userId, id, patch: CheckoutIntentPatch) {
-      if (!openIntent || openIntent.userId !== userId || openIntent.id !== id || openIntent.closedAt !== null) {
+      if (
+        !openIntent ||
+        openIntent.userId !== userId ||
+        openIntent.id !== id ||
+        openIntent.closedAt !== null
+      ) {
         return null;
       }
       openIntent = {
         ...openIntent,
-        ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
-        ...(patch.transactionId !== undefined ? { transactionId: patch.transactionId } : {}),
-        ...(patch.createAttemptedAt !== undefined ? { createAttemptedAt: patch.createAttemptedAt } : {}),
-        ...(patch.confirmationPending !== undefined ? { confirmationPending: patch.confirmationPending } : {}),
-        ...(patch.reconcileAt !== undefined ? { reconcileAt: patch.reconcileAt } : {}),
+        ...(patch.customerId !== undefined
+          ? { customerId: patch.customerId }
+          : {}),
+        ...(patch.transactionId !== undefined
+          ? { transactionId: patch.transactionId }
+          : {}),
+        ...(patch.createAttemptedAt !== undefined
+          ? { createAttemptedAt: patch.createAttemptedAt }
+          : {}),
+        ...(patch.confirmationPending !== undefined
+          ? { confirmationPending: patch.confirmationPending }
+          : {}),
+        ...(patch.reconcileAt !== undefined
+          ? { reconcileAt: patch.reconcileAt }
+          : {}),
         updatedAt: NOW,
       };
       return openIntent;
     },
     async closeCheckoutIntent(userId, id, closedAt) {
-      if (!openIntent || openIntent.userId !== userId || openIntent.id !== id || openIntent.closedAt !== null) {
+      if (
+        !openIntent ||
+        openIntent.userId !== userId ||
+        openIntent.id !== id ||
+        openIntent.closedAt !== null
+      ) {
         return null;
       }
-      const closed = { ...openIntent, closedAt, reconcileAt: null, updatedAt: closedAt };
+      const closed = {
+        ...openIntent,
+        closedAt,
+        reconcileAt: null,
+        updatedAt: closedAt,
+      };
       openIntent = null;
       return closed;
     },
@@ -262,7 +311,8 @@ function createHarness(
       return upgrade;
     },
     async updateUpgradeStatus(userId, id, status) {
-      if (!upgrade || upgrade.userId !== userId || upgrade.id !== id) return null;
+      if (!upgrade || upgrade.userId !== userId || upgrade.id !== id)
+        return null;
       upgrade = { ...upgrade, status, updatedAt: NOW };
       return upgrade;
     },
@@ -270,11 +320,16 @@ function createHarness(
       return downgrade?.userId === userId ? downgrade : null;
     },
     async upsertDowngrade(input) {
-      downgrade = { ...input, requestedAt: input.requestedAt ?? NOW, updatedAt: NOW };
+      downgrade = {
+        ...input,
+        requestedAt: input.requestedAt ?? NOW,
+        updatedAt: NOW,
+      };
       return downgrade;
     },
     async updateDowngradeStatus(userId, id, status) {
-      if (!downgrade || downgrade.userId !== userId || downgrade.id !== id) return null;
+      if (!downgrade || downgrade.userId !== userId || downgrade.id !== id)
+        return null;
       downgrade = { ...downgrade, status, updatedAt: NOW };
       return downgrade;
     },
@@ -312,7 +367,8 @@ function createHarness(
   let customerCount = 0;
   let transactionCount = 0;
   let shouldFailGetTransaction = options.failNextGetTransaction ?? false;
-  const environment: PaddleEnvironment = paddleConfig.checkoutEnvironment ?? 'sandbox';
+  const environment: PaddleEnvironment =
+    paddleConfig.checkoutEnvironment ?? 'sandbox';
 
   const paddleHttp: PaddleHttpClient = {
     ...createPaddleHttpClient(environment, SECRET_API_KEY, {
@@ -336,7 +392,10 @@ function createHarness(
         subscription_id: null,
         status: 'ready',
         origin: 'api',
-        items: body.items.map((item) => ({ price: { id: item.price_id }, quantity: item.quantity })),
+        items: body.items.map((item) => ({
+          price: { id: item.price_id },
+          quantity: item.quantity,
+        })),
         billing_period: null,
         payments: [],
         custom_data: body.custom_data ?? null,
@@ -357,8 +416,13 @@ function createHarness(
     },
     async listTransactions(filters) {
       return [...transactions.values()].filter((row) => {
-        if (filters.customer_id && row.customer_id !== filters.customer_id) return false;
-        if (filters.subscription_id && row.subscription_id !== filters.subscription_id) return false;
+        if (filters.customer_id && row.customer_id !== filters.customer_id)
+          return false;
+        if (
+          filters.subscription_id &&
+          row.subscription_id !== filters.subscription_id
+        )
+          return false;
         if (filters.status && row.status !== filters.status) return false;
         if (filters.origin && row.origin !== filters.origin) return false;
         return true;
@@ -370,7 +434,9 @@ function createHarness(
       return sub;
     },
     async listSubscriptionsByCustomer(customerId) {
-      return [...subscriptions.values()].filter((sub) => sub.customer_id === customerId);
+      return [...subscriptions.values()].filter(
+        (sub) => sub.customer_id === customerId,
+      );
     },
   };
 
@@ -448,8 +514,15 @@ test('GET /v1/billing/subscription returns canonical wire shape with no-store he
 });
 
 test('POST /v1/billing/subscription/checkout happy path and single open intent reuse', async (t) => {
-  const { app, cookie, csrfHeaders, getCustomerCount, getTransactionCount, transactions, getOpenIntent } =
-    createHarness(t);
+  const {
+    app,
+    cookie,
+    csrfHeaders,
+    getCustomerCount,
+    getTransactionCount,
+    transactions,
+    getOpenIntent,
+  } = createHarness(t);
 
   const first = await app.inject({
     method: 'POST',
@@ -492,18 +565,26 @@ test('POST /v1/billing/subscription/checkout happy path and single open intent r
     headers: { cookie },
   });
   assert.equal(subResponse.statusCode, 200);
-  assert.deepEqual(subResponse.json<SubscriptionView>().checkout_options.open_intent, {
-    intent_id: firstBody.intent_id,
-    tier_id: 'paid_starter',
-    transaction_id: firstBody.transaction_id,
-    confirmation_pending: false,
-  });
+  assert.deepEqual(
+    subResponse.json<SubscriptionView>().checkout_options.open_intent,
+    {
+      intent_id: firstBody.intent_id,
+      tier_id: 'paid_starter',
+      transaction_id: firstBody.transaction_id,
+      confirmation_pending: false,
+    },
+  );
 });
 
 test('POST /v1/billing/subscription/checkout rejects invalid tier_id with 400', async (t) => {
   const { app, csrfHeaders } = createHarness(t);
 
-  for (const payload of [{ tier_id: 'free' }, { tier_id: 'enterprise' }, { tier_id: 123 }, {}]) {
+  for (const payload of [
+    { tier_id: 'free' },
+    { tier_id: 'enterprise' },
+    { tier_id: 123 },
+    {},
+  ]) {
     const response = await app.inject({
       method: 'POST',
       url: '/v1/billing/subscription/checkout',
@@ -512,7 +593,10 @@ test('POST /v1/billing/subscription/checkout rejects invalid tier_id with 400', 
     });
     assert.equal(response.statusCode, 400);
     assert.equal(response.headers['cache-control'], 'no-store');
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_TIER');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'INVALID_TIER',
+    );
   }
 });
 
@@ -546,7 +630,10 @@ test('POST /v1/billing/subscription/checkout rejects duplicate active subscripti
     payload: { tier_id: 'paid_pro' },
   });
   assert.equal(response.statusCode, 409);
-  assert.equal(response.json<{ error: { code: string } }>().error.code, 'SUBSCRIPTION_ALREADY_ACTIVE');
+  assert.equal(
+    response.json<{ error: { code: string } }>().error.code,
+    'SUBSCRIPTION_ALREADY_ACTIVE',
+  );
 });
 
 test('POST /v1/billing/subscription/checkout rejects environment mismatch with 409', async (t) => {
@@ -579,12 +666,18 @@ test('POST /v1/billing/subscription/checkout rejects environment mismatch with 4
     payload: { tier_id: 'paid_starter' },
   });
   assert.equal(response.statusCode, 409);
-  assert.equal(response.json<{ error: { code: string } }>().error.code, 'BILLING_ENVIRONMENT_MISMATCH');
+  assert.equal(
+    response.json<{ error: { code: string } }>().error.code,
+    'BILLING_ENVIRONMENT_MISMATCH',
+  );
 });
 
 test('subscriptions disabled returns 503 on checkout/verify and enabled:false on GET', async (t) => {
   const { app, cookie, csrfHeaders } = createHarness(t, {
-    paddleConfig: { checkoutEnvironment: undefined, subscriptionsEnabled: false },
+    paddleConfig: {
+      checkoutEnvironment: undefined,
+      subscriptionsEnabled: false,
+    },
   });
 
   const readRes = await app.inject({
@@ -593,8 +686,14 @@ test('subscriptions disabled returns 503 on checkout/verify and enabled:false on
     headers: { cookie },
   });
   assert.equal(readRes.statusCode, 200);
-  assert.equal(readRes.json<SubscriptionView>().checkout_options.enabled, false);
-  assert.deepEqual(readRes.json<SubscriptionView>().checkout_options.available_tiers, []);
+  assert.equal(
+    readRes.json<SubscriptionView>().checkout_options.enabled,
+    false,
+  );
+  assert.deepEqual(
+    readRes.json<SubscriptionView>().checkout_options.available_tiers,
+    [],
+  );
 
   const checkoutRes = await app.inject({
     method: 'POST',
@@ -603,7 +702,10 @@ test('subscriptions disabled returns 503 on checkout/verify and enabled:false on
     payload: { tier_id: 'paid_starter' },
   });
   assert.equal(checkoutRes.statusCode, 503);
-  assert.equal(checkoutRes.json<{ error: { code: string } }>().error.code, 'BILLING_SUBSCRIPTIONS_DISABLED');
+  assert.equal(
+    checkoutRes.json<{ error: { code: string } }>().error.code,
+    'BILLING_SUBSCRIPTIONS_DISABLED',
+  );
 
   const verifyRes = await app.inject({
     method: 'POST',
@@ -612,7 +714,10 @@ test('subscriptions disabled returns 503 on checkout/verify and enabled:false on
     payload: {},
   });
   assert.equal(verifyRes.statusCode, 503);
-  assert.equal(verifyRes.json<{ error: { code: string } }>().error.code, 'BILLING_SUBSCRIPTIONS_DISABLED');
+  assert.equal(
+    verifyRes.json<{ error: { code: string } }>().error.code,
+    'BILLING_SUBSCRIPTIONS_DISABLED',
+  );
 });
 
 test('session and CSRF guards are enforced across subscription routes', async (t) => {
@@ -620,13 +725,20 @@ test('session and CSRF guards are enforced across subscription routes', async (t
 
   // GET requires session cookie (rejects unauthenticated and bearer-only)
   for (const headers of [{}, { authorization: 'Bearer sk_live_example' }]) {
-    const res = await app.inject({ method: 'GET', url: '/v1/billing/subscription', headers });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/v1/billing/subscription',
+      headers,
+    });
     assert.equal(res.statusCode, 401);
     assert.equal(res.headers['cache-control'], 'no-store');
   }
 
   // POST routes require session
-  for (const url of ['/v1/billing/subscription/checkout', '/v1/billing/subscription/checkout/verify']) {
+  for (const url of [
+    '/v1/billing/subscription/checkout',
+    '/v1/billing/subscription/checkout/verify',
+  ]) {
     const noSession = await app.inject({ method: 'POST', url, payload: {} });
     assert.equal(noSession.statusCode, 401);
     assert.equal(noSession.headers['cache-control'], 'no-store');
@@ -643,7 +755,11 @@ test('session and CSRF guards are enforced across subscription routes', async (t
     const badOrigin = await app.inject({
       method: 'POST',
       url,
-      headers: { cookie, origin: 'https://evil.example', [CSRF_HEADER]: csrfHeaders[CSRF_HEADER] },
+      headers: {
+        cookie,
+        origin: 'https://evil.example',
+        [CSRF_HEADER]: csrfHeaders[CSRF_HEADER],
+      },
       payload: {},
     });
     assert.equal(badOrigin.statusCode, 403);
@@ -670,7 +786,10 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     payload: { intent_id: 'not-a-uuid' },
   });
   assert.equal(badIntent.statusCode, 400);
-  assert.equal(badIntent.json<{ error: { code: string } }>().error.code, 'INVALID_INTENT_ID');
+  assert.equal(
+    badIntent.json<{ error: { code: string } }>().error.code,
+    'INVALID_INTENT_ID',
+  );
 
   const badTxn = await app.inject({
     method: 'POST',
@@ -679,7 +798,10 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     payload: { transaction_id: 'bad_id' },
   });
   assert.equal(badTxn.statusCode, 400);
-  assert.equal(badTxn.json<{ error: { code: string } }>().error.code, 'INVALID_TRANSACTION_ID');
+  assert.equal(
+    badTxn.json<{ error: { code: string } }>().error.code,
+    'INVALID_TRANSACTION_ID',
+  );
 
   // Start checkout first.
   const startRes = await app.inject({
@@ -698,15 +820,23 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     method: 'POST',
     url: '/v1/billing/subscription/checkout/verify',
     headers: csrfHeaders,
-    payload: { intent_id: started.intent_id, transaction_id: started.transaction_id },
+    payload: {
+      intent_id: started.intent_id,
+      transaction_id: started.transaction_id,
+    },
   });
   assert.equal(deferredRes.statusCode, 200);
   assert.equal(deferredRes.headers['cache-control'], 'no-store');
   const deferredView = deferredRes.json<SubscriptionView>();
   assert.equal(deferredView.tier_id, 'free');
-  assert.equal(deferredView.checkout_options.open_intent?.confirmation_pending, true);
+  assert.equal(
+    deferredView.checkout_options.open_intent?.confirmation_pending,
+    true,
+  );
   assert.equal(getOpenIntent()?.confirmationPending, true);
-  assert.ok(getOpenIntent()?.reconcileAt && getOpenIntent()!.reconcileAt! > NOW);
+  assert.ok(
+    getOpenIntent()?.reconcileAt && getOpenIntent()!.reconcileAt! > NOW,
+  );
 
   // Now Paddle marks the transaction completed and creates an active subscription.
   transactions.set(started.transaction_id, {
@@ -716,7 +846,10 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     status: 'completed',
     origin: 'api',
     items: [{ price: { id: 'pri_sandbox_starter' }, quantity: 1 }],
-    billing_period: { starts_at: PERIOD_START.toISOString(), ends_at: PERIOD_END.toISOString() },
+    billing_period: {
+      starts_at: PERIOD_START.toISOString(),
+      ends_at: PERIOD_END.toISOString(),
+    },
     payments: [],
     custom_data: {
       user_id: USER_ID,
@@ -731,7 +864,10 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     customer_id: openIntent.customerId!,
     status: 'active',
     items: [{ price: { id: 'pri_sandbox_starter' }, quantity: 1 }],
-    current_billing_period: { starts_at: PERIOD_START.toISOString(), ends_at: PERIOD_END.toISOString() },
+    current_billing_period: {
+      starts_at: PERIOD_START.toISOString(),
+      ends_at: PERIOD_END.toISOString(),
+    },
     scheduled_change: null,
     canceled_at: null,
     next_billed_at: PERIOD_END.toISOString(),
@@ -742,7 +878,10 @@ test('POST /v1/billing/subscription/checkout/verify marks confirmation_pending a
     method: 'POST',
     url: '/v1/billing/subscription/checkout/verify',
     headers: csrfHeaders,
-    payload: { intent_id: started.intent_id, transaction_id: started.transaction_id },
+    payload: {
+      intent_id: started.intent_id,
+      transaction_id: started.transaction_id,
+    },
   });
   assert.equal(verifiedRes.statusCode, 200);
   assert.equal(verifiedRes.headers['cache-control'], 'no-store');

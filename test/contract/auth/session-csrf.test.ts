@@ -15,7 +15,10 @@ import type {
 } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -63,18 +66,28 @@ interface FakeState {
 
 function fakeStore(state: FakeState): ServiceStore {
   return {
-    async resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null> {
+    async resolveSession(
+      secretDigest: string,
+      now: Date,
+    ): Promise<ResolvedSession | null> {
       if (secretDigest !== digestSessionSecret(SECRET)) return null;
       if (state.session.revokedAt !== null) return null;
       if (state.session.idleExpiresAt <= now) return null;
       if (state.session.absoluteExpiresAt <= now) return null;
-      if (state.session.securityVersion !== state.user.securityVersion) return null;
+      if (state.session.securityVersion !== state.user.securityVersion)
+        return null;
       return { user: state.user, session: state.session };
     },
-    async createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
+    async createPreAuthContext(
+      secretDigest: string,
+      expiresAt: Date,
+    ): Promise<void> {
       state.contexts.set(secretDigest, { secretDigest, expiresAt });
     },
-    async findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null> {
+    async findPreAuthContext(
+      secretDigest: string,
+      now: Date,
+    ): Promise<PreAuthContext | null> {
       const context = state.contexts.get(secretDigest);
       return context && context.expiresAt > now ? context : null;
     },
@@ -192,7 +205,10 @@ test('a stale session cookie falls back to a new context and is cleared', async 
   assert.match(cookies, /scrapy-session-local=;/);
   const context = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(cookies);
   assert.ok(context, cookies);
-  assert.equal(verifyCsrfProof(context[1]!, 'context', response.json().token), true);
+  assert.equal(
+    verifyCsrfProof(context[1]!, 'context', response.json().token),
+    true,
+  );
   assert.equal(state.contexts.size, 1);
 
   await app.close();
@@ -202,8 +218,16 @@ test('CSRF bootstrap requires the exact origin and creates no state otherwise', 
   const state = makeState();
   const app = await testApp(state);
 
-  for (const headers of [{}, { origin: 'https://evil.example' }, { origin: `${ORIGIN}/` }]) {
-    const response = await app.inject({ method: 'POST', url: '/v1/auth/csrf', headers });
+  for (const headers of [
+    {},
+    { origin: 'https://evil.example' },
+    { origin: `${ORIGIN}/` },
+  ]) {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/csrf',
+      headers,
+    });
     assert.equal(response.statusCode, 403);
     assert.equal(response.json().error.code, 'FORBIDDEN');
     assert.equal(response.headers['cache-control'], 'no-store');
@@ -235,8 +259,12 @@ test('GET /v1/session returns the exact envelope with no memberships or secrets'
     session: {
       id: 'session-1',
       lastActivityAt: NOW.toISOString(),
-      idleExpiresAt: new Date(NOW.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      absoluteExpiresAt: new Date(NOW.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      idleExpiresAt: new Date(
+        NOW.getTime() + 7 * 24 * 60 * 60 * 1000,
+      ).toISOString(),
+      absoluteExpiresAt: new Date(
+        NOW.getTime() + 30 * 24 * 60 * 60 * 1000,
+      ).toISOString(),
       nextRenewalAt: new Date(NOW.getTime() + 5 * 60 * 1000).toISOString(),
     },
     hasPassword: true,
@@ -261,12 +289,22 @@ test('GET /v1/session reports a Google-only account and rejects dead cookies', a
   assert.equal(ok.json().hasPassword, false);
   assert.equal(ok.json().googleLinked, false);
 
-  for (const cookie of [`scrapy-session-local=${'c'.repeat(43)}`, 'scrapy-session-local=short']) {
-    const denied = await app.inject({ method: 'GET', url: '/v1/session', headers: { cookie } });
+  for (const cookie of [
+    `scrapy-session-local=${'c'.repeat(43)}`,
+    'scrapy-session-local=short',
+  ]) {
+    const denied = await app.inject({
+      method: 'GET',
+      url: '/v1/session',
+      headers: { cookie },
+    });
     assert.equal(denied.statusCode, 401);
     assert.equal(denied.json().error.code, 'UNAUTHORIZED');
     assert.equal(denied.headers['cache-control'], 'no-store');
-    assert.match(String(denied.headers['set-cookie']), /scrapy-session-local=;/);
+    assert.match(
+      String(denied.headers['set-cookie']),
+      /scrapy-session-local=;/,
+    );
   }
 
   const missing = await app.inject({ method: 'GET', url: '/v1/session' });

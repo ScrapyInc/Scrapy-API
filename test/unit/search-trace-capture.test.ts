@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
-import { buildSearchTraceConfigSnapshot, loadConfig } from '../../src/config.ts';
-import { createMarketRegistry } from '../../src/contracts/markets.ts';
+import {
+  buildSearchTraceConfigSnapshot,
+  loadConfig,
+} from '../../src/config.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
+import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import type { VectorCatalogReader } from '../../src/db/catalog.ts';
 import type { RedisInstance } from '../../src/db/redis.ts';
 import { HttpError } from '../../src/http/errors.ts';
@@ -15,7 +18,10 @@ import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { buildRerankPassage } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
-import { createSemanticSearch, type VectorHit } from '../../src/search/semantic-search.ts';
+import {
+  createSemanticSearch,
+  type VectorHit,
+} from '../../src/search/semantic-search.ts';
 import { createPgSearchTraceSink } from '../../src/search/trace-sink.ts';
 import {
   emptyStageOutputs,
@@ -24,7 +30,10 @@ import {
   type SearchTraceRecord,
   type SearchTraceSink,
 } from '../../src/search/trace-types.ts';
-import { createTestConfig, createTestPlaygroundConfig } from '../fixtures/config.ts';
+import {
+  createTestConfig,
+  createTestPlaygroundConfig,
+} from '../fixtures/config.ts';
 
 function makeLogger() {
   return createLoggerFactory({
@@ -58,7 +67,13 @@ function product(
 }
 
 const MIXED_SOURCES: readonly SourceBinding[] = [
-  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  {
+    country: 'IL',
+    kind: 'local',
+    adapterId: 'catalog',
+    enabled: true,
+    chainIds: ['shufersal'],
+  },
   { country: 'IL', kind: 'live', adapterId: 'adapter-x', enabled: true },
 ];
 
@@ -66,19 +81,28 @@ test('search timing events report stages and rereads without recording phrases, 
   const timingEvents: Record<string, unknown>[] = [];
   const secretPhrase = 'private customer phrase';
   const secretToken = 'private-zilliz-token';
-  const semanticSearch = createSemanticSearch({
-    zillizUri: 'https://cluster.example',
-    zillizToken: secretToken,
-    collection: 'products',
-    topK: 2,
-    timeoutMs: 1000,
-  }, async () => [0.25, 0.75], async () => Response.json({
-    code: 0,
-    data: [{ primary_key: '1', distance: 0.9 }],
-  }), (event) => timingEvents.push({ ...event }));
+  const semanticSearch = createSemanticSearch(
+    {
+      zillizUri: 'https://cluster.example',
+      zillizToken: secretToken,
+      collection: 'products',
+      topK: 2,
+      timeoutMs: 1000,
+    },
+    async () => [0.25, 0.75],
+    async () =>
+      Response.json({
+        code: 0,
+        data: [{ primary_key: '1', distance: 0.9 }],
+      }),
+    (event) => timingEvents.push({ ...event }),
+  );
 
   await semanticSearch(secretPhrase, 'IL', 1);
-  assert.deepEqual(timingEvents.map(({ stage }) => stage), ['embedding', 'zilliz']);
+  assert.deepEqual(
+    timingEvents.map(({ stage }) => stage),
+    ['embedding', 'zilliz'],
+  );
   for (const event of timingEvents) {
     assert.equal(event.country, 'IL');
     assert.equal(event.phraseIndex, 1);
@@ -94,23 +118,42 @@ test('search timing events report stages and rereads without recording phrases, 
     resultLimit: 5,
     onTiming: (event) => timingEvents.push({ ...event }),
     catalog: {
-      async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        run: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         snapshotRead += 1;
         return run({
-          async findBySku() { return []; },
-          async findNameCandidates() { return [productRow]; },
-          async findNameCandidatesBatch(phrases) {
-            return phrases.map((phrase) => ({ phrase, products: [productRow] }));
+          async findBySku() {
+            return [];
           },
-          async readSnapshotIdentity() { return snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b'; },
-          async findByDocumentIds() { return [productRow]; },
+          async findNameCandidates() {
+            return [productRow];
+          },
+          async findNameCandidatesBatch(phrases) {
+            return phrases.map((phrase) => ({
+              phrase,
+              products: [productRow],
+            }));
+          },
+          async readSnapshotIdentity() {
+            return snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b';
+          },
+          async findByDocumentIds() {
+            return [productRow];
+          },
         });
       },
     },
-    async searchVectors() { return [{ documentId: '1', similarity: 0.9 }]; },
-    async rerank(_query, passages) { return passages.map(() => 1); },
+    async searchVectors() {
+      return [{ documentId: '1', similarity: 0.9 }];
+    },
+    async rerank(_query, passages) {
+      return passages.map(() => 1);
+    },
   });
-  await search({ queryType: 'name', q: secretPhrase }, 'IL', [MIXED_SOURCES[0]!]);
+  await search({ queryType: 'name', q: secretPhrase }, 'IL', [
+    MIXED_SOURCES[0]!,
+  ]);
 
   const timingJson = JSON.stringify(timingEvents);
   assert.equal(timingJson.includes(secretPhrase), false);
@@ -119,8 +162,16 @@ test('search timing events report stages and rereads without recording phrases, 
   assert.equal(timingJson.includes('0.25'), false);
   assert.ok(timingEvents.some((event) => event.stage === 'keyword'));
   assert.ok(timingEvents.some((event) => event.stage === 'semantic_branch'));
-  assert.ok(timingEvents.some((event) => event.stage === 'semantic_phrase' && event.phraseIndex === 0));
-  assert.ok(timingEvents.some((event) => event.stage === 'hydration' && event.reread === true));
+  assert.ok(
+    timingEvents.some(
+      (event) => event.stage === 'semantic_phrase' && event.phraseIndex === 0,
+    ),
+  );
+  assert.ok(
+    timingEvents.some(
+      (event) => event.stage === 'hydration' && event.reread === true,
+    ),
+  );
 });
 
 test('hybrid name search populates all 7 stageOutputs arrays with exact rerank passages', async () => {
@@ -134,7 +185,9 @@ test('hybrid name search populates all 7 stageOutputs arrays with exact rerank p
     rerankCap: 60,
     resultLimit: 2,
     catalog: {
-      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        fn: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         return fn({
           async findBySku() {
             return [];
@@ -210,10 +263,22 @@ test('hybrid name search populates all 7 stageOutputs arrays with exact rerank p
     { phrase: 'milk', rank: 1, documentId: 'doc-stale', similarity: 0.55 },
   ]);
   assert.deepEqual(stageOutputs.vectorResolved, [
-    { phrase: 'oat milk', rank: 1, chainId: 'shufersal', sku: '200', itemName: 'barista oat drink' },
+    {
+      phrase: 'oat milk',
+      rank: 1,
+      chainId: 'shufersal',
+      sku: '200',
+      itemName: 'barista oat drink',
+    },
   ]);
   assert.deepEqual(stageOutputs.keywordHits, [
-    { phrase: 'oat milk', rank: 1, chainId: 'shufersal', sku: '100', itemName: 'oat milk unsweetened' },
+    {
+      phrase: 'oat milk',
+      rank: 1,
+      chainId: 'shufersal',
+      sku: '100',
+      itemName: 'oat milk unsweetened',
+    },
   ]);
   assert.equal(stageOutputs.liveHits.length, 2);
   assert.deepEqual(stageOutputs.liveHits[0], {
@@ -278,7 +343,9 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        fn: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         return fn({
           async findBySku(code) {
             return code === '00123' ? [skuItem] : [];
@@ -301,10 +368,20 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
   });
 
   const localOnly: readonly SourceBinding[] = [
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ];
 
-  const skuOutcome = await search({ queryType: 'sku', q: '00123' }, 'IL', localOnly);
+  const skuOutcome = await search(
+    { queryType: 'sku', q: '00123' },
+    'IL',
+    localOnly,
+  );
   assert.ok(skuOutcome.trace);
   assert.equal(skuOutcome.trace.shortlistCount, 0);
   assert.equal(skuOutcome.trace.timingsMs.rerankMs, 0);
@@ -318,7 +395,11 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
   assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.sku, '00123');
   assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.score, 10000);
 
-  const emptyOutcome = await search({ queryType: 'name', q: 'missing' }, 'IL', localOnly);
+  const emptyOutcome = await search(
+    { queryType: 'name', q: 'missing' },
+    'IL',
+    localOnly,
+  );
   assert.ok(emptyOutcome.trace);
   assert.equal(emptyOutcome.items.length, 0);
   assert.equal(emptyOutcome.trace.shortlistCount, 0);
@@ -330,7 +411,13 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
 test('upstream stage failures throw HttpError 503 and attach partial traces for every stage', async () => {
   const kwProduct = product('shufersal', '100', 'oat milk');
   const localOnly: readonly SourceBinding[] = [
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ];
 
   const semanticFail = createHybridSearch({
@@ -351,7 +438,11 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
   });
 
   await assert.rejects(
-    semanticFail({ queryType: 'name', q: 'oat milk', alternativeQuery: 'alt' }, 'IL', localOnly),
+    semanticFail(
+      { queryType: 'name', q: 'oat milk', alternativeQuery: 'alt' },
+      'IL',
+      localOnly,
+    ),
     (error: unknown) => {
       assert.ok(error instanceof HttpError);
       assert.equal(error.statusCode, 503);
@@ -373,9 +464,17 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        run: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         if (++localSnapshots === 1) return emptyCatalog().withSnapshot(run);
-        throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+        throw new HttpError(
+          503,
+          'UNAVAILABLE',
+          'Database unavailable',
+          undefined,
+          5,
+        );
       },
     },
     async searchVectors() {
@@ -406,7 +505,9 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        fn: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         return fn({
           async findBySku() {
             return [];
@@ -457,7 +558,9 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 1,
     catalog: {
-      async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+      async withSnapshot<T>(
+        fn: (reader: VectorCatalogReader) => Promise<T>,
+      ): Promise<T> {
         return fn({
           async findBySku() {
             return [];
@@ -479,7 +582,11 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     },
   });
 
-  const fallbackOutcome = await rerankFallback({ queryType: 'name', q: 'oat milk' }, 'IL', localOnly);
+  const fallbackOutcome = await rerankFallback(
+    { queryType: 'name', q: 'oat milk' },
+    'IL',
+    localOnly,
+  );
   assert.equal(fallbackOutcome.rerankFallback, true);
   assert.equal(fallbackOutcome.items.length, 1);
   assert.equal(fallbackOutcome.items[0]?.itemCode, '100');
@@ -504,7 +611,9 @@ const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
 
 function makeCatalog(rows: StoredProduct[], fail = false) {
   return {
-    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+    async withSnapshot<T>(
+      fn: (reader: VectorCatalogReader) => Promise<T>,
+    ): Promise<T> {
       if (fail) {
         throw new Error('catalog offline');
       }
@@ -529,7 +638,9 @@ function makeRecordingSink() {
     record(trace) {
       traces.push(trace);
     },
-    async drain() {},
+    drain() {
+      return Promise.resolve();
+    },
   };
   return { sink, traces };
 }
@@ -544,7 +655,8 @@ const UPSTREAM_RESPONSE_BODY = 'fixture-upstream-body-not-for-traces';
 function traceConfigBaseEnv(): Record<string, string> {
   return {
     DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
-    SERVICE_DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
+    SERVICE_DATABASE_URL:
+      'postgresql://app@127.0.0.1:5432/supermarket_api_test_service',
     REDIS_URL: 'redis://localhost:6379',
     API_KEY_PEPPER: 'test-pepper-32-characters-minimum-length',
     AUTH_RATE_LIMIT_KEY_SECRET: 'test-rate-limit-key-32-characters-minimum',
@@ -589,7 +701,13 @@ test('configured semantic traces capture numeric vectorDimensions without creden
   assertTraceRedacted('config snapshot', snapshot);
 
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ]);
   const rows = [product('shufersal', '100', 'oat milk')];
   const catalog = makeCatalog(rows);
@@ -604,7 +722,9 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     resultLimit: config.rerankResultLimit,
     async searchVectors() {
       if (failSemantic) {
-        throw new Error(`upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`);
+        throw new Error(
+          `upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`,
+        );
       }
       return [];
     },
@@ -626,11 +746,15 @@ test('configured semantic traces capture numeric vectorDimensions without creden
   });
 
   try {
-    const okRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const okRes = await app.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(okRes.statusCode, 200);
 
     failSemantic = true;
-    const failedRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const failedRes = await app.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(failedRes.statusCode, 503);
 
     assert.equal(traces.length, 2);
@@ -668,7 +792,13 @@ test('disabled semantic traces capture null vectorDimensions', async () => {
   assert.equal(snapshot.rerankModel, 'rerank-v5.0-fast');
 
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ]);
   const { sink, traces } = makeRecordingSink();
   const app = buildApp({
@@ -684,7 +814,9 @@ test('disabled semantic traces capture null vectorDimensions', async () => {
   });
 
   try {
-    const res = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const res = await app.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(res.statusCode, 200);
     assert.equal(traces.length, 1);
     assert.equal(traces[0]?.status, 'ok');
@@ -699,7 +831,13 @@ test('disabled semantic traces capture null vectorDimensions', async () => {
 test('GET /v1/search and GET /v1/playground/search emit traces without changing HTTP responses', async () => {
   const rows = [product('shufersal', '100', 'oat milk')];
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ]);
   const redis = {
     async eval() {
@@ -707,7 +845,10 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     },
   } as unknown as RedisInstance;
   const config = createTestConfig({
-    playground: createTestPlaygroundConfig({ enabled: true, turnstileSecretKey: 'fixture-secret' }),
+    playground: createTestPlaygroundConfig({
+      enabled: true,
+      turnstileSecretKey: 'fixture-secret',
+    }),
   });
 
   const baselineApp = buildApp({
@@ -716,7 +857,11 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     catalog: makeCatalog(rows),
     searchConfig: { markets, chainShortlistCap: 6 },
     redis,
-    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+    turnstileVerifier: {
+      async verify() {
+        return { status: 'verified' };
+      },
+    },
   });
 
   const { sink, traces } = makeRecordingSink();
@@ -728,12 +873,20 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     traceSink: sink,
     traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
     redis,
-    turnstileVerifier: { async verify() { return { status: 'verified' }; } },
+    turnstileVerifier: {
+      async verify() {
+        return { status: 'verified' };
+      },
+    },
   });
 
   try {
-    const baseSearch = await baselineApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
-    const tracedSearch = await tracedApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const baseSearch = await baselineApp.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
+    const tracedSearch = await tracedApp.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(baseSearch.statusCode, 200);
     assert.equal(tracedSearch.statusCode, 200);
     assert.equal(tracedSearch.body, baseSearch.body);
@@ -773,7 +926,13 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
 
 test('400 and 429 responses are not traced while 0-result 200 and 503 failures are traced', async () => {
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ]);
   const { sink, traces } = makeRecordingSink();
 
@@ -781,8 +940,17 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
     config: createTestConfig(),
     logger: makeLogger(),
     catalog: makeCatalog([]),
-    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
-    rateLimit: createRateLimiter({ searchPerMinute: 3, refreshPerMinute: 5, now: () => 0 }),
+    searchConfig: {
+      markets,
+      chainShortlistCap: 6,
+      traceSink: sink,
+      traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+    },
+    rateLimit: createRateLimiter({
+      searchPerMinute: 3,
+      refreshPerMinute: 5,
+      now: () => 0,
+    }),
   });
 
   const failingHybridApp = buildApp({
@@ -814,28 +982,43 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
     config: createTestConfig(),
     logger: makeLogger(),
     catalog: makeCatalog([], true),
-    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+    searchConfig: {
+      markets,
+      chainShortlistCap: 6,
+      traceSink: sink,
+      traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+    },
   });
 
   try {
     const bad = await emptyApp.inject('/v1/search?queryType=name&q=oat');
     assert.equal(bad.statusCode, 400);
 
-    const zero = await emptyApp.inject('/v1/search?country=IL&queryType=name&q=nothing');
+    const zero = await emptyApp.inject(
+      '/v1/search?country=IL&queryType=name&q=nothing',
+    );
     assert.equal(zero.statusCode, 200);
     assert.deepEqual(zero.json(), []);
 
-    const okTwo = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    const okTwo = await emptyApp.inject(
+      '/v1/search?country=IL&queryType=sku&q=999',
+    );
     assert.equal(okTwo.statusCode, 200);
 
-    const limited = await emptyApp.inject('/v1/search?country=IL&queryType=sku&q=999');
+    const limited = await emptyApp.inject(
+      '/v1/search?country=IL&queryType=sku&q=999',
+    );
     assert.equal(limited.statusCode, 429);
 
-    const hybridErr = await failingHybridApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const hybridErr = await failingHybridApp.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(hybridErr.statusCode, 503);
     assert.equal(hybridErr.json().error.code, 'UNAVAILABLE');
 
-    const kwErr = await failingKeywordApp.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const kwErr = await failingKeywordApp.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     assert.equal(kwErr.statusCode, 503);
     assert.equal(kwErr.json().error.code, 'UNAVAILABLE');
 
@@ -862,7 +1045,13 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
 
 test('hanging Eval DB writes never block /v1/search or fail /health/ready', async () => {
   const markets = createMarketRegistry([
-    { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+    {
+      country: 'IL',
+      kind: 'local',
+      adapterId: 'catalog',
+      enabled: true,
+      chainIds: ['shufersal'],
+    },
   ]);
   const logger = makeLogger();
   const sink = createPgSearchTraceSink(
@@ -881,12 +1070,19 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
     logger,
     readyCheck: async () => true,
     catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
-    searchConfig: { markets, chainShortlistCap: 6, traceSink: sink, traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT },
+    searchConfig: {
+      markets,
+      chainShortlistCap: 6,
+      traceSink: sink,
+      traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
+    },
   });
 
   try {
     const start = performance.now();
-    const searchRes = await app.inject('/v1/search?country=IL&queryType=name&q=oat%20milk');
+    const searchRes = await app.inject(
+      '/v1/search?country=IL&queryType=name&q=oat%20milk',
+    );
     const elapsed = performance.now() - start;
     assert.equal(searchRes.statusCode, 200);
     assert.ok(elapsed < 100, `search waited on slow eval db: ${elapsed}ms`);
@@ -900,12 +1096,20 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
 });
 
 const LOCAL_ONLY: readonly SourceBinding[] = [
-  { country: 'IL', kind: 'local', adapterId: 'catalog', enabled: true, chainIds: ['shufersal'] },
+  {
+    country: 'IL',
+    kind: 'local',
+    adapterId: 'catalog',
+    enabled: true,
+    chainIds: ['shufersal'],
+  },
 ];
 
 function emptyCatalog() {
   return {
-    async withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+    async withSnapshot<T>(
+      fn: (reader: VectorCatalogReader) => Promise<T>,
+    ): Promise<T> {
       return fn({
         async findBySku() {
           return [];
@@ -960,7 +1164,12 @@ test('parallel semantic pipelines run one pipeline per phrase; alternative compl
   assert.deepEqual(zillizPhrases, ['milk', 'oat milk']);
   assert.ok(outcome.trace);
   assert.deepEqual(outcome.trace!.stageOutputs.vectorRawHits, [
-    { phrase: 'oat milk', rank: 1, documentId: 'doc-oat milk', similarity: 0.9 },
+    {
+      phrase: 'oat milk',
+      rank: 1,
+      documentId: 'doc-oat milk',
+      similarity: 0.9,
+    },
     { phrase: 'milk', rank: 1, documentId: 'doc-milk', similarity: 0.9 },
   ]);
   for (const duration of Object.values(outcome.trace!.timingsMs)) {
@@ -978,19 +1187,30 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     const released = Promise.withResolvers<void>();
     const started: string[] = [];
     const search = createHybridSearch({
-      logger: makeLogger(), chainCap: 6, rerankCap: 60, resultLimit: 10,
+      logger: makeLogger(),
+      chainCap: 6,
+      rerankCap: 60,
+      resultLimit: 10,
       catalog: {
-        async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        async withSnapshot<T>(
+          run: (reader: VectorCatalogReader) => Promise<T>,
+        ): Promise<T> {
           try {
             return await run({
-              async findBySku() { return []; },
-              async findNameCandidates() { assert.fail('expected a batched keyword read'); },
+              async findBySku() {
+                return [];
+              },
+              async findNameCandidates() {
+                assert.fail('expected a batched keyword read');
+              },
               async findNameCandidatesBatch(phrases) {
                 started.push('keywords');
                 const products = await keywords.promise;
                 return phrases.map((phrase) => ({ phrase, products }));
               },
-              async findByDocumentIds() { assert.fail('failed retrieval reached hydration'); },
+              async findByDocumentIds() {
+                assert.fail('failed retrieval reached hydration');
+              },
             });
           } finally {
             released.resolve();
@@ -1001,10 +1221,15 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
         started.push(phrase);
         return phrase === 'oat milk' ? primary.promise : alternative.promise;
       },
-      async rerank() { assert.fail('failed retrieval reached reranking'); },
+      async rerank() {
+        assert.fail('failed retrieval reached reranking');
+      },
     });
-    const rejected = search({ queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, 'IL', LOCAL_ONLY)
-      .catch((error: unknown) => error);
+    const rejected = search(
+      { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+      'IL',
+      LOCAL_ONLY,
+    ).catch((error: unknown) => error);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual([...started].sort(), ['keywords', 'milk', 'oat milk']);
 
@@ -1012,19 +1237,32 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     if (failureStage === 'semantic') {
       primary.reject(new Error('embedding failed'));
     } else {
-      keywords.reject(new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5));
+      keywords.reject(
+        new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5),
+      );
     }
     const error = await rejected;
     assert.ok(error instanceof HttpError);
     assert.equal(error.statusCode, 503);
     assert.equal(error.code, 'UNAVAILABLE');
-    assert.equal(error.message, failureStage === 'semantic' ? 'Search source unavailable' : 'Database unavailable');
+    assert.equal(
+      error.message,
+      failureStage === 'semantic'
+        ? 'Search source unavailable'
+        : 'Database unavailable',
+    );
     const trace = readSearchErrorTrace(error);
     assert.ok(trace);
     assert.equal(trace.errorStage, failureStage);
     assert.deepEqual(trace.stageOutputs, emptyStageOutputs());
-    assert.equal(trace.timingsMs.semanticMs, failureStage === 'semantic' ? 7 : 0);
-    assert.equal(trace.timingsMs.localDbMs, failureStage === 'local_db' ? 7 : 0);
+    assert.equal(
+      trace.timingsMs.semanticMs,
+      failureStage === 'semantic' ? 7 : 0,
+    );
+    assert.equal(
+      trace.timingsMs.localDbMs,
+      failureStage === 'local_db' ? 7 : 0,
+    );
     const frozenTrace = structuredClone(trace);
 
     now = 25;
@@ -1050,13 +1288,22 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     const catalogProduct = product('shufersal', '100', 'oat milk');
     let released = 0;
     const search = createHybridSearch({
-      logger: makeLogger(), chainCap: 6, rerankCap: 60, resultLimit: 10,
+      logger: makeLogger(),
+      chainCap: 6,
+      rerankCap: 60,
+      resultLimit: 10,
       catalog: {
-        async withSnapshot<T>(run: (reader: VectorCatalogReader) => Promise<T>): Promise<T> {
+        async withSnapshot<T>(
+          run: (reader: VectorCatalogReader) => Promise<T>,
+        ): Promise<T> {
           try {
             return await run({
-              async findBySku() { return []; },
-              async findNameCandidates() { assert.fail('expected a batched keyword read'); },
+              async findBySku() {
+                return [];
+              },
+              async findNameCandidates() {
+                assert.fail('expected a batched keyword read');
+              },
               async findNameCandidatesBatch(phrases) {
                 const products = await keywords.promise;
                 return phrases.map((phrase) => ({ phrase, products }));
@@ -1071,11 +1318,18 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
           }
         },
       },
-      async searchVectors(phrase) { return phrase === 'oat milk' ? first.promise : second.promise; },
-      async rerank() { assert.fail('failed retrieval reached reranking'); },
+      async searchVectors(phrase) {
+        return phrase === 'oat milk' ? first.promise : second.promise;
+      },
+      async rerank() {
+        assert.fail('failed retrieval reached reranking');
+      },
     });
-    const rejected = search({ queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' }, 'IL', LOCAL_ONLY)
-      .catch((error: unknown) => error);
+    const rejected = search(
+      { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+      'IL',
+      LOCAL_ONLY,
+    ).catch((error: unknown) => error);
 
     now = 8;
     keywords.resolve([catalogProduct]);
@@ -1091,7 +1345,9 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
       second.resolve([]);
       await hydrationStarted.promise;
       now = 22;
-      hydration.reject(new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5));
+      hydration.reject(
+        new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5),
+      );
     }
     const error = await rejected;
     assert.ok(error instanceof HttpError);
@@ -1100,13 +1356,24 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     assert.ok(trace);
     assert.equal(trace.errorStage, failureStage);
     assert.equal(trace.timingsMs.semanticMs, 30);
-    assert.equal(trace.timingsMs.localDbMs, failureStage === 'semantic' ? 8 : 13);
+    assert.equal(
+      trace.timingsMs.localDbMs,
+      failureStage === 'semantic' ? 8 : 13,
+    );
     assert.deepEqual(trace.stageOutputs.vectorRawHits, [
       { phrase: 'oat milk', rank: 1, documentId: '1', similarity: 0.8 },
     ]);
-    assert.deepEqual(trace.stageOutputs.keywordHits.map(({ phrase, rank, sku }) => [phrase, rank, sku]), [
-      ['oat milk', 1, '100'], ['milk', 1, '100'],
-    ]);
+    assert.deepEqual(
+      trace.stageOutputs.keywordHits.map(({ phrase, rank, sku }) => [
+        phrase,
+        rank,
+        sku,
+      ]),
+      [
+        ['oat milk', 1, '100'],
+        ['milk', 1, '100'],
+      ],
+    );
     assert.deepEqual(trace.stageOutputs.vectorResolved, []);
     assert.deepEqual(trace.stageOutputs.rerankShortlist, []);
     assert.equal(trace.candidatesScored, 0);

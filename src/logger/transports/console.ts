@@ -19,6 +19,8 @@ export function createConsoleTransport(): Transport {
       });
       console[CONSOLE_METHOD[level]](line);
     },
-    flush(): void {},
+    flush(): void {
+      return;
+    },
   };
 }

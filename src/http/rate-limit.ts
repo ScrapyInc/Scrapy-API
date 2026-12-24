@@ -28,7 +28,10 @@ export function createRateLimiter(options: {
       if (window.count >= window.limit) {
         return {
           allowed: false,
-          retryAfterSeconds: Math.max(1, Math.ceil((window.start + 60_000 - current) / 1000)),
+          retryAfterSeconds: Math.max(
+            1,
+            Math.ceil((window.start + 60_000 - current) / 1000),
+          ),
         };
       }
       window.count += 1;

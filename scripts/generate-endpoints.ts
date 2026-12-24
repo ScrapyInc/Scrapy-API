@@ -4,10 +4,15 @@ import { fileURLToPath } from 'node:url';
 
 import { openApiDocument } from '../src/openapi.ts';
 import { renderEndpointReference } from '../src/openapi-reference.ts';
+import { formatEndpointReference } from './format-endpoint-reference.ts';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(scriptDirectory, '..', 'ENDPOINTS.md');
-const markdown = renderEndpointReference(openApiDocument());
+const markdown = formatEndpointReference(
+  renderEndpointReference(openApiDocument()),
+);
 
 writeFileSync(outputPath, markdown, 'utf8');
-console.log(`Wrote ${outputPath} (${Buffer.byteLength(markdown, 'utf8')} bytes)`);
+console.log(
+  `Wrote ${outputPath} (${Buffer.byteLength(markdown, 'utf8')} bytes)`,
+);

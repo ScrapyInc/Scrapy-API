@@ -28,7 +28,12 @@ export function fuseRankedLists(
       let group = sourceProducts.get(sourceRow);
       if (!group) {
         const key = productKey(row);
-        group = groups.get(key) ?? { key, chainId: row.chainId, score: 0, rows: [] };
+        group = groups.get(key) ?? {
+          key,
+          chainId: row.chainId,
+          score: 0,
+          rows: [],
+        };
         groups.set(key, group);
         sourceProducts.set(sourceRow, group);
         group.rows.push(row);
@@ -41,7 +46,12 @@ export function fuseRankedLists(
 
   const chainCounts = new Map<string, number>();
   return [...groups.values()]
-    .sort((a, b) => b.score - a.score || a.chainId.localeCompare(b.chainId) || a.key.localeCompare(b.key))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.chainId.localeCompare(b.chainId) ||
+        a.key.localeCompare(b.key),
+    )
     .filter((group) => {
       const count = chainCounts.get(group.chainId) ?? 0;
       if (count >= chainCap) return false;
@@ -56,7 +66,10 @@ export interface RerankRow {
   row: CandidateRow;
 }
 
-export function selectRerankRows(groups: readonly FusedProduct[], cap: number): RerankRow[] {
+export function selectRerankRows(
+  groups: readonly FusedProduct[],
+  cap: number,
+): RerankRow[] {
   const selected: RerankRow[] = [];
   const alternates: RerankRow[] = [];
   const differentOffers: RerankRow[] = [];
@@ -66,15 +79,22 @@ export function selectRerankRows(groups: readonly FusedProduct[], cap: number): 
     selected.push({ productKey: group.key, row: primary });
     if (selected.length >= cap) return selected;
     for (const row of rest) {
-      const differs = row.data.itemPrice !== primary.data.itemPrice || row.data.currency !== primary.data.currency;
-      (differs ? differentOffers : alternates).push({ productKey: group.key, row });
+      const differs =
+        row.data.itemPrice !== primary.data.itemPrice ||
+        row.data.currency !== primary.data.currency;
+      (differs ? differentOffers : alternates).push({
+        productKey: group.key,
+        row,
+      });
     }
   }
   return [...selected, ...differentOffers, ...alternates].slice(0, cap);
 }
 
 export function compareSourceRows(a: CandidateRow, b: CandidateRow): number {
-  return a.sourcePriority - b.sourcePriority || rowKey(a).localeCompare(rowKey(b));
+  return (
+    a.sourcePriority - b.sourcePriority || rowKey(a).localeCompare(rowKey(b))
+  );
 }
 
 function rowKey(row: CandidateRow): string {

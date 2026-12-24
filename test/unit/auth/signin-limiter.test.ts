@@ -4,9 +4,9 @@ import { test } from 'node:test';
 
 import {
   normalizeSignInEmail,
-  signInAccountKey,
-  SignInLimiter,
   SIGNIN_KEY_PREFIX,
+  SignInLimiter,
+  signInAccountKey,
   signInIpKey,
 } from '../../../src/auth/signin-limiter.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
@@ -42,11 +42,16 @@ function fakeRedis(handler: (call: EvalCall) => unknown): {
 test('emails are normalized before HMAC and never appear in the key', () => {
   assert.equal(normalizeSignInEmail('  User@Example.COM '), 'user@example.com');
   const key = signInAccountKey('  User@Example.COM ', SECRET);
-  const expected = createHmac('sha256', SECRET).update('user@example.com').digest('hex');
+  const expected = createHmac('sha256', SECRET)
+    .update('user@example.com')
+    .digest('hex');
   assert.equal(key, `${SIGNIN_KEY_PREFIX}:account:${expected}`);
   assert.match(key, /^scrapy:auth:\{signin:v1\}:account:[0-9a-f]{64}$/);
   assert.doesNotMatch(key, /user|example|@/);
-  assert.equal(signInIpKey('203.0.113.9'), 'scrapy:auth:{signin:v1}:ip:203.0.113.9');
+  assert.equal(
+    signInIpKey('203.0.113.9'),
+    'scrapy:auth:{signin:v1}:ip:203.0.113.9',
+  );
 });
 
 test('reserve sends both keys, the limits, and the attempt id in one atomic call', async () => {
@@ -87,7 +92,7 @@ test('a denied reservation is 429 RATE_LIMIT_EXCEEDED', async () => {
       error.statusCode === 429 &&
       'code' in error &&
       error.code === 'RATE_LIMIT_EXCEEDED' &&
-      error.message === 'Too many sign-in attempts.'
+      error.message === 'Too many sign-in attempts.',
   );
 });
 
@@ -103,7 +108,7 @@ test('a missing or short key secret fails closed without calling Redis', async (
         error.statusCode === 503 &&
         'code' in error &&
         error.code === 'SERVICE_UNAVAILABLE' &&
-        error.message === 'Sign-in is temporarily unavailable.'
+        error.message === 'Sign-in is temporarily unavailable.',
     );
     assert.equal(calls.length, 0);
   }
@@ -114,20 +119,28 @@ test('a Redis error or timeout is 503 SERVICE_UNAVAILABLE', async () => {
     throw new Error('connection refused');
   });
   await assert.rejects(
-    () => new SignInLimiter(failing.redis, SECRET).reserve('user@example.com', '203.0.113.9'),
+    () =>
+      new SignInLimiter(failing.redis, SECRET).reserve(
+        'user@example.com',
+        '203.0.113.9',
+      ),
     (error: unknown) =>
-      error instanceof Error && 'statusCode' in error && error.statusCode === 503
+      error instanceof Error &&
+      'statusCode' in error &&
+      error.statusCode === 503,
   );
 
-  const hanging = fakeRedis(() => new Promise(() => {}));
+  const hanging = fakeRedis(() => new Promise(() => undefined));
   await assert.rejects(
     () =>
       new SignInLimiter(hanging.redis, SECRET, { timeoutMs: 10 }).reserve(
         'user@example.com',
-        '203.0.113.9'
+        '203.0.113.9',
       ),
     (error: unknown) =>
-      error instanceof Error && 'statusCode' in error && error.statusCode === 503
+      error instanceof Error &&
+      'statusCode' in error &&
+      error.statusCode === 503,
   );
 });
 
@@ -138,7 +151,10 @@ test('release removes only the account reservation and swallows failures', async
 
   await limiter.release(reservation);
   assert.deepEqual(removals, [[reservation.accountKey, reservation.attemptId]]);
-  assert.equal(removals.some((call) => call.includes(reservation.ipKey)), false);
+  assert.equal(
+    removals.some((call) => call.includes(reservation.ipKey)),
+    false,
+  );
 
   const broken = {
     async zrem() {

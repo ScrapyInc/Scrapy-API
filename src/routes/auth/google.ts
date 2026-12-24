@@ -4,6 +4,7 @@ import { assertCsrfProof, readCsrfProof } from '../../auth/csrf.ts';
 import type { GoogleFlowService } from '../../auth/google-flow.ts';
 import type { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import type { SessionService } from '../../auth/session.ts';
+import { digestSessionSecret } from '../../auth/session.ts';
 import {
   clearContextCookie,
   clearSessionCookie,
@@ -12,11 +13,20 @@ import {
   sessionCookie,
   sessionCookieName,
 } from '../../auth/session-http.ts';
-import { digestSessionSecret } from '../../auth/session.ts';
-import { parseGoogleCompleteBody, parseGoogleStartBody } from '../../auth/validation.ts';
+import {
+  parseGoogleCompleteBody,
+  parseGoogleStartBody,
+} from '../../auth/validation.ts';
 import type { AuthConfig } from '../../config.ts';
-import type { GoogleAttemptBinding, GoogleClaimBinding } from '../../db/service/types.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, assertCredentialRequest, setNoStore } from '../../http/credential-request.ts';
+import type {
+  GoogleAttemptBinding,
+  GoogleClaimBinding,
+} from '../../db/service/types.ts';
+import {
+  assertCredentialRequest,
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
 import { assertAllowedOrigin } from '../../http/request-origin.ts';
@@ -42,8 +52,14 @@ export interface GoogleRouteDeps {
 async function resolveOptionalSession(
   request: FastifyRequest,
   reply: FastifyReply,
-  deps: Pick<GoogleRouteDeps, 'config' | 'sessions'>
-): Promise<{ secret: string; sessionId: string; userId: string; securityVersion: number; googleLinkRevision: number } | null> {
+  deps: Pick<GoogleRouteDeps, 'config' | 'sessions'>,
+): Promise<{
+  secret: string;
+  sessionId: string;
+  userId: string;
+  securityVersion: number;
+  googleLinkRevision: number;
+} | null> {
   const sessionSecret = readSessionSecret(request, deps.config);
   if (sessionSecret !== null) {
     const resolved = await deps.sessions.resolve(sessionSecret);
@@ -75,7 +91,7 @@ function peekBodyPurpose(body: unknown): unknown {
 async function resolveStartBinding(
   request: FastifyRequest,
   reply: FastifyReply,
-  deps: Pick<GoogleRouteDeps, 'config' | 'sessions' | 'contexts'>
+  deps: Pick<GoogleRouteDeps, 'config' | 'sessions' | 'contexts'>,
 ): Promise<GoogleAttemptBinding> {
   const session = await resolveOptionalSession(request, reply, deps);
   assertAllowedOrigin(request, deps.config);
@@ -105,7 +121,7 @@ async function resolveStartBinding(
       throw new HttpError(
         409,
         'GOOGLE_SESSION_CHANGED',
-        'Your session changed. Start Google sign-in again.'
+        'Your session changed. Start Google sign-in again.',
       );
     }
     assertCsrfProof(session.secret, 'session', readCsrfProof(request));
@@ -126,7 +142,7 @@ async function resolveStartBinding(
     throw new HttpError(
       409,
       'AUTH_CONTEXT_CHANGED',
-      'Browser context changed. Try again.'
+      'Browser context changed. Try again.',
     );
   }
   if (status === 'expired') {
@@ -140,7 +156,10 @@ async function resolveStartBinding(
   };
 }
 
-export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps): void {
+export function registerGoogleRoutes(
+  app: FastifyInstance,
+  deps: GoogleRouteDeps,
+): void {
   app.get('/v1/auth/google/status', async (_request, reply) => {
     setNoStore(reply);
     return { enabled: true };
@@ -154,7 +173,7 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
       const binding = await resolveStartBinding(request, reply, deps);
       await deps.writeLimiter.take(request.ip);
       return deps.flow.start(binding);
-    }
+    },
   );
 
   app.get('/v1/auth/google/callback', async (request, reply) => {
@@ -183,7 +202,10 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
         }
       }
     } catch {
-      const location = purpose === 'link' ? '/account?google=unavailable' : '/signin?google=unavailable';
+      const location =
+        purpose === 'link'
+          ? '/account?google=unavailable'
+          : '/signin?google=unavailable';
       return reply.redirect(location, 303);
     }
 
@@ -237,7 +259,7 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
           throw new HttpError(
             409,
             'GOOGLE_SESSION_CHANGED',
-            'Your session changed. Start Google sign-in again.'
+            'Your session changed. Start Google sign-in again.',
           );
         }
         assertCsrfProof(session.secret, 'session', readCsrfProof(request));
@@ -261,11 +283,11 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
       });
       appendSetCookie(
         reply,
-        sessionCookie(deps.config, completed.sessionSecret, completed.session)
+        sessionCookie(deps.config, completed.sessionSecret, completed.session),
       );
       appendSetCookie(reply, clearContextCookie(deps.config));
       return { outcome: completed.outcome, destination: completed.destination };
-    }
+    },
   );
 
   app.delete(
@@ -280,7 +302,11 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
       setNoStore(reply);
       const auth = requireRequestAuth(request);
       if (request.body !== undefined) {
-        throw new HttpError(400, 'VALIDATION_ERROR', 'Google unlink does not accept a request body');
+        throw new HttpError(
+          400,
+          'VALIDATION_ERROR',
+          'Google unlink does not accept a request body',
+        );
       }
       try {
         await deps.flow.unlink({
@@ -295,6 +321,6 @@ export function registerGoogleRoutes(app: FastifyInstance, deps: GoogleRouteDeps
         throw error;
       }
       return reply.code(204).send();
-    }
+    },
   );
 }

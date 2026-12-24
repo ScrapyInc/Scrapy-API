@@ -13,7 +13,10 @@ function base36Encode(bytes: Uint8Array): string {
   let result = '';
   for (const byte of bytes) {
     const char = byte % 36;
-    result += char < 10 ? String.fromCharCode(48 + char) : String.fromCharCode(87 + char);
+    result +=
+      char < 10
+        ? String.fromCharCode(48 + char)
+        : String.fromCharCode(87 + char);
   }
   return result.slice(0, KEY_ID_LENGTH);
 }
@@ -42,17 +45,27 @@ export function generateApiKey(keyType: 'live' | 'test'): GeneratedApiKey {
   return { keyId, secret, plaintext, keyLast4, keyHash, keyType };
 }
 
-export function parseApiKey(plaintext: string): { keyId: string; secret: string } | null {
-  const match = plaintext.match(/^sk_(live|test)_([a-z0-9]{8})_([A-Za-z0-9_-]+)$/);
+export function parseApiKey(
+  plaintext: string,
+): { keyId: string; secret: string } | null {
+  const match = plaintext.match(
+    /^sk_(live|test)_([a-z0-9]{8})_([A-Za-z0-9_-]+)$/,
+  );
   if (!match || !match[2] || !match[3]) return null;
   return { keyId: match[2], secret: match[3] };
 }
 
 export function hashSecret(secret: string): string {
-  return crypto.createHmac('sha256', getApiKeyPepper()).update(secret).digest('hex');
+  return crypto
+    .createHmac('sha256', getApiKeyPepper())
+    .update(secret)
+    .digest('hex');
 }
 
 export function validateApiKey(secret: string, keyHash: string): boolean {
   const expectedHash = hashSecret(secret);
-  return crypto.timingSafeEqual(Buffer.from(expectedHash), Buffer.from(keyHash));
+  return crypto.timingSafeEqual(
+    Buffer.from(expectedHash),
+    Buffer.from(keyHash),
+  );
 }

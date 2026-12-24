@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import type pg from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
-import type { ServiceReader, ServiceStore } from '../../../src/db/service/types.ts';
+import type {
+  ServiceReader,
+  ServiceStore,
+} from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { makeSession, makeUser } from '../../contract/auth/fake-store.ts';
@@ -17,7 +20,9 @@ const URL = '/v1/billing/key-usage';
 function setup(t: TestContext) {
   const config = createTestConfig();
   const user = makeUser();
-  const readBillingKeyUsage = t.mock.fn<ServiceReader['readBillingKeyUsage']>(async () => []);
+  const readBillingKeyUsage = t.mock.fn<ServiceReader['readBillingKeyUsage']>(
+    async () => [],
+  );
   const store = {
     async resolveSession() {
       return { user, session: makeSession() };
@@ -49,10 +54,15 @@ test('key usage defaults to 30d at server time and disables caching', async (t) 
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.deepEqual(response.json(), { period: '30d', as_of: NOW.toISOString(), keys: [] });
-  assert.deepEqual(readBillingKeyUsage.mock.calls.map((call) => call.arguments), [
-    [user.id, new Date('2026-11-14T15:00:00.000Z'), NOW],
-  ]);
+  assert.deepEqual(response.json(), {
+    period: '30d',
+    as_of: NOW.toISOString(),
+    keys: [],
+  });
+  assert.deepEqual(
+    readBillingKeyUsage.mock.calls.map((call) => call.arguments),
+    [[user.id, new Date('2026-11-14T15:00:00.000Z'), NOW]],
+  );
 });
 
 test('key usage accepts each period and a UTC as_of anchor', async (t) => {
@@ -79,7 +89,7 @@ test('key usage accepts each period and a UTC as_of anchor', async (t) => {
   }
   assert.deepEqual(
     readBillingKeyUsage.mock.calls.map((call) => call.arguments),
-    periods.map(([, start]) => [user.id, new Date(start), new Date(asOf)])
+    periods.map(([, start]) => [user.id, new Date(start), new Date(asOf)]),
   );
 });
 
@@ -92,7 +102,10 @@ test('key usage rejects invalid window queries before reading usage', async (t) 
     ['as_of=2026-12-01', 'INVALID_AS_OF'],
     ['as_of=2026-12-14T15:00:00.001Z', 'INVALID_AS_OF'],
   ]) {
-    const response = await app.inject({ url: `${URL}?${query}`, headers: { cookie } });
+    const response = await app.inject({
+      url: `${URL}?${query}`,
+      headers: { cookie },
+    });
     assert.equal(response.statusCode, 400);
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.equal(response.json().error.code, code);

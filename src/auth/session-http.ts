@@ -3,8 +3,8 @@ import type { FastifyRequest } from 'fastify';
 import type { AuthConfig } from '../config.ts';
 import type { UserSession } from '../db/service/types.ts';
 import {
-  clearCookie,
   CONTEXT_TTL_MS,
+  clearCookie,
   cookieNames,
   isSecureOrigin,
   readCookieSecret,
@@ -21,22 +21,31 @@ export function contextCookieName(config: AuthConfig): string {
 
 export function sessionCookieExpiry(session: UserSession): Date {
   return new Date(
-    Math.min(session.idleExpiresAt.getTime(), session.absoluteExpiresAt.getTime())
+    Math.min(
+      session.idleExpiresAt.getTime(),
+      session.absoluteExpiresAt.getTime(),
+    ),
   );
 }
 
-export function readSessionSecret(request: FastifyRequest, config: AuthConfig): string | null {
+export function readSessionSecret(
+  request: FastifyRequest,
+  config: AuthConfig,
+): string | null {
   return readCookieSecret(request, sessionCookieName(config));
 }
 
-export function readContextSecret(request: FastifyRequest, config: AuthConfig): string | null {
+export function readContextSecret(
+  request: FastifyRequest,
+  config: AuthConfig,
+): string | null {
   return readCookieSecret(request, contextCookieName(config));
 }
 
 export function sessionCookie(
   config: AuthConfig,
   secret: string,
-  session: UserSession
+  session: UserSession,
 ): string {
   return serializeCookie(sessionCookieName(config), secret, {
     secure: isSecureOrigin(config.appOrigin),
@@ -44,7 +53,11 @@ export function sessionCookie(
   });
 }
 
-export function contextCookie(config: AuthConfig, secret: string, createdAt: Date): string {
+export function contextCookie(
+  config: AuthConfig,
+  secret: string,
+  createdAt: Date,
+): string {
   return serializeCookie(contextCookieName(config), secret, {
     secure: isSecureOrigin(config.appOrigin),
     expires: new Date(createdAt.getTime() + CONTEXT_TTL_MS),
@@ -52,9 +65,15 @@ export function contextCookie(config: AuthConfig, secret: string, createdAt: Dat
 }
 
 export function clearSessionCookie(config: AuthConfig): string {
-  return clearCookie(sessionCookieName(config), isSecureOrigin(config.appOrigin));
+  return clearCookie(
+    sessionCookieName(config),
+    isSecureOrigin(config.appOrigin),
+  );
 }
 
 export function clearContextCookie(config: AuthConfig): string {
-  return clearCookie(contextCookieName(config), isSecureOrigin(config.appOrigin));
+  return clearCookie(
+    contextCookieName(config),
+    isSecureOrigin(config.appOrigin),
+  );
 }

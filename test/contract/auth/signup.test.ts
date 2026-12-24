@@ -9,7 +9,10 @@ import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { ServiceStore } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import { FakeAuthStore } from './fake-store.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
@@ -40,11 +43,13 @@ interface Harness {
   store: FakeAuthStore;
 }
 
-async function harness(options: {
-  origin?: string;
-  redis?: RedisInstance;
-  store?: FakeAuthStore;
-} = {}): Promise<Harness> {
+async function harness(
+  options: {
+    origin?: string;
+    redis?: RedisInstance;
+    store?: FakeAuthStore;
+  } = {},
+): Promise<Harness> {
   const origin = options.origin ?? LOCAL_ORIGIN;
   const store = options.store ?? new FakeAuthStore();
   const app = buildApp({
@@ -70,7 +75,10 @@ interface Binding {
   token: string;
 }
 
-async function bootstrap(app: FastifyInstance, origin = LOCAL_ORIGIN): Promise<Binding> {
+async function bootstrap(
+  app: FastifyInstance,
+  origin = LOCAL_ORIGIN,
+): Promise<Binding> {
   const response = await app.inject({
     method: 'POST',
     url: '/v1/auth/csrf',
@@ -85,7 +93,7 @@ function signup(
   app: FastifyInstance,
   binding: Binding,
   body: unknown,
-  options: { origin?: string; headers?: Record<string, string> } = {}
+  options: { origin?: string; headers?: Record<string, string> } = {},
 ) {
   return app.inject({
     method: 'POST',
@@ -101,9 +109,12 @@ function signup(
   });
 }
 
-function sessionCookieValue(response: { headers: Record<string, unknown> }): string {
+function sessionCookieValue(response: {
+  headers: Record<string, unknown>;
+}): string {
   const raw = String(response.headers['set-cookie']);
-  const match = /(?:__Host-)?scrapy-session(?:-local)?=([A-Za-z0-9_-]{43})/.exec(raw);
+  const match =
+    /(?:__Host-)?scrapy-session(?:-local)?=([A-Za-z0-9_-]{43})/.exec(raw);
   assert.ok(match, raw);
   return match[1]!;
 }
@@ -120,7 +131,7 @@ test('signup normalizes email, hashes Argon2id, and issues a password session', 
       password: PASSWORD,
       fullName: '  Ada Lovelace  ',
     },
-    { origin: PROD_ORIGIN }
+    { origin: PROD_ORIGIN },
   );
 
   assert.equal(response.statusCode, 201);
@@ -135,9 +146,18 @@ test('signup normalizes email, hashes Argon2id, and issues a password session', 
   });
   assert.equal(store.users.length, 1);
   assert.equal(store.users[0]?.email, 'user@example.com');
-  assert.match(store.users[0]?.passwordHash ?? '', /^\$argon2id\$v=19\$m=19456,t=3,p=1\$/);
-  assert.equal(await verifyPassword(PASSWORD, store.users[0]?.passwordHash), true);
-  assert.equal(await verifyPassword(`${PASSWORD}!`, store.users[0]?.passwordHash), false);
+  assert.match(
+    store.users[0]?.passwordHash ?? '',
+    /^\$argon2id\$v=19\$m=19456,t=3,p=1\$/,
+  );
+  assert.equal(
+    await verifyPassword(PASSWORD, store.users[0]?.passwordHash),
+    true,
+  );
+  assert.equal(
+    await verifyPassword(`${PASSWORD}!`, store.users[0]?.passwordHash),
+    false,
+  );
   assert.equal(store.sessions.length, 1);
   assert.equal(store.sessions[0]?.session.signInMethod, 'password');
   assert.equal(store.contexts.size, 0);
@@ -154,7 +174,9 @@ test('signup normalizes email, hashes Argon2id, and issues a password session', 
   const enrolled = await app.inject({
     method: 'GET',
     url: '/v1/session',
-    headers: { cookie: `__Host-scrapy-session=${sessionCookieValue(response)}` },
+    headers: {
+      cookie: `__Host-scrapy-session=${sessionCookieValue(response)}`,
+    },
   });
   assert.equal(enrolled.statusCode, 200);
   assert.equal(enrolled.json().user.email, 'user@example.com');
@@ -260,7 +282,10 @@ test('signup validation rejects bad fields before the store is touched', async (
       'content-type': 'application/json',
       'x-csrf-token': binding.token,
     },
-    payload: JSON.stringify({ email: 'dev@example.com', password: 'a'.repeat(40_000) }),
+    payload: JSON.stringify({
+      email: 'dev@example.com',
+      password: 'a'.repeat(40_000),
+    }),
   });
   assert.equal(huge.statusCode, 413);
   assert.equal(huge.json().error.code, 'PAYLOAD_TOO_LARGE');
@@ -273,7 +298,11 @@ test('signup validation rejects bad fields before the store is touched', async (
       email: `dev-${index}@example.com`,
       password,
     });
-    assert.equal(accepted.statusCode, 201, `password length ${password.length}`);
+    assert.equal(
+      accepted.statusCode,
+      201,
+      `password length ${password.length}`,
+    );
   }
 
   await app.close();
@@ -296,10 +325,14 @@ test('a missing, forged, or expired browser context is rejected before hashing',
   assert.equal(noContext.statusCode, 403);
   assert.equal(noContext.json().error.message, 'Browser context expired');
 
-  const wrongProof = await signup(app, { ...binding, token: 'z'.repeat(43) }, {
-    email: 'dev@example.com',
-    password: PASSWORD,
-  });
+  const wrongProof = await signup(
+    app,
+    { ...binding, token: 'z'.repeat(43) },
+    {
+      email: 'dev@example.com',
+      password: PASSWORD,
+    },
+  );
   assert.equal(wrongProof.statusCode, 403);
   assert.equal(wrongProof.json().error.message, 'Invalid CSRF proof');
 
@@ -307,17 +340,16 @@ test('a missing, forged, or expired browser context is rejected before hashing',
     app,
     binding,
     { email: 'dev@example.com', password: PASSWORD },
-    { origin: 'https://evil.example' }
+    { origin: 'https://evil.example' },
   );
   assert.equal(foreignOrigin.statusCode, 403);
   assert.equal(foreignOrigin.json().error.message, 'Origin not allowed');
 
-  const secret = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(binding.cookie)?.[1];
+  const secret = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(
+    binding.cookie,
+  )?.[1];
   assert.ok(secret);
-  store.contexts.set(
-    digestSessionSecret(secret),
-    new Date(NOW.getTime() - 1)
-  );
+  store.contexts.set(digestSessionSecret(secret), new Date(NOW.getTime() - 1));
   const expired = await signup(app, binding, {
     email: 'dev@example.com',
     password: PASSWORD,
@@ -376,7 +408,10 @@ test('two concurrent signups with one context have one winner', async () => {
   const binding = await bootstrap(app);
 
   const body = { email: 'race@example.com', password: PASSWORD };
-  const responses = await Promise.all([signup(app, binding, body), signup(app, binding, body)]);
+  const responses = await Promise.all([
+    signup(app, binding, body),
+    signup(app, binding, body),
+  ]);
   const statuses = responses.map((response) => response.statusCode).sort();
   assert.deepEqual(statuses, [201, 409]);
   assert.equal(store.users.length, 1);
@@ -385,7 +420,9 @@ test('two concurrent signups with one context have one winner', async () => {
 
   const loser = responses.find((response) => response.statusCode === 409);
   assert.ok(loser);
-  assert.ok(['CONFLICT', 'AUTH_CONTEXT_CHANGED'].includes(loser.json().error.code));
+  assert.ok(
+    ['CONFLICT', 'AUTH_CONTEXT_CHANGED'].includes(loser.json().error.code),
+  );
 
   await app.close();
 });
@@ -411,7 +448,7 @@ test('signup while authenticated uses the session proof and keeps the old sessio
   const second = await signup(
     app,
     { cookie: sessionCookie, token: proofResponse.json().token },
-    { email: 'second@example.com', password: PASSWORD }
+    { email: 'second@example.com', password: PASSWORD },
   );
   assert.equal(second.statusCode, 201);
   assert.equal(second.json().user.email, 'second@example.com');

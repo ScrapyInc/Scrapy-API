@@ -35,7 +35,10 @@ WHERE state_digest IN (
   LIMIT ${SESSION_CLEANUP_BATCH}
 )`;
 
-export async function cleanupExpiredAuthRows(pool: pg.Pool, now: Date = new Date()): Promise<void> {
+export async function cleanupExpiredAuthRows(
+  pool: pg.Pool,
+  now: Date = new Date(),
+): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -54,7 +57,8 @@ export async function cleanupExpiredAuthRows(pool: pg.Pool, now: Date = new Date
 export function startSessionCleanup(pool: pg.Pool, logger: Logger): () => void {
   const timer = setInterval(() => {
     void cleanupExpiredAuthRows(pool).catch((error: unknown) => {
-      const logged = error instanceof Error ? error : new Error('Session cleanup failed');
+      const logged =
+        error instanceof Error ? error : new Error('Session cleanup failed');
       logger.error(logged, { event: 'session_cleanup_failed' });
     });
   }, SESSION_CLEANUP_INTERVAL_MS);

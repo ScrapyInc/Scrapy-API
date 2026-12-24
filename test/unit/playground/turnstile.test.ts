@@ -17,12 +17,15 @@ const SECRET = 'turnstile-secret-key';
 const TOKEN = 'turnstile-token-value';
 const CLIENT_IP = '203.0.113.10';
 const PROD_ORIGIN = 'https://scrapy-dev.pages.dev';
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function productionConfig(overrides: { appOrigin?: string } = {}): AppConfig {
   return createTestConfig({
     logEnv: 'production',
-    auth: createTestAuthConfig({ appOrigin: overrides.appOrigin ?? PROD_ORIGIN }),
+    auth: createTestAuthConfig({
+      appOrigin: overrides.appOrigin ?? PROD_ORIGIN,
+    }),
     playground: createTestPlaygroundConfig({
       enabled: true,
       turnstileSecretKey: SECRET,
@@ -47,12 +50,23 @@ test('posts the token, secret, client IP, and a fresh server-generated UUID to S
     requests.push({ url: new URL(String(input)), init });
     return Response.json({ success: true, hostname: 'scrapy-dev.pages.dev' });
   };
-  const verifier = createTurnstileVerifier(productionConfig(), { fetch: fetchStub });
+  const verifier = createTurnstileVerifier(productionConfig(), {
+    fetch: fetchStub,
+  });
 
-  assert.deepEqual(await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }), { status: 'verified' });
-  assert.deepEqual(await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }), { status: 'verified' });
+  assert.deepEqual(
+    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
+    { status: 'verified' },
+  );
+  assert.deepEqual(
+    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
+    { status: 'verified' },
+  );
 
-  assert.equal(TURNSTILE_SITEVERIFY_URL, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+  assert.equal(
+    TURNSTILE_SITEVERIFY_URL,
+    'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+  );
   assert.equal(TURNSTILE_TIMEOUT_MS, 5_000);
   assert.equal(requests.length, 2);
 
@@ -60,11 +74,21 @@ test('posts the token, secret, client IP, and a fresh server-generated UUID to S
   for (const request of requests) {
     assert.equal(request.url.href, TURNSTILE_SITEVERIFY_URL);
     assert.equal(request.init?.method, 'POST');
-    assert.deepEqual(request.init?.headers, { 'Content-Type': 'application/json' });
+    assert.deepEqual(request.init?.headers, {
+      'Content-Type': 'application/json',
+    });
     assert.equal(request.init?.redirect, 'error');
     assert.ok(request.init?.signal instanceof AbortSignal);
-    const body = JSON.parse(String(request.init?.body)) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(body), ['secret', 'response', 'remoteip', 'idempotency_key']);
+    const body = JSON.parse(String(request.init?.body)) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(Object.keys(body), [
+      'secret',
+      'response',
+      'remoteip',
+      'idempotency_key',
+    ]);
     assert.equal(body.secret, SECRET);
     assert.equal(body.response, TOKEN);
     assert.equal(body.remoteip, CLIENT_IP);
@@ -89,11 +113,19 @@ test('preserves a supplied UUID idempotency key and replaces a non-UUID one', as
 
   const supplied = '11111111-1111-4111-8111-111111111111';
   assert.deepEqual(
-    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP, idempotencyKey: supplied }),
+    await verifier.verify({
+      token: TOKEN,
+      remoteIp: CLIENT_IP,
+      idempotencyKey: supplied,
+    }),
     { status: 'verified' },
   );
   assert.deepEqual(
-    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP, idempotencyKey: 'request-1' }),
+    await verifier.verify({
+      token: TOKEN,
+      remoteIp: CLIENT_IP,
+      idempotencyKey: 'request-1',
+    }),
     { status: 'verified' },
   );
   assert.deepEqual(keys, [supplied, generatedKey]);
@@ -133,9 +165,13 @@ test('rejects a verified challenge whose production hostname does not match the 
 
 test('does not enforce the production hostname check outside production', async () => {
   const verifier = createTurnstileVerifier(nonProductionConfig(), {
-    fetch: async () => Response.json({ success: true, hostname: 'other.example' }),
+    fetch: async () =>
+      Response.json({ success: true, hostname: 'other.example' }),
   });
-  assert.deepEqual(await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }), { status: 'verified' });
+  assert.deepEqual(
+    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
+    { status: 'verified' },
+  );
 });
 
 test('reports a failed challenge distinctly and omits credentials from the result', async () => {
@@ -158,7 +194,10 @@ test('distinguishes provider errors and network failures from rejected challenge
   for (const status of [400, 429, 500, 503]) {
     const verifier = createTurnstileVerifier(productionConfig(), {
       fetch: async () =>
-        Response.json({ success: true, hostname: 'scrapy-dev.pages.dev' }, { status }),
+        Response.json(
+          { success: true, hostname: 'scrapy-dev.pages.dev' },
+          { status },
+        ),
     });
     assert.deepEqual(
       await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
@@ -172,7 +211,10 @@ test('distinguishes provider errors and network failures from rejected challenge
       throw new Error(`socket reset for ${TOKEN} ${SECRET}`);
     },
   });
-  const networkResult = await network.verify({ token: TOKEN, remoteIp: CLIENT_IP });
+  const networkResult = await network.verify({
+    token: TOKEN,
+    remoteIp: CLIENT_IP,
+  });
   assert.deepEqual(networkResult, { status: 'unavailable', reason: 'network' });
   const serialized = JSON.stringify(networkResult);
   assert.equal(serialized.includes(TOKEN), false);
@@ -183,8 +225,14 @@ test('classifies malformed Siteverify bodies as unusable responses', async () =>
   const unparseable = createTurnstileVerifier(productionConfig(), {
     fetch: async () => new Response(`not json ${TOKEN} ${SECRET}`),
   });
-  const parseResult = await unparseable.verify({ token: TOKEN, remoteIp: CLIENT_IP });
-  assert.deepEqual(parseResult, { status: 'unavailable', reason: 'unusable_response' });
+  const parseResult = await unparseable.verify({
+    token: TOKEN,
+    remoteIp: CLIENT_IP,
+  });
+  assert.deepEqual(parseResult, {
+    status: 'unavailable',
+    reason: 'unusable_response',
+  });
   assert.equal(JSON.stringify(parseResult).includes(TOKEN), false);
   assert.equal(JSON.stringify(parseResult).includes(SECRET), false);
 
@@ -217,13 +265,16 @@ test('bounds Siteverify with the configured timeout and classifies timeouts sepa
     timeoutMs: 5,
     fetch: (_input, init) => {
       capturedSignal = init?.signal ?? undefined;
-      return new Promise<Response>(() => {});
+      return new Promise<Response>(() => undefined);
     },
   });
-  assert.deepEqual(await hanging.verify({ token: TOKEN, remoteIp: CLIENT_IP }), {
-    status: 'unavailable',
-    reason: 'timeout',
-  });
+  assert.deepEqual(
+    await hanging.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
+    {
+      status: 'unavailable',
+      reason: 'timeout',
+    },
+  );
   assert.equal(capturedSignal?.aborted, true);
 
   const abortAware = createTurnstileVerifier(productionConfig(), {
@@ -237,7 +288,10 @@ test('bounds Siteverify with the configured timeout and classifies timeouts sepa
         );
       }),
   });
-  const abortResult = await abortAware.verify({ token: TOKEN, remoteIp: CLIENT_IP });
+  const abortResult = await abortAware.verify({
+    token: TOKEN,
+    remoteIp: CLIENT_IP,
+  });
   assert.deepEqual(abortResult, { status: 'unavailable', reason: 'timeout' });
   assert.equal(JSON.stringify(abortResult).includes(TOKEN), false);
   assert.equal(JSON.stringify(abortResult).includes(SECRET), false);
@@ -251,10 +305,13 @@ test('fails closed without calling Siteverify when the secret is not configured'
       return Response.json({ success: true });
     },
   });
-  assert.deepEqual(await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }), {
-    status: 'unavailable',
-    reason: 'not_configured',
-  });
+  assert.deepEqual(
+    await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
+    {
+      status: 'unavailable',
+      reason: 'not_configured',
+    },
+  );
   assert.equal(called, false);
 });
 

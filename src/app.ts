@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, LogController } from 'fastify';
 import type pg from 'pg';
 
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
@@ -12,27 +12,39 @@ import type { PaddleReader } from './billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
-import { createServiceStore } from './db/service/index.ts';
-import { PgPaddleStore, type PaddleStore } from './db/service/paddle-store.ts';
-import type { ServiceStore } from './db/service/types.ts';
 import type { RedisInstance } from './db/redis.ts';
-import { BODY_LIMIT_BYTES, errorBody, HttpError, mapError } from './http/errors.ts';
-import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
+import { createServiceStore } from './db/service/index.ts';
+import { type PaddleStore, PgPaddleStore } from './db/service/paddle-store.ts';
+import type { ServiceStore } from './db/service/types.ts';
 import { createApiKeyMiddleware } from './http/api-key-middleware.ts';
+import {
+  BODY_LIMIT_BYTES,
+  errorBody,
+  HttpError,
+  mapError,
+} from './http/errors.ts';
+import type { MeteringDeps } from './http/metering-middleware.ts';
+import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
 import type { Logger } from './logger/types.ts';
+import { openApiDocument } from './openapi.ts';
 import { PlaygroundLimiter } from './playground/limiter.ts';
-import { createTurnstileVerifier, type TurnstileVerifier } from './playground/turnstile.ts';
-import type { RefreshDeps } from './routes/refreshes.ts';
-import { registerRefresh } from './routes/refreshes.ts';
-import { registerReady } from './routes/health.ts';
-import { registerPlayground } from './routes/playground.ts';
-import { registerSearch, type SearchConfig } from './routes/search.ts';
-import { readSearchErrorTrace, type SearchTraceConfigSnapshot, type SearchTraceSink } from './search/trace-types.ts';
+import {
+  createTurnstileVerifier,
+  type TurnstileVerifier,
+} from './playground/turnstile.ts';
 import { registerAuthRoutes } from './routes/auth/index.ts';
 import { registerBillingRoutes } from './routes/billing/index.ts';
 import { registerMockPayment } from './routes/billing/mock-payment.ts';
-import { openApiDocument } from './openapi.ts';
-import type { MeteringDeps } from './http/metering-middleware.ts';
+import { registerReady } from './routes/health.ts';
+import { registerPlayground } from './routes/playground.ts';
+import type { RefreshDeps } from './routes/refreshes.ts';
+import { registerRefresh } from './routes/refreshes.ts';
+import { registerSearch, type SearchConfig } from './routes/search.ts';
+import {
+  readSearchErrorTrace,
+  type SearchTraceConfigSnapshot,
+  type SearchTraceSink,
+} from './search/trace-types.ts';
 
 export interface PaddleAppDeps {
   store?: PaddleStore;
@@ -65,10 +77,11 @@ interface CommonAppOptions {
   traceConfigSnapshot?: SearchTraceConfigSnapshot;
 }
 
-export type BuildAppOptions = CommonAppOptions & (
-  | { catalog: CatalogStore; searchConfig: SearchConfig }
-  | { catalog?: undefined; searchConfig?: undefined }
-);
+export type BuildAppOptions = CommonAppOptions &
+  (
+    | { catalog: CatalogStore; searchConfig: SearchConfig }
+    | { catalog?: undefined; searchConfig?: undefined }
+  );
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -88,11 +101,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
       }
     : undefined;
-  const rateLimit = options.rateLimit ?? createRateLimiter({
-    searchPerMinute: options.config.searchRateLimitPerMinute,
-    refreshPerMinute: options.config.refreshRateLimitPerMinute,
-    now: () => now().getTime(),
-  });
+  const rateLimit =
+    options.rateLimit ??
+    createRateLimiter({
+      searchPerMinute: options.config.searchRateLimitPerMinute,
+      refreshPerMinute: options.config.refreshRateLimitPerMinute,
+      now: () => now().getTime(),
+    });
   const observations = new WeakMap<
     object,
     { queryType: string | null; resultCount: number | null }
@@ -147,7 +162,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       observations.set(this, created);
       return created;
     },
-    setter(this: object, value: { queryType: string | null; resultCount: number | null }) {
+    setter(
+      this: object,
+      value: { queryType: string | null; resultCount: number | null },
+    ) {
       observations.set(this, value);
     },
   });
@@ -178,7 +196,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.setErrorHandler((error, request, reply) => {
     const mapped = mapError(error);
-    const logged = error instanceof Error ? error : new Error('Unexpected failure');
+    const logged =
+      error instanceof Error ? error : new Error('Unexpected failure');
     const searchError = readSearchErrorTrace(error);
     logger.error(logged, {
       requestId: request.id,
@@ -200,7 +219,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     if (options.traceSink && !resolvedSearchConfig.traceSink) {
       resolvedSearchConfig.traceSink = options.traceSink;
     }
-    if (options.traceConfigSnapshot && !resolvedSearchConfig.traceConfigSnapshot) {
+    if (
+      options.traceConfigSnapshot &&
+      !resolvedSearchConfig.traceConfigSnapshot
+    ) {
       resolvedSearchConfig.traceConfigSnapshot = options.traceConfigSnapshot;
     }
   }
@@ -215,19 +237,27 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     });
   }
   const { config, catalog, redis } = options;
-  const playground = config.playground.enabled && catalog && resolvedSearchConfig && redis
-    ? {
-        catalog,
-        searchConfig: resolvedSearchConfig,
-        limiter: new PlaygroundLimiter(redis, config.auth.authRateLimitKeySecret, {
-          ...config.playground,
-          useTurnstileTestKey: config.logEnv === 'development' &&
-            config.playground.turnstileSecretKey === '1x0000000000000000000000000000000AA',
-          now: () => now().getTime(),
-        }),
-        turnstile: options.turnstileVerifier ?? createTurnstileVerifier(config),
-      }
-    : undefined;
+  const playground =
+    config.playground.enabled && catalog && resolvedSearchConfig && redis
+      ? {
+          catalog,
+          searchConfig: resolvedSearchConfig,
+          limiter: new PlaygroundLimiter(
+            redis,
+            config.auth.authRateLimitKeySecret,
+            {
+              ...config.playground,
+              useTurnstileTestKey:
+                config.logEnv === 'development' &&
+                config.playground.turnstileSecretKey ===
+                  '1x0000000000000000000000000000000AA',
+              now: () => now().getTime(),
+            },
+          ),
+          turnstile:
+            options.turnstileVerifier ?? createTurnstileVerifier(config),
+        }
+      : undefined;
   registerPlayground(app, config.auth, logger, playground);
   if (options.refresh) {
     registerRefresh(app, {
@@ -236,7 +266,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       logger,
       rateLimit: options.refresh.rateLimit ?? rateLimit,
       now,
-      ...(options.refresh.dispatch ? { dispatch: options.refresh.dispatch } : {}),
+      ...(options.refresh.dispatch
+        ? { dispatch: options.refresh.dispatch }
+        : {}),
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: options.refresh.metering
         ? {
@@ -253,7 +285,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       logger,
       config: options.config,
       serviceStore: options.serviceStore,
-      paddleStore: options.paddle?.store ?? new PgPaddleStore(options.servicePool),
+      paddleStore:
+        options.paddle?.store ?? new PgPaddleStore(options.servicePool),
       paddleHttp: options.paddle?.http,
       paddleReader: options.paddle?.reader,
       paddleProjector: options.paddle?.projector,
@@ -281,22 +314,26 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       createApiKeyMiddleware(sandboxPool, logger, {
         lastUsedSpacerMs: options.config.lastUsedSpacerMs,
         now,
-      })
+      }),
     );
   }
 
-  app.get('/health/live', {
-    schema: {
-      response: {
-        200: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['status'],
-          properties: { status: { const: 'ok' } },
+  app.get(
+    '/health/live',
+    {
+      schema: {
+        response: {
+          200: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['status'],
+            properties: { status: { const: 'ok' } },
+          },
         },
       },
     },
-  }, async () => ({ status: 'ok' as const }));
+    async () => ({ status: 'ok' as const }),
+  );
 
   return app;
 }

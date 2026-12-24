@@ -1,22 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
-
-import { createPaddlePortalService } from '../../../src/billing/paddle-portal.ts';
 import type { PaddlePortalHttpClient } from '../../../src/billing/paddle-portal.ts';
-import type { PaddleEnvironment, UserSubscription } from '../../../src/db/service/types.ts';
+import { createPaddlePortalService } from '../../../src/billing/paddle-portal.ts';
+import type {
+  PaddleEnvironment,
+  UserSubscription,
+} from '../../../src/db/service/types.ts';
 
 const token = 'test-bearer-link-token';
 const settings = {
-  apiKey: 'test-paddle-key', clientToken: 'test-client-token', webhookSecret: 'test-webhook-secret',
-  starterPriceId: 'pri_starter', proPriceId: 'pri_pro',
+  apiKey: 'test-paddle-key',
+  clientToken: 'test-client-token',
+  webhookSecret: 'test-webhook-secret',
+  starterPriceId: 'pri_starter',
+  proPriceId: 'pri_pro',
 };
 const origins = {
   sandbox: 'https://sandbox-customer-portal.paddle.com',
   live: 'https://customer-portal.paddle.com',
 };
 
-type PortalResponse = Awaited<ReturnType<PaddlePortalHttpClient['createCustomerPortalSession']>>;
+type PortalResponse = Awaited<
+  ReturnType<PaddlePortalHttpClient['createCustomerPortalSession']>
+>;
 type PortalOptions = {
   environment?: PaddleEnvironment;
   overrides?: Partial<UserSubscription>;
@@ -24,35 +31,69 @@ type PortalOptions = {
   requestError?: Error;
 };
 
-function fixture({ environment = 'sandbox', overrides, response, requestError }: PortalOptions = {}) {
+function fixture({
+  environment = 'sandbox',
+  overrides,
+  response,
+  requestError,
+}: PortalOptions = {}) {
   const overview = `${origins[environment]}/overview?token=${token}`;
   const payment = `${origins[environment]}/payment?token=${token}`;
   const row: UserSubscription = {
-    userId: 'user', environment, customerId: 'ctm_a', subscriptionId: 'sub_a',
-    tierId: 'paid_starter', providerStatus: 'active', paymentId: null, paidTierId: null,
-    paidFrom: null, paidThrough: null, accessUntil: null, cancellationAt: null,
-    renewalFailureId: null, renewalFailedAt: null, reconcileAt: null, projectionVersion: 1, updatedAt: new Date(),
+    userId: 'user',
+    environment,
+    customerId: 'ctm_a',
+    subscriptionId: 'sub_a',
+    tierId: 'paid_starter',
+    providerStatus: 'active',
+    paymentId: null,
+    paidTierId: null,
+    paidFrom: null,
+    paidThrough: null,
+    accessUntil: null,
+    cancellationAt: null,
+    renewalFailureId: null,
+    renewalFailedAt: null,
+    reconcileAt: null,
+    projectionVersion: 1,
+    updatedAt: new Date(),
     ...overrides,
   };
-  const calls: Parameters<PaddlePortalHttpClient['createCustomerPortalSession']>[] = [];
+  const calls: Parameters<
+    PaddlePortalHttpClient['createCustomerPortalSession']
+  >[] = [];
   const openPortal = createPaddlePortalService({
-    config: { subscriptionsEnabled: true, checkoutEnvironment: environment, [environment]: settings },
+    config: {
+      subscriptionsEnabled: true,
+      checkoutEnvironment: environment,
+      [environment]: settings,
+    },
     paddleStore: { getSubscriptionByUserId: async () => row },
     paddleHttp: {
       environment,
       async createCustomerPortalSession(...args) {
         calls.push(args);
         if (requestError) throw requestError;
-        return response ?? {
-          customer_id: 'ctm_a',
-          urls: {
-            general: { overview },
-            subscriptions: [
-              { id: 'sub_other', update_subscription_payment_method: overview, cancel_subscription: overview },
-              { id: 'sub_a', update_subscription_payment_method: payment, cancel_subscription: overview },
-            ],
-          },
-        };
+        return (
+          response ?? {
+            customer_id: 'ctm_a',
+            urls: {
+              general: { overview },
+              subscriptions: [
+                {
+                  id: 'sub_other',
+                  update_subscription_payment_method: overview,
+                  cancel_subscription: overview,
+                },
+                {
+                  id: 'sub_a',
+                  update_subscription_payment_method: payment,
+                  cancel_subscription: overview,
+                },
+              ],
+            },
+          }
+        );
       },
     },
   });
@@ -63,8 +104,14 @@ function isRedactedPortalError(error: unknown): boolean {
   assert.ok(error instanceof Error);
   assert.deepEqual(
     { ...error, message: error.message },
-    { name: 'HttpError', statusCode: 503, code: 'BILLING_PORTAL_UNAVAILABLE', details: undefined,
-      retryAfterSeconds: undefined, message: 'Could not open the Paddle billing portal. Try again.' },
+    {
+      name: 'HttpError',
+      statusCode: 503,
+      code: 'BILLING_PORTAL_UNAVAILABLE',
+      details: undefined,
+      retryAfterSeconds: undefined,
+      message: 'Could not open the Paddle billing portal. Try again.',
+    },
   );
   assert.equal(error.cause, undefined);
   assert.ok(!inspect(error).includes(token));
@@ -77,15 +124,25 @@ test('portal selects overview or the matching subscription payment link in sandb
     const { calls, openPortal, overview, payment } = fixture({ environment });
     assert.deepEqual(await openPortal('user', 'overview'), { url: overview });
     assert.deepEqual(await openPortal('user', 'payment'), { url: payment });
-    assert.deepEqual(calls, [['ctm_a', []], ['ctm_a', ['sub_a']]]);
+    assert.deepEqual(calls, [
+      ['ctm_a', []],
+      ['ctm_a', ['sub_a']],
+    ]);
   }
 });
 
 test('portal falls back to overview when Paddle omits the payment link', async () => {
   const overview = `${origins.sandbox}/overview?token=${token}`;
-  for (const subscriptions of [undefined, [], [{ id: 'sub_a', cancel_subscription: overview }]]) {
+  for (const subscriptions of [
+    undefined,
+    [],
+    [{ id: 'sub_a', cancel_subscription: overview }],
+  ]) {
     const { openPortal } = fixture({
-      response: { customer_id: 'ctm_a', urls: { general: { overview }, subscriptions } },
+      response: {
+        customer_id: 'ctm_a',
+        urls: { general: { overview }, subscriptions },
+      },
     });
     assert.deepEqual(await openPortal('user', 'payment'), { url: overview });
   }
@@ -104,34 +161,62 @@ test('portal rejects malicious, cross-environment, or malformed origins without 
     `invalid-url ${token}`,
   ]) {
     const { openPortal } = fixture({
-      response: { customer_id: 'ctm_a', urls: {
-        general: { overview },
-        subscriptions: [{ id: 'sub_a', update_subscription_payment_method: badLink, cancel_subscription: overview }],
-      } },
+      response: {
+        customer_id: 'ctm_a',
+        urls: {
+          general: { overview },
+          subscriptions: [
+            {
+              id: 'sub_a',
+              update_subscription_payment_method: badLink,
+              cancel_subscription: overview,
+            },
+          ],
+        },
+      },
     });
     await assert.rejects(openPortal('user', 'payment'), isRedactedPortalError);
   }
   const { openPortal } = fixture({
-    environment: 'live', response: { customer_id: 'ctm_a', urls: { general: { overview } } },
+    environment: 'live',
+    response: { customer_id: 'ctm_a', urls: { general: { overview } } },
   });
   await assert.rejects(openPortal('user', 'overview'), isRedactedPortalError);
 });
 
 test('portal discards provider errors containing links and API keys', async () => {
-  const { openPortal } = fixture({ requestError: new Error(`${origins.sandbox}/?token=${token} ${settings.apiKey}`) });
+  const { openPortal } = fixture({
+    requestError: new Error(
+      `${origins.sandbox}/?token=${token} ${settings.apiKey}`,
+    ),
+  });
   await assert.rejects(openPortal('user', 'overview'), isRedactedPortalError);
 });
 
 test('portal rejects missing bindings, mismatched environments, and provider customer mismatches', async () => {
   const noCustomer = fixture({ overrides: { customerId: null } });
-  await assert.rejects(noCustomer.openPortal('user', 'overview'), { statusCode: 409, code: 'BILLING_CUSTOMER_MISSING' });
+  await assert.rejects(noCustomer.openPortal('user', 'overview'), {
+    statusCode: 409,
+    code: 'BILLING_CUSTOMER_MISSING',
+  });
   const noSubscription = fixture({ overrides: { subscriptionId: null } });
-  await assert.rejects(noSubscription.openPortal('user', 'payment'), { statusCode: 409, code: 'BILLING_SUBSCRIPTION_MISSING' });
-  assert.deepEqual(await noSubscription.openPortal('user', 'overview'), { url: noSubscription.overview });
+  await assert.rejects(noSubscription.openPortal('user', 'payment'), {
+    statusCode: 409,
+    code: 'BILLING_SUBSCRIPTION_MISSING',
+  });
+  assert.deepEqual(await noSubscription.openPortal('user', 'overview'), {
+    url: noSubscription.overview,
+  });
   const wrongEnvironment = fixture({ overrides: { environment: 'live' } });
-  await assert.rejects(wrongEnvironment.openPortal('user', 'overview'), { statusCode: 409, code: 'BILLING_ENVIRONMENT_MISMATCH' });
+  await assert.rejects(wrongEnvironment.openPortal('user', 'overview'), {
+    statusCode: 409,
+    code: 'BILLING_ENVIRONMENT_MISMATCH',
+  });
   const { openPortal } = fixture({
-    response: { customer_id: 'ctm_other', urls: { general: { overview: noSubscription.overview } } },
+    response: {
+      customer_id: 'ctm_other',
+      urls: { general: { overview: noSubscription.overview } },
+    },
   });
   await assert.rejects(openPortal('user', 'overview'), isRedactedPortalError);
 });

@@ -11,10 +11,16 @@ import { clearSessionCookie, sessionCookie } from '../../auth/session-http.ts';
 import { parsePasswordChangeBody } from '../../auth/validation.ts';
 import type { AuthConfig } from '../../config.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
 import type { WriteLimiter } from './signup.ts';
 
@@ -29,7 +35,7 @@ export interface PasswordChangeRouteDeps {
 
 export function registerPasswordChangeRoute(
   app: FastifyInstance,
-  deps: PasswordChangeRouteDeps
+  deps: PasswordChangeRouteDeps,
 ): void {
   app.post(
     '/v1/auth/password/change',
@@ -47,9 +53,16 @@ export function registerPasswordChangeRoute(
       await deps.writeLimiter.take(request.ip);
 
       const observedPasswordHash = auth.user.passwordHash;
-      const valid = await verifyPassword(input.currentPassword, observedPasswordHash);
+      const valid = await verifyPassword(
+        input.currentPassword,
+        observedPasswordHash,
+      );
       if (observedPasswordHash === null || !valid) {
-        throw new HttpError(400, 'BAD_REQUEST', 'Current password is incorrect');
+        throw new HttpError(
+          400,
+          'BAD_REQUEST',
+          'Current password is incorrect',
+        );
       }
 
       const passwordHash = await hashPassword(input.newPassword);
@@ -78,8 +91,11 @@ export function registerPasswordChangeRoute(
         throw new HttpError(401, 'UNAUTHORIZED', 'Session changed');
       }
 
-      appendSetCookie(reply, sessionCookie(deps.config, secret, result.session));
+      appendSetCookie(
+        reply,
+        sessionCookie(deps.config, secret, result.session),
+      );
       return { ok: true };
-    }
+    },
   );
 }

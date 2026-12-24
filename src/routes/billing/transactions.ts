@@ -4,7 +4,10 @@ import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 
 interface TransactionsRouteDeps {
   store: ServiceStore;
@@ -12,7 +15,10 @@ interface TransactionsRouteDeps {
   now?: () => Date;
 }
 
-export function registerTransactions(app: FastifyInstance, deps: TransactionsRouteDeps): void {
+export function registerTransactions(
+  app: FastifyInstance,
+  deps: TransactionsRouteDeps,
+): void {
   app.get(
     '/v1/billing/transactions',
     {
@@ -29,22 +35,35 @@ export function registerTransactions(app: FastifyInstance, deps: TransactionsRou
       };
       const limit = readQueryInt(query.limit, 20, 1, 100);
       if (limit === null) {
-        throw new HttpError(400, 'INVALID_LIMIT', 'limit must be an integer from 1 to 100');
+        throw new HttpError(
+          400,
+          'INVALID_LIMIT',
+          'limit must be an integer from 1 to 100',
+        );
       }
       const offset = readQueryInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
       if (offset === null) {
         throw new HttpError(
           400,
           'INVALID_OFFSET',
-          'offset must be an integer greater than or equal to 0'
+          'offset must be an integer greater than or equal to 0',
         );
       }
 
       const now = deps.now ? deps.now() : new Date();
-      const window = parseBillingWindow({ period: query.period, as_of: query.as_of }, now);
+      const window = parseBillingWindow(
+        { period: query.period, as_of: query.as_of },
+        now,
+      );
 
       const page = await deps.store.withSnapshot((reader) =>
-        reader.readBillingTransactionPage(user.id, window.start, window.end, limit, offset)
+        reader.readBillingTransactionPage(
+          user.id,
+          window.start,
+          window.end,
+          limit,
+          offset,
+        ),
       );
 
       return {
@@ -63,14 +82,20 @@ export function registerTransactions(app: FastifyInstance, deps: TransactionsRou
         total: page.total,
         has_more: offset + page.transactions.length < page.total,
       };
-    }
+    },
   );
 }
 
-function readQueryInt(value: unknown, fallback: number, minimum: number, maximum: number): number | null {
+function readQueryInt(
+  value: unknown,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number | null {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum) return null;
+  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum)
+    return null;
   return parsed;
 }

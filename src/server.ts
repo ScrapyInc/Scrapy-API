@@ -1,23 +1,24 @@
 import { pathToFileURL } from 'node:url';
-
-import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildApp } from './app.ts';
+import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildSearchTraceConfigSnapshot, loadConfig } from './config.ts';
 import { PgCatalog } from './db/catalog.ts';
 import { createEvalsPool, createPool, createServicePool } from './db/pool.ts';
 import { createRedisClient, validateRedisConnection } from './db/redis.ts';
+import { PgServiceStore } from './db/service/store.ts';
+import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createLoggerFactory } from './logger/factory.ts';
 import { createConsoleTransport } from './logger/transports/console.ts';
 import { PgRefreshStore } from './refresh/store.ts';
-import { PgServiceStore } from './db/service/store.ts';
-import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createHybridSearch } from './search/hybrid-search.ts';
 import { createGeminiQueryEmbedder } from './search/query-embedder.ts';
 import { createCohereReranker } from './search/rerank.ts';
 import { createSemanticSearch } from './search/semantic-search.ts';
 import { createPgSearchTraceSink } from './search/trace-sink.ts';
 
-export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function start(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
   const config = loadConfig(env);
   const factory = createLoggerFactory({
     level: config.logLevel,
@@ -27,25 +28,45 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
   });
   const logger = factory.create();
 
-  const catalogPool = createPool(config.databaseUrl, config.dbQueryTimeoutMs, config.databaseSslRootCert);
-  const servicePool = createServicePool(config.serviceDatabaseUrl, config.dbQueryTimeoutMs);
+  const catalogPool = createPool(
+    config.databaseUrl,
+    config.dbQueryTimeoutMs,
+    config.databaseSslRootCert,
+  );
+  const servicePool = createServicePool(
+    config.serviceDatabaseUrl,
+    config.dbQueryTimeoutMs,
+  );
   const sandboxPool = config.sandboxPayments
-    ? createServicePool(config.sandboxPayments.serviceDatabaseUrl, config.dbQueryTimeoutMs)
+    ? createServicePool(
+        config.sandboxPayments.serviceDatabaseUrl,
+        config.dbQueryTimeoutMs,
+      )
     : undefined;
   const redisClient = createRedisClient(config.redisUrl);
   const evalsPool = config.evalsDatabaseUrl
     ? createEvalsPool(config.evalsDatabaseUrl, config.evalsTraceTimeoutMs)
     : undefined;
-  const traceSink = evalsPool ? createPgSearchTraceSink(evalsPool, logger) : undefined;
+  const traceSink = evalsPool
+    ? createPgSearchTraceSink(evalsPool, logger)
+    : undefined;
 
-  await validateStartupDependencies(logger, catalogPool, servicePool, redisClient, sandboxPool);
+  await validateStartupDependencies(
+    logger,
+    catalogPool,
+    servicePool,
+    redisClient,
+    sandboxPool,
+  );
 
   if (evalsPool) {
     const evalsOk = await checkDatabase(logger, evalsPool);
     if (evalsOk) {
       logger.info('Evals database connection verified');
     } else {
-      logger.warn('Evals database unavailable at startup; search tracing will continue asynchronously');
+      logger.warn(
+        'Evals database unavailable at startup; search tracing will continue asynchronously',
+      );
     }
   }
 
@@ -66,17 +87,28 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
         timeoutMs: semanticSearch.timeoutMs,
       })
     : undefined;
-  const hybridSearch = config.reranker ? createHybridSearch({
-    catalog, logger, chainCap: config.chainShortlistCap, rerankCap: config.rerankLenCap,
-    resultLimit: config.rerankResultLimit,
-    rerank: createCohereReranker(config.reranker),
-    onTiming: (event) => logger.debug('search timing', { ...event }),
-    searchVectors: semanticSearch && embedQuery
-      ? createSemanticSearch(semanticSearch, embedQuery, fetch, (event) => {
-          logger.debug('search timing', { ...event });
-        })
-      : undefined,
-  }) : undefined;
+  const hybridSearch = config.reranker
+    ? createHybridSearch({
+        catalog,
+        logger,
+        chainCap: config.chainShortlistCap,
+        rerankCap: config.rerankLenCap,
+        resultLimit: config.rerankResultLimit,
+        rerank: createCohereReranker(config.reranker),
+        onTiming: (event) => logger.debug('search timing', { ...event }),
+        searchVectors:
+          semanticSearch && embedQuery
+            ? createSemanticSearch(
+                semanticSearch,
+                embedQuery,
+                fetch,
+                (event) => {
+                  logger.debug('search timing', { ...event });
+                },
+              )
+            : undefined,
+      })
+    : undefined;
 
   const app = buildApp({
     config,
@@ -142,15 +174,15 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
 }
 
 import type { Pool, PoolClient } from 'pg';
-import type { Logger } from './logger/types.ts';
 import type { RedisInstance } from './db/redis.ts';
+import type { Logger } from './logger/types.ts';
 
 async function validateStartupDependencies(
   logger: Logger,
   catalogPool: Pool,
   servicePool: Pool,
   redisClient: RedisInstance,
-  sandboxPool?: Pool
+  sandboxPool?: Pool,
 ): Promise<void> {
   const catalogOk = await checkDatabase(logger, catalogPool);
   if (!catalogOk) {

@@ -33,7 +33,10 @@ test('insufficient credits after quota exhaustion returns 429 without executing 
   const response = await harness.app.inject({ method: 'GET', url, headers });
 
   assert.equal(response.statusCode, 429);
-  assert.equal(response.json<{ error: { code: string } }>().error.code, 'INSUFFICIENT_CREDITS');
+  assert.equal(
+    response.json<{ error: { code: string } }>().error.code,
+    'INSUFFICIENT_CREDITS',
+  );
   assert.equal(response.headers['x-credits-remaining'], '0');
   assert.equal(response.headers['x-tier-cap-remaining'], '0');
   assert.equal(response.headers['retry-after'], '0');

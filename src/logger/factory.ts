@@ -1,5 +1,11 @@
 import { createLogger } from './logger.ts';
-import type { LogContext, LogLevel, Logger, LoggerFactory, Transport } from './types.ts';
+import type {
+  LogContext,
+  Logger,
+  LoggerFactory,
+  LogLevel,
+  Transport,
+} from './types.ts';
 
 export interface LoggerFactoryOptions {
   level: LogLevel;
@@ -8,7 +14,9 @@ export interface LoggerFactoryOptions {
   transports: readonly Transport[];
 }
 
-export function createLoggerFactory(options: LoggerFactoryOptions): LoggerFactory {
+export function createLoggerFactory(
+  options: LoggerFactoryOptions,
+): LoggerFactory {
   const state = { min: options.level };
   const stamp = { environment: options.environment, version: options.version };
   let closed = false;

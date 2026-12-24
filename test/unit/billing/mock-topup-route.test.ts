@@ -69,7 +69,7 @@ function makeSession(): UserSession {
 }
 
 function createHarness(
-  options: { mockTopUpEnabled?: boolean; logEnv?: string } = {}
+  options: { mockTopUpEnabled?: boolean; logEnv?: string } = {},
 ): MockTopUpHarness {
   const config = createTestConfig({
     ...(options.logEnv !== undefined ? { logEnv: options.logEnv } : {}),
@@ -81,7 +81,10 @@ function createHarness(
   const resolved: ResolvedSession = { session, user };
 
   let balance = 0;
-  const seenRefs = new Map<string, { amount: number; amountCents: number | null }>();
+  const seenRefs = new Map<
+    string,
+    { amount: number; amountCents: number | null }
+  >();
   const applyCalls: Array<{
     userId: string;
     amount: number;
@@ -102,20 +105,27 @@ function createHarness(
       amount: number,
       reason: CreditTransactionReason,
       referenceId: string | null,
-      amountCents: number | null = null
+      amountCents: number | null = null,
     ): Promise<CreditMutationResult> {
       applyCalls.push({ userId, amount, amountCents, reason, referenceId });
       if (referenceId !== null) {
         const existing = seenRefs.get(referenceId);
         if (existing) {
-          if (existing.amount !== amount || existing.amountCents !== amountCents) {
+          if (
+            existing.amount !== amount ||
+            existing.amountCents !== amountCents
+          ) {
             throw new HttpError(
               409,
               'PAYMENT_REFERENCE_CONFLICT',
-              'Reference was already used for a different purchase'
+              'Reference was already used for a different purchase',
             );
           }
-          throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'Duplicate credit transaction');
+          throw new HttpError(
+            409,
+            'DUPLICATE_TRANSACTION',
+            'Duplicate credit transaction',
+          );
         }
         seenRefs.set(referenceId, { amount, amountCents });
       }
@@ -173,7 +183,10 @@ test('POST /v1/billing/credits/mock-topup returns 401 without a session', async 
     });
 
     assert.equal(response.statusCode, 401);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'UNAUTHORIZED',
+    );
   } finally {
     await app.close();
   }
@@ -193,7 +206,10 @@ test('POST /v1/billing/credits/mock-topup returns 403 when CSRF token is missing
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'FORBIDDEN');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'FORBIDDEN',
+    );
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -201,9 +217,11 @@ test('POST /v1/billing/credits/mock-topup returns 403 when CSRF token is missing
 });
 
 test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when flag is false', async () => {
-  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness({
-    mockTopUpEnabled: false,
-  });
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness(
+    {
+      mockTopUpEnabled: false,
+    },
+  );
   try {
     const response = await app.inject({
       method: 'POST',
@@ -217,7 +235,10 @@ test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when f
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'MOCK_TOPUP_DISABLED',
+    );
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -225,14 +246,22 @@ test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when f
 });
 
 test('POST /v1/billing/credits/mock-topup is blocked in live production even when enabled and matches GET /v1/billing/packs', async () => {
-  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness({
-    logEnv: 'production',
-    mockTopUpEnabled: true,
-  });
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness(
+    {
+      logEnv: 'production',
+      mockTopUpEnabled: true,
+    },
+  );
   try {
-    const packsResponse = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    const packsResponse = await app.inject({
+      method: 'GET',
+      url: '/v1/billing/packs',
+    });
     assert.equal(packsResponse.statusCode, 200);
-    assert.equal(packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, false);
+    assert.equal(
+      packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      false,
+    );
 
     const response = await app.inject({
       method: 'POST',
@@ -246,7 +275,10 @@ test('POST /v1/billing/credits/mock-topup is blocked in live production even whe
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'MOCK_TOPUP_DISABLED');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'MOCK_TOPUP_DISABLED',
+    );
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -259,9 +291,15 @@ test('POST /v1/billing/credits/mock-topup is allowed in staging when explicitly 
     mockTopUpEnabled: true,
   });
   try {
-    const packsResponse = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
+    const packsResponse = await app.inject({
+      method: 'GET',
+      url: '/v1/billing/packs',
+    });
     assert.equal(packsResponse.statusCode, 200);
-    assert.equal(packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled, true);
+    assert.equal(
+      packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      true,
+    );
 
     const response = await app.inject({
       method: 'POST',
@@ -281,7 +319,8 @@ test('POST /v1/billing/credits/mock-topup is allowed in staging when explicitly 
 });
 
 test('POST /v1/billing/credits/mock-topup returns 400 INVALID_PACK for unknown pack', async () => {
-  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness();
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } =
+    createHarness();
   try {
     const response = await app.inject({
       method: 'POST',
@@ -295,7 +334,10 @@ test('POST /v1/billing/credits/mock-topup returns 400 INVALID_PACK for unknown p
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_PACK');
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'INVALID_PACK',
+    );
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -303,8 +345,15 @@ test('POST /v1/billing/credits/mock-topup returns 400 INVALID_PACK for unknown p
 });
 
 test('POST /v1/billing/credits/mock-topup rejects bad reference_id before calling service', async () => {
-  const { app, cookieHeader, csrfToken, origin, getApplyCalls } = createHarness();
-  const badReferences: unknown[] = ['', 'has space', 'a'.repeat(129), 123, null];
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls } =
+    createHarness();
+  const badReferences: unknown[] = [
+    '',
+    'has space',
+    'a'.repeat(129),
+    123,
+    null,
+  ];
 
   try {
     for (const referenceId of badReferences) {
@@ -320,7 +369,10 @@ test('POST /v1/billing/credits/mock-topup rejects bad reference_id before callin
       });
 
       assert.equal(response.statusCode, 400);
-      assert.equal(response.json<{ error: { code: string } }>().error.code, 'INVALID_REFERENCE_ID');
+      assert.equal(
+        response.json<{ error: { code: string } }>().error.code,
+        'INVALID_REFERENCE_ID',
+      );
     }
     assert.equal(getApplyCalls().length, 0);
   } finally {
@@ -329,7 +381,8 @@ test('POST /v1/billing/credits/mock-topup rejects bad reference_id before callin
 });
 
 test('POST /v1/billing/credits/mock-topup succeeds when reference_id is omitted and generates mock:<uuid>', async () => {
-  const { app, cookieHeader, csrfToken, origin, getApplyCalls, getBalance } = createHarness();
+  const { app, cookieHeader, csrfToken, origin, getApplyCalls, getBalance } =
+    createHarness();
   try {
     const response = await app.inject({
       method: 'POST',
@@ -397,7 +450,10 @@ test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION o
     });
 
     assert.equal(replay.statusCode, 409);
-    assert.equal(replay.json<{ error: { code: string } }>().error.code, 'DUPLICATE_TRANSACTION');
+    assert.equal(
+      replay.json<{ error: { code: string } }>().error.code,
+      'DUPLICATE_TRANSACTION',
+    );
     assert.equal(getBalance(), 10000);
 
     const conflict = await app.inject({
@@ -414,7 +470,7 @@ test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION o
     assert.equal(conflict.statusCode, 409);
     assert.equal(
       conflict.json<{ error: { code: string } }>().error.code,
-      'PAYMENT_REFERENCE_CONFLICT'
+      'PAYMENT_REFERENCE_CONFLICT',
     );
     assert.equal(getBalance(), 10000);
   } finally {

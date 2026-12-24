@@ -17,6 +17,8 @@ export function createMemoryTransport(): MemoryTransport {
     write(level: LogLevel, message: string | undefined, meta: LogMeta): void {
       records.push({ level, message, meta: { ...meta } });
     },
-    flush(): void {},
+    flush(): void {
+      return;
+    },
   };
 }

@@ -1,4 +1,7 @@
-export type QueryEmbedder = (phrase: string, signal?: AbortSignal) => Promise<readonly number[]>;
+export type QueryEmbedder = (
+  phrase: string,
+  signal?: AbortSignal,
+) => Promise<readonly number[]>;
 
 export interface GeminiQueryEmbedderConfig {
   model: string;
@@ -11,22 +14,32 @@ export interface GeminiQueryEmbedderConfig {
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 const LEGACY_MODEL = 'gemini-embedding-001';
 
-export function createGeminiQueryEmbedder(config: GeminiQueryEmbedderConfig, request: typeof fetch = fetch): QueryEmbedder {
+export function createGeminiQueryEmbedder(
+  config: GeminiQueryEmbedderConfig,
+  request: typeof fetch = fetch,
+): QueryEmbedder {
   if (!Number.isInteger(config.dimensions) || config.dimensions < 1) {
     throw new Error('Query embedder dimensions must be a positive integer');
   }
   if (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0) {
-    throw new Error('Query embedder timeout must be a positive number of milliseconds');
+    throw new Error(
+      'Query embedder timeout must be a positive number of milliseconds',
+    );
   }
   const baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
   const slug = encodeURIComponent(config.model);
 
-  return async (phrase: string, signal?: AbortSignal): Promise<readonly number[]> => {
+  return async (
+    phrase: string,
+    signal?: AbortSignal,
+  ): Promise<readonly number[]> => {
     const isGemini2 = config.model !== LEGACY_MODEL;
     const body = isGemini2
       ? {
           model: `models/${config.model}`,
-          content: { parts: [{ text: `task: search result | query: ${phrase}` }] },
+          content: {
+            parts: [{ text: `task: search result | query: ${phrase}` }],
+          },
           outputDimensionality: config.dimensions,
         }
       : {
@@ -37,7 +50,10 @@ export function createGeminiQueryEmbedder(config: GeminiQueryEmbedderConfig, req
         };
     const response = await request(`${baseUrl}/models/${slug}:embedContent`, {
       method: 'POST',
-      headers: { 'x-goog-api-key': config.apiKey, 'content-type': 'application/json' },
+      headers: {
+        'x-goog-api-key': config.apiKey,
+        'content-type': 'application/json',
+      },
       body: JSON.stringify(body),
       redirect: 'error',
       signal: signal ?? AbortSignal.timeout(config.timeoutMs),
@@ -58,7 +74,11 @@ function readEmbedding(result: unknown, dimensions: number): number[] {
     throw new Error('Invalid Gemini query embedding');
   }
   for (const value of values) {
-    if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isFinite(Math.fround(value))) {
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
+      !Number.isFinite(Math.fround(value))
+    ) {
       throw new Error('Invalid Gemini query embedding');
     }
   }
@@ -71,5 +91,7 @@ function readEmbedding(result: unknown, dimensions: number): number[] {
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+  return value && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : undefined;
 }

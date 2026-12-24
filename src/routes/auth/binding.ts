@@ -12,7 +12,10 @@ import type { AuthConfig } from '../../config.ts';
 import { assertCredentialRequest } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { assertAllowedOrigin } from '../../http/request-origin.ts';
-import { assertSessionId, type RequestAuth } from '../../http/session-middleware.ts';
+import {
+  assertSessionId,
+  type RequestAuth,
+} from '../../http/session-middleware.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
 
 export type CredentialBinding =
@@ -28,7 +31,7 @@ export interface CredentialBindingDeps {
 export async function requireCredentialBinding(
   request: FastifyRequest,
   reply: FastifyReply,
-  deps: CredentialBindingDeps
+  deps: CredentialBindingDeps,
 ): Promise<CredentialBinding> {
   const sessionSecret = readSessionSecret(request, deps.config);
   if (sessionSecret !== null) {
@@ -57,7 +60,7 @@ export async function requireCredentialBinding(
     throw new HttpError(
       409,
       'AUTH_CONTEXT_CHANGED',
-      'Browser context changed. Try again.'
+      'Browser context changed. Try again.',
     );
   }
   if (status === 'expired') {

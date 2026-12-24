@@ -11,7 +11,11 @@ export const CREDENTIAL_ROUTE_OPTIONS = {
 export function assertCredentialRequest(request: FastifyRequest): void {
   const encoding = request.headers['content-encoding'];
   if (encoding !== undefined && encoding.toLowerCase() !== 'identity') {
-    throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected uncompressed UTF-8 JSON');
+    throw new HttpError(
+      415,
+      'UNSUPPORTED_MEDIA_TYPE',
+      'Expected uncompressed UTF-8 JSON',
+    );
   }
 
   const contentType = request.headers['content-type'];
@@ -21,22 +25,36 @@ export function assertCredentialRequest(request: FastifyRequest): void {
     request.headers['transfer-encoding'] !== undefined;
   if (contentType === undefined) {
     if (hasBody) {
-      throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected uncompressed UTF-8 JSON');
+      throw new HttpError(
+        415,
+        'UNSUPPORTED_MEDIA_TYPE',
+        'Expected uncompressed UTF-8 JSON',
+      );
     }
     return;
   }
 
-  const [rawMediaType, ...parameters] = contentType.split(';').map((part) => part.trim());
+  const [rawMediaType, ...parameters] = contentType
+    .split(';')
+    .map((part) => part.trim());
   const mediaType = (rawMediaType ?? '').toLowerCase();
   if (mediaType !== 'application/json') {
-    throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected uncompressed UTF-8 JSON');
+    throw new HttpError(
+      415,
+      'UNSUPPORTED_MEDIA_TYPE',
+      'Expected uncompressed UTF-8 JSON',
+    );
   }
   for (const parameter of parameters) {
     const [rawName, rawValue] = parameter.split('=');
     if (rawName?.trim().toLowerCase() !== 'charset') continue;
     const charset = rawValue?.trim().replace(/^"|"$/g, '').toLowerCase();
     if (charset !== 'utf-8') {
-      throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected uncompressed UTF-8 JSON');
+      throw new HttpError(
+        415,
+        'UNSUPPORTED_MEDIA_TYPE',
+        'Expected uncompressed UTF-8 JSON',
+      );
     }
   }
 }

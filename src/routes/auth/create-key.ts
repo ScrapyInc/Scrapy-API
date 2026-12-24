@@ -1,13 +1,23 @@
 import type { FastifyInstance } from 'fastify';
 
 import { generateApiKey } from '../../auth/api-keys.ts';
-import { parseKeyDescription, parseKeyExpiresAt, parseKeyLabel } from '../../auth/validation.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  parseKeyDescription,
+  parseKeyExpiresAt,
+  parseKeyLabel,
+} from '../../auth/validation.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
 import { type KeyRouteDeps, toPublicKey } from './key-view.ts';
 
-export function registerCreateKey(app: FastifyInstance, deps: KeyRouteDeps): void {
+export function registerCreateKey(
+  app: FastifyInstance,
+  deps: KeyRouteDeps,
+): void {
   app.post(
     '/v1/auth/keys',
     {
@@ -29,20 +39,20 @@ export function registerCreateKey(app: FastifyInstance, deps: KeyRouteDeps): voi
         generated.keyLast4,
         generated.keyHash,
         input.expiresAt,
-        { label: input.label, description: input.description }
+        { label: input.label, description: input.description },
       );
 
       return reply.code(201).send({
         ...toPublicKey(apiKey),
         plaintext: generated.plaintext,
       });
-    }
+    },
   );
 }
 
 function parseCreateKeyBody(
   body: unknown,
-  now: Date
+  now: Date,
 ): {
   keyType: 'live' | 'test';
   expiresAt: Date | null;
@@ -50,11 +60,19 @@ function parseCreateKeyBody(
   description: string | null;
 } {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
+    throw new HttpError(
+      400,
+      'INVALID_KEY_TYPE',
+      'key_type must be "live" or "test"',
+    );
   }
   const record = body as Record<string, unknown>;
   if (record.key_type !== 'live' && record.key_type !== 'test') {
-    throw new HttpError(400, 'INVALID_KEY_TYPE', 'key_type must be "live" or "test"');
+    throw new HttpError(
+      400,
+      'INVALID_KEY_TYPE',
+      'key_type must be "live" or "test"',
+    );
   }
 
   const expiresAt = parseKeyExpiresAt(record.expires_at, now);

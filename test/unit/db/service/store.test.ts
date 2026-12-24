@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Pool } from 'pg';
 import { PgServiceStore } from '../../../../src/db/service/store.ts';
 import { HttpError } from '../../../../src/http/errors.ts';
 import type { Logger } from '../../../../src/logger/types.ts';
-import type { Pool } from 'pg';
 
 function createMockLogger(): Logger {
   return {
-    debug: () => {},
-    info: () => {},
-    warn: () => {},
-    error: () => {},
-    fatal: () => {},
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+    fatal: () => undefined,
     child: () => createMockLogger(),
   };
 }
@@ -168,11 +168,14 @@ function createMockPool() {
     creditTransactions,
     inTransaction: false,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-query(sql: string, params?: any[]) {
+    query(sql: string, params?: any[]) {
       const normalizedSql = sql.replace(/\s+/g, ' ').trim().toLowerCase();
 
       // Handle transaction queries
-      if (normalizedSql === 'begin isolation level repeatable read' || normalizedSql === 'begin') {
+      if (
+        normalizedSql === 'begin isolation level repeatable read' ||
+        normalizedSql === 'begin'
+      ) {
         this.inTransaction = true;
         return Promise.resolve({ rows: [] });
       }
@@ -241,7 +244,10 @@ query(sql: string, params?: any[]) {
       }
 
       // UPDATE api_keys SET is_active = false, revoked_at = now()
-      if (normalizedSql.includes('update api_keys set is_active = false') && normalizedSql.includes('revoked_at = now()')) {
+      if (
+        normalizedSql.includes('update api_keys set is_active = false') &&
+        normalizedSql.includes('revoked_at = now()')
+      ) {
         const keyId = params?.[0];
         const apiKey = apiKeysByKeyId.get(keyId);
         if (apiKey) {
@@ -262,9 +268,13 @@ query(sql: string, params?: any[]) {
         if (!apiKey || apiKey.userId !== userId) {
           return { rows: [] };
         }
-        const setClauseMatch = /^update api_keys set (.+?) where /.exec(normalizedSql);
+        const setClauseMatch = /^update api_keys set (.+?) where /.exec(
+          normalizedSql,
+        );
         if (setClauseMatch) {
-          const assignments = setClauseMatch[1]!.split(',').map((part) => part.trim());
+          const assignments = setClauseMatch[1]!
+            .split(',')
+            .map((part) => part.trim());
           for (const assignment of assignments) {
             const match = /^(label|description) = \$(\d+)$/.exec(assignment);
             if (!match) continue;
@@ -330,18 +340,27 @@ query(sql: string, params?: any[]) {
       }
 
       // Metered deductions subtract rather than add.
-      if (normalizedSql.includes('update credit_balances set balance = balance - $2')) {
+      if (
+        normalizedSql.includes(
+          'update credit_balances set balance = balance - $2',
+        )
+      ) {
         const userId = params?.[0];
         const amount = Number(params?.[1] ?? 0);
         const existing = creditBalances.get(userId);
         const balance = (existing?.balance ?? 0) - amount;
         const now = new Date();
         creditBalances.set(userId, { userId, balance, updatedAt: now });
-        return { rows: [toDbCreditBalance({ userId, balance, updatedAt: now })] };
+        return {
+          rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
+        };
       }
 
       // INSERT/UPDATE credit_balances
-      if (normalizedSql.includes('insert into credit_balances') || normalizedSql.includes('on conflict (user_id) do update')) {
+      if (
+        normalizedSql.includes('insert into credit_balances') ||
+        normalizedSql.includes('on conflict (user_id) do update')
+      ) {
         const userId = params?.[0];
         const amount = Number(params?.[1] ?? 0);
         const existing = creditBalances.get(userId);
@@ -352,11 +371,17 @@ query(sql: string, params?: any[]) {
           balance,
           updatedAt: now,
         });
-        return { rows: [toDbCreditBalance({ userId, balance, updatedAt: now })] };
+        return {
+          rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
+        };
       }
 
       // SELECT queries for withSnapshot
-      if (normalizedSql.includes('select') && normalizedSql.includes('from users') && normalizedSql.includes('where email =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from users') &&
+        normalizedSql.includes('where email =')
+      ) {
         const email = params?.[0];
         for (const user of users.values()) {
           if (user.email === email) {
@@ -366,19 +391,31 @@ query(sql: string, params?: any[]) {
         return { rows: [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from users') && normalizedSql.includes('where id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from users') &&
+        normalizedSql.includes('where id =')
+      ) {
         const id = params?.[0];
         const user = users.get(id);
         return { rows: user ? [toDbUser(user)] : [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from api_keys') && normalizedSql.includes('where key_id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from api_keys') &&
+        normalizedSql.includes('where key_id =')
+      ) {
         const keyId = params?.[0];
         const apiKey = apiKeysByKeyId.get(keyId);
         return { rows: apiKey ? [toDbApiKey(apiKey)] : [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from api_keys') && normalizedSql.includes('where user_id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from api_keys') &&
+        normalizedSql.includes('where user_id =')
+      ) {
         const userId = params?.[0];
         const results: MockApiKey[] = [];
         for (const key of apiKeys.values()) {
@@ -390,13 +427,21 @@ query(sql: string, params?: any[]) {
         return { rows: results.map(toDbApiKey) };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from tiers') && normalizedSql.includes('where id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from tiers') &&
+        normalizedSql.includes('where id =')
+      ) {
         const id = params?.[0];
         const tier = tiers.get(id);
         return { rows: tier ? [toDbTier(tier)] : [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from credit_balances') && normalizedSql.includes('where user_id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from credit_balances') &&
+        normalizedSql.includes('where user_id =')
+      ) {
         const userId = params?.[0];
         const balance = creditBalances.get(userId);
         return { rows: balance ? [toDbCreditBalance(balance)] : [] };
@@ -411,35 +456,46 @@ query(sql: string, params?: any[]) {
         const userId = params?.[0];
         const referenceId = params?.[1];
         const match = (creditTransactions.get(userId) ?? []).find(
-          (transaction) => transaction.reason === 'api_call' && transaction.referenceId === referenceId
+          (transaction) =>
+            transaction.reason === 'api_call' &&
+            transaction.referenceId === referenceId,
         );
         return { rows: match ? [toDbCreditTransaction(match)] : [] };
       }
 
-      if (normalizedSql.includes('select') && normalizedSql.includes('from credit_transactions') && normalizedSql.includes('where user_id =')) {
+      if (
+        normalizedSql.includes('select') &&
+        normalizedSql.includes('from credit_transactions') &&
+        normalizedSql.includes('where user_id =')
+      ) {
         const userId = params?.[0];
         const limit = params?.[1] ?? 10;
         const transactions = creditTransactions.get(userId) ?? [];
-        return { rows: transactions.slice(0, limit).map(toDbCreditTransaction) };
+        return {
+          rows: transactions.slice(0, limit).map(toDbCreditTransaction),
+        };
       }
 
       return { rows: [] };
     },
-    release: () => {},
+    release: () => undefined,
   };
 
   return {
     connect: async () => mockClient,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-query: async (sql: string, params?: any[]) => mockClient.query(sql, params),
-    end: async () => {},
-    on: () => {},
+    query: async (sql: string, params?: any[]) => mockClient.query(sql, params),
+    end: () => Promise.resolve(),
+    on: () => undefined,
   };
 }
 
 test('PgServiceStore.createUser creates user with password hash', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
@@ -453,7 +509,10 @@ test('PgServiceStore.createUser creates user with password hash', async () => {
 
 test('PgServiceStore.createUser accepts a password-less Google account', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('google@example.com', null);
 
@@ -462,18 +521,29 @@ test('PgServiceStore.createUser accepts a password-less Google account', async (
 
 test('PgServiceStore.createUser gives new users the free tier', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
-  const user = await store.createUser('tier-test@example.com', 'hashed-password');
+  const user = await store.createUser(
+    'tier-test@example.com',
+    'hashed-password',
+  );
 
   assert.equal(user.tierId, 'free');
-  const found = await store.withSnapshot(async (reader) => reader.findUserById(user.id));
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findUserById(user.id),
+  );
   assert.equal(found?.tierId, 'free');
 });
 
 test('PgServiceStore.createUser creates unique users', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user1 = await store.createUser('user1@example.com', 'hash1');
   const user2 = await store.createUser('user2@example.com', 'hash2');
@@ -483,11 +553,16 @@ test('PgServiceStore.createUser creates unique users', async () => {
 
 test('PgServiceStore.withSnapshot provides reader access', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
-  const found = await store.withSnapshot(async (reader) => reader.findUserById(user.id));
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findUserById(user.id),
+  );
 
   assert.ok(found);
   assert.equal(found?.id, user.id);
@@ -496,7 +571,10 @@ test('PgServiceStore.withSnapshot provides reader access', async () => {
 
 test('PgServiceStore.createApiKey creates API key with all fields', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
   const apiKey = await store.createApiKey(
@@ -505,7 +583,7 @@ test('PgServiceStore.createApiKey creates API key with all fields', async () => 
     'live',
     'abcd',
     'keyhash',
-    null
+    null,
   );
 
   assert.ok(apiKey);
@@ -523,13 +601,27 @@ test('PgServiceStore.createApiKey creates API key with all fields', async () => 
 
 test('PgServiceStore.createApiKey stores and returns label and description', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
-  const user = await store.createUser('metadata@example.com', 'hashed-password');
-  const apiKey = await store.createApiKey(user.id, 'metakey123', 'test', 'wxyz', 'keyhash', null, {
-    label: 'Production',
-    description: 'Used by the checkout service',
-  });
+  const user = await store.createUser(
+    'metadata@example.com',
+    'hashed-password',
+  );
+  const apiKey = await store.createApiKey(
+    user.id,
+    'metakey123',
+    'test',
+    'wxyz',
+    'keyhash',
+    null,
+    {
+      label: 'Production',
+      description: 'Used by the checkout service',
+    },
+  );
 
   assert.equal(apiKey.label, 'Production');
   assert.equal(apiKey.description, 'Used by the checkout service');
@@ -537,10 +629,19 @@ test('PgServiceStore.createApiKey stores and returns label and description', asy
 
 test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enforces ownership', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
-  const owner = await store.createUser('owner-meta@example.com', 'hashed-password');
-  const other = await store.createUser('other-meta@example.com', 'hashed-password');
+  const owner = await store.createUser(
+    'owner-meta@example.com',
+    'hashed-password',
+  );
+  const other = await store.createUser(
+    'other-meta@example.com',
+    'hashed-password',
+  );
   const expiresAt = new Date('2027-01-01T00:00:00.000Z');
   const apiKey = await store.createApiKey(
     owner.id,
@@ -549,13 +650,17 @@ test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enfor
     '9999',
     'secret-hash',
     expiresAt,
-    { label: 'Initial', description: 'Original description' }
+    { label: 'Initial', description: 'Original description' },
   );
 
   // Label-only update preserves description and all non-metadata fields
-  const labelResult = await store.updateOwnedApiKeyMetadata(owner.id, apiKey.id, {
-    label: 'Renamed',
-  });
+  const labelResult = await store.updateOwnedApiKeyMetadata(
+    owner.id,
+    apiKey.id,
+    {
+      label: 'Renamed',
+    },
+  );
   assert.equal(labelResult.outcome, 'updated');
   assert.equal(labelResult.key.label, 'Renamed');
   assert.equal(labelResult.key.description, 'Original description');
@@ -563,7 +668,10 @@ test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enfor
   assert.equal(labelResult.key.keyHash, 'secret-hash');
   assert.equal(labelResult.key.isActive, true);
   assert.equal(labelResult.key.revokedAt, null);
-  assert.equal(labelResult.key.expiresAt?.toISOString(), expiresAt.toISOString());
+  assert.equal(
+    labelResult.key.expiresAt?.toISOString(),
+    expiresAt.toISOString(),
+  );
   assert.equal(labelResult.key.userId, owner.id);
 
   // Description-only clear preserves label
@@ -575,46 +683,70 @@ test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enfor
   assert.equal(clearDesc.key.description, null);
 
   // Updating both fields together
-  const bothResult = await store.updateOwnedApiKeyMetadata(owner.id, apiKey.id, {
-    label: null,
-    description: 'Updated notes',
-  });
+  const bothResult = await store.updateOwnedApiKeyMetadata(
+    owner.id,
+    apiKey.id,
+    {
+      label: null,
+      description: 'Updated notes',
+    },
+  );
   assert.equal(bothResult.outcome, 'updated');
   assert.equal(bothResult.key.label, null);
   assert.equal(bothResult.key.description, 'Updated notes');
 
   // Foreign user, missing UUID, and non-UUID all return not_found without mutating key
   assert.deepEqual(
-    await store.updateOwnedApiKeyMetadata(other.id, apiKey.id, { label: 'Hijack' }),
-    { outcome: 'not_found' }
+    await store.updateOwnedApiKeyMetadata(other.id, apiKey.id, {
+      label: 'Hijack',
+    }),
+    { outcome: 'not_found' },
   );
   assert.deepEqual(
-    await store.updateOwnedApiKeyMetadata(owner.id, crypto.randomUUID(), { label: 'Missing' }),
-    { outcome: 'not_found' }
+    await store.updateOwnedApiKeyMetadata(owner.id, crypto.randomUUID(), {
+      label: 'Missing',
+    }),
+    { outcome: 'not_found' },
   );
   assert.deepEqual(
-    await store.updateOwnedApiKeyMetadata(owner.id, 'not-a-uuid', { label: 'Invalid' }),
-    { outcome: 'not_found' }
+    await store.updateOwnedApiKeyMetadata(owner.id, 'not-a-uuid', {
+      label: 'Invalid',
+    }),
+    { outcome: 'not_found' },
   );
 
-  const persisted = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId('patchkey123'));
+  const persisted = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId('patchkey123'),
+  );
   assert.equal(persisted?.label, null);
   assert.equal(persisted?.description, 'Updated notes');
 });
 
 test('PgServiceStore.revokeApiKey marks key as revoked', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
-  const apiKey = await store.createApiKey(user.id, 'revoke-key', 'live', 'abcd', 'hash', null);
+  const apiKey = await store.createApiKey(
+    user.id,
+    'revoke-key',
+    'live',
+    'abcd',
+    'hash',
+    null,
+  );
 
   assert.equal(apiKey.isActive, true);
   assert.equal(apiKey.revokedAt, null);
 
   await store.revokeApiKey('revoke-key');
 
-  const revoked = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId('revoke-key'));
+  const revoked = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId('revoke-key'),
+  );
   assert.ok(revoked);
   assert.equal(revoked?.isActive, false);
   assert.ok(revoked?.revokedAt);
@@ -622,10 +754,18 @@ test('PgServiceStore.revokeApiKey marks key as revoked', async () => {
 
 test('PgServiceStore.createCreditTransaction creates transaction record', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
-  const txn = await store.createCreditTransaction(user.id, 1000, 'topup', 'payment-123');
+  const txn = await store.createCreditTransaction(
+    user.id,
+    1000,
+    'topup',
+    'payment-123',
+  );
 
   assert.ok(txn);
   assert.ok(txn.id);
@@ -637,19 +777,26 @@ test('PgServiceStore.createCreditTransaction creates transaction record', async 
 
 test('PgServiceStore.updateCreditBalance updates balance correctly', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
   // Initial balance should be 0
-  let balance = await store.withSnapshot(async (reader) => reader.findCreditBalanceByUserId(user.id));
+  let balance = await store.withSnapshot(async (reader) =>
+    reader.findCreditBalanceByUserId(user.id),
+  );
   assert.ok(balance === null || balance?.balance === 0);
 
   // Add credits
   await store.createCreditTransaction(user.id, 1000, 'topup', 'payment-123');
   await store.updateCreditBalance(user.id, 1000);
 
-  balance = await store.withSnapshot(async (reader) => reader.findCreditBalanceByUserId(user.id));
+  balance = await store.withSnapshot(async (reader) =>
+    reader.findCreditBalanceByUserId(user.id),
+  );
   assert.ok(balance);
   assert.equal(balance.balance, 1000);
 
@@ -657,25 +804,44 @@ test('PgServiceStore.updateCreditBalance updates balance correctly', async () =>
   await store.createCreditTransaction(user.id, -1, 'api_call', 'key-id');
   await store.updateCreditBalance(user.id, -1);
 
-  balance = await store.withSnapshot(async (reader) => reader.findCreditBalanceByUserId(user.id));
+  balance = await store.withSnapshot(async (reader) =>
+    reader.findCreditBalanceByUserId(user.id),
+  );
   assert.ok(balance);
   assert.equal(balance.balance, 999);
 });
 
 test('PgServiceStore.deductCreditsWithLedger charges once per request id', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
   const user = await store.createUser('meter@example.com', 'hashed-password');
   await store.updateCreditBalance(user.id, 10);
 
-  const key = await store.createApiKey(user.id, 'meterkey', 'live', 'abcd', 'hash', null);
-  const result = await store.deductCreditsWithLedger(user.id, 3, 'request-1', key.id);
+  const key = await store.createApiKey(
+    user.id,
+    'meterkey',
+    'live',
+    'abcd',
+    'hash',
+    null,
+  );
+  const result = await store.deductCreditsWithLedger(
+    user.id,
+    3,
+    'request-1',
+    key.id,
+  );
 
   assert.deepEqual(result, { newBalance: 7, duplicate: false });
-  const balance = await store.withSnapshot((reader) => reader.getCreditBalance(user.id));
+  const balance = await store.withSnapshot((reader) =>
+    reader.getCreditBalance(user.id),
+  );
   assert.equal(balance?.balance, 7);
-  const transactions = await store.withSnapshot(
-    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  const transactions = await store.withSnapshot((reader) =>
+    reader.findCreditTransactionsByUserId(user.id, 10),
   );
   assert.equal(transactions.length, 1);
   assert.equal(transactions[0]?.amount, -3);
@@ -683,45 +849,64 @@ test('PgServiceStore.deductCreditsWithLedger charges once per request id', async
   assert.equal(transactions[0]?.referenceId, 'request-1');
   assert.equal(transactions[0]?.apiKeyId, key.id);
 
-  const replay = await store.deductCreditsWithLedger(user.id, 3, 'request-1', key.id);
+  const replay = await store.deductCreditsWithLedger(
+    user.id,
+    3,
+    'request-1',
+    key.id,
+  );
   assert.deepEqual(replay, { newBalance: 7, duplicate: true });
-  const replayedTransactions = await store.withSnapshot(
-    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  const replayedTransactions = await store.withSnapshot((reader) =>
+    reader.findCreditTransactionsByUserId(user.id, 10),
   );
   assert.equal(replayedTransactions.length, 1);
 });
 
 test('PgServiceStore.deductCreditsWithLedger refuses to overdraw the balance', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
-  const user = await store.createUser('meter-overdraw@example.com', 'hashed-password');
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
+  const user = await store.createUser(
+    'meter-overdraw@example.com',
+    'hashed-password',
+  );
   await store.updateCreditBalance(user.id, 2);
 
   await assert.rejects(
     () => store.deductCreditsWithLedger(user.id, 3, 'request-2', null),
-    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS'
+    (error: unknown) =>
+      error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
   );
 
-  const balance = await store.withSnapshot((reader) => reader.getCreditBalance(user.id));
+  const balance = await store.withSnapshot((reader) =>
+    reader.getCreditBalance(user.id),
+  );
   assert.equal(balance?.balance, 2);
-  const transactions = await store.withSnapshot(
-    (reader) => reader.findCreditTransactionsByUserId(user.id, 10)
+  const transactions = await store.withSnapshot((reader) =>
+    reader.findCreditTransactionsByUserId(user.id, 10),
   );
   assert.deepEqual(transactions, []);
 });
 
 test('PgServiceStore.findApiKeysByUserId returns keys ordered by created_at desc', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
   await store.createApiKey(user.id, 'key1', 'live', 'aaaa', 'hash1', null);
   // Small delay to ensure different timestamps
-  await new Promise(r => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 10));
   await store.createApiKey(user.id, 'key2', 'test', 'bbbb', 'hash2', null);
 
-  const keys = await store.withSnapshot(async (reader) => reader.findApiKeysByUserId(user.id));
+  const keys = await store.withSnapshot(async (reader) =>
+    reader.findApiKeysByUserId(user.id),
+  );
 
   assert.equal(keys.length, 2);
   assert.ok(keys[0]);
@@ -732,7 +917,10 @@ test('PgServiceStore.findApiKeysByUserId returns keys ordered by created_at desc
 
 test('PgServiceStore.withSnapshot propagates HttpError', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(mockPool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(
+    mockPool as unknown as Pool,
+    createMockLogger(),
+  );
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
@@ -750,7 +938,9 @@ test('PgServiceStore.withSnapshot propagates HttpError', async () => {
   }
 
   // User should still exist (error propagated, transaction rolled back)
-  const found = await store.withSnapshot(async (reader) => reader.findUserById(user.id));
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findUserById(user.id),
+  );
   assert.ok(found);
   assert.ok(found!.id);
 });

@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import type pg from 'pg';
 
 import {
+  cleanupExpiredAuthRows,
   SESSION_CLEANUP_BATCH,
   SESSION_CLEANUP_INTERVAL_MS,
-  cleanupExpiredAuthRows,
   startSessionCleanup,
 } from '../../../src/auth/cleanup.ts';
 import type { Logger } from '../../../src/logger/types.ts';
@@ -15,7 +15,10 @@ interface Query {
   params: unknown[] | undefined;
 }
 
-function fakePool(failOn: string | null = null): { pool: pg.Pool; queries: Query[] } {
+function fakePool(failOn: string | null = null): {
+  pool: pg.Pool;
+  queries: Query[];
+} {
   const queries: Query[] = [];
   const client = {
     async query(sql: string, params?: unknown[]) {
@@ -25,7 +28,9 @@ function fakePool(failOn: string | null = null): { pool: pg.Pool; queries: Query
       }
       return { rows: [], rowCount: 0 };
     },
-    release() {},
+    release() {
+      return undefined;
+    },
   };
   const pool = {
     async connect() {
@@ -43,7 +48,10 @@ test('cleanup deletes expired sessions, contexts, and attempts in one locked bat
   const sql = queries.map((query) => query.sql).join('\n');
   assert.match(sql, /BEGIN/);
   assert.match(sql, /DELETE FROM user_sessions/);
-  assert.match(sql, /LEAST\(idle_expires_at, absolute_expires_at, revoked_at\)/);
+  assert.match(
+    sql,
+    /LEAST\(idle_expires_at, absolute_expires_at, revoked_at\)/,
+  );
   assert.match(sql, /interval '30 days'/);
   assert.match(sql, /DELETE FROM pre_auth_contexts/);
   assert.match(sql, /DELETE FROM google_attempts/);
@@ -56,9 +64,18 @@ test('cleanup deletes expired sessions, contexts, and attempts in one locked bat
 
 test('a cleanup failure rolls back and the timer logs session_cleanup_failed', async () => {
   const { pool, queries } = fakePool('google_attempts');
-  await assert.rejects(() => cleanupExpiredAuthRows(pool), /cleanup query failed/);
-  assert.equal(queries.some((query) => query.sql === 'ROLLBACK'), true);
-  assert.equal(queries.some((query) => query.sql === 'COMMIT'), false);
+  await assert.rejects(
+    () => cleanupExpiredAuthRows(pool),
+    /cleanup query failed/,
+  );
+  assert.equal(
+    queries.some((query) => query.sql === 'ROLLBACK'),
+    true,
+  );
+  assert.equal(
+    queries.some((query) => query.sql === 'COMMIT'),
+    false,
+  );
 
   const events: string[] = [];
   const logger = {

@@ -31,7 +31,10 @@ export class CredentialWriteLimiter {
   private readonly redis: RedisInstance;
   private readonly options: Required<CredentialWriteLimiterOptions>;
 
-  constructor(redis: RedisInstance, options: CredentialWriteLimiterOptions = {}) {
+  constructor(
+    redis: RedisInstance,
+    options: CredentialWriteLimiterOptions = {},
+  ) {
     this.redis = redis;
     this.options = {
       limit: options.limit ?? CREDENTIAL_WRITE_LIMIT,
@@ -49,31 +52,41 @@ export class CredentialWriteLimiter {
           1,
           credentialWriteKey(ip),
           String(this.options.windowMs),
-          String(this.options.limit)
+          String(this.options.limit),
         ),
-        this.options.timeoutMs
+        this.options.timeoutMs,
       );
     } catch {
       throw new HttpError(
         503,
         'SERVICE_UNAVAILABLE',
-        'Credential changes are temporarily unavailable.'
+        'Credential changes are temporarily unavailable.',
       );
     }
 
     if (result !== 1) {
-      throw new HttpError(429, 'RATE_LIMIT_EXCEEDED', 'Too many credential-write attempts.');
+      throw new HttpError(
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Too many credential-write attempts.',
+      );
     }
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Redis command timed out')), timeoutMs);
+        timer = setTimeout(
+          () => reject(new Error('Redis command timed out')),
+          timeoutMs,
+        );
       }),
     ]);
   } finally {

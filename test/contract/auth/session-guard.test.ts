@@ -3,14 +3,18 @@ import { after, before, test } from 'node:test';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 import { csrfProof } from '../../../src/auth/csrf.ts';
-import { createTestAuthConfig } from '../../fixtures/config.ts';
-import type { ResolvedSession, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ResolvedSession,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { createCsrfGuard } from '../../../src/http/csrf-middleware.ts';
 import { errorBody, mapError } from '../../../src/http/errors.ts';
 import {
   createSessionGuard,
   type SessionGuard,
 } from '../../../src/http/session-middleware.ts';
+import { createTestAuthConfig } from '../../fixtures/config.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -77,8 +81,13 @@ before(async () => {
   }));
   app.post(
     '/mutate',
-    { preHandler: [guard.required, async (request) => csrf.sessionMutation(request)] },
-    async (request) => ({ ok: true, sessionId: request.auth?.session.id })
+    {
+      preHandler: [
+        guard.required,
+        async (request) => csrf.sessionMutation(request),
+      ],
+    },
+    async (request) => ({ ok: true, sessionId: request.auth?.session.id }),
   );
   app.post('/context-mutate', async (request) => {
     csrf.origin(request);
@@ -104,7 +113,10 @@ test('a valid cookie resolves the session for handlers', async () => {
     headers: { cookie: sessionCookie() },
   });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), { userId: 'user-1', sessionId: 'session-1' });
+  assert.deepEqual(response.json(), {
+    userId: 'user-1',
+    sessionId: 'session-1',
+  });
 });
 
 test('missing, stale, expired, and duplicate cookies are 401', async () => {
@@ -117,14 +129,21 @@ test('missing, stale, expired, and duplicate cookies are 401', async () => {
   ];
 
   for (const headers of cases) {
-    const response = await app.inject({ method: 'GET', url: '/protected', headers });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/protected',
+      headers,
+    });
     assert.equal(response.statusCode, 401, JSON.stringify(headers));
     const body = response.json();
     assert.equal(body.error.code, 'UNAUTHORIZED');
     assert.equal(body.error.message, 'Authentication required');
     assert.ok(body.requestId);
     if (headers.cookie) {
-      assert.match(String(response.headers['set-cookie']), /scrapy-session-local=;/);
+      assert.match(
+        String(response.headers['set-cookie']),
+        /scrapy-session-local=;/,
+      );
     } else {
       assert.equal(response.headers['set-cookie'], undefined);
     }
@@ -163,7 +182,12 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     'x-csrf-token': proof,
   };
 
-  const ok = await app.inject({ method: 'POST', url: '/mutate', headers: base, payload: '{}' });
+  const ok = await app.inject({
+    method: 'POST',
+    url: '/mutate',
+    headers: base,
+    payload: '{}',
+  });
   assert.equal(ok.statusCode, 200);
   assert.deepEqual(ok.json(), { ok: true, sessionId: 'session-1' });
 

@@ -36,7 +36,10 @@ test('verifyPassword returns false for wrong, empty, and malformed hashes', asyn
   assert.equal(await verifyPassword('wrong-password', hash), false);
   assert.equal(await verifyPassword('', hash), false);
   assert.equal(await verifyPassword('correct-password', ''), false);
-  assert.equal(await verifyPassword('correct-password', 'not-a-valid-hash'), false);
+  assert.equal(
+    await verifyPassword('correct-password', 'not-a-valid-hash'),
+    false,
+  );
 });
 
 test('verifyPassword uses a dummy hash for a missing account and returns false', async () => {

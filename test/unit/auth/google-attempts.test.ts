@@ -9,7 +9,10 @@ import {
   GoogleAttemptService,
   type GoogleAttemptStore,
 } from '../../../src/auth/google-attempts.ts';
-import { digestSessionSecret, generateSessionSecret } from '../../../src/auth/session.ts';
+import {
+  digestSessionSecret,
+  generateSessionSecret,
+} from '../../../src/auth/session.ts';
 import type {
   ClaimGoogleAttemptOutcome,
   ConsumeGoogleCompletionOutcome,
@@ -26,7 +29,7 @@ const OTHER_KEY = Buffer.alloc(32, 10);
 async function expectHttpError(
   fn: () => Promise<unknown> | unknown,
   statusCode: number,
-  code: string
+  code: string,
 ): Promise<HttpError> {
   let caught: unknown;
   try {
@@ -34,7 +37,10 @@ async function expectHttpError(
   } catch (error) {
     caught = error;
   }
-  assert.ok(caught instanceof HttpError, `Expected HttpError, got ${String(caught)}`);
+  assert.ok(
+    caught instanceof HttpError,
+    `Expected HttpError, got ${String(caught)}`,
+  );
   assert.equal(caught.statusCode, statusCode);
   assert.equal(caught.code, code);
   return caught;
@@ -52,12 +58,12 @@ test('B18: PKCE verifier encryption binds AES-256-GCM AAD to stateDigest and fai
   await expectHttpError(
     () => decryptPkceVerifier(encrypted, otherStateDigest, FLOW_KEY),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
   await expectHttpError(
     () => decryptPkceVerifier(encrypted, stateDigest, OTHER_KEY),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
 
   const raw = Buffer.from(encrypted, 'base64url');
@@ -65,12 +71,12 @@ test('B18: PKCE verifier encryption binds AES-256-GCM AAD to stateDigest and fai
   await expectHttpError(
     () => decryptPkceVerifier(raw.toString('base64url'), stateDigest, FLOW_KEY),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
   await expectHttpError(
     () => decryptPkceVerifier('short', stateDigest, FLOW_KEY),
     503,
-    'SERVICE_UNAVAILABLE'
+    'SERVICE_UNAVAILABLE',
   );
 });
 
@@ -105,7 +111,9 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
       consumeCalls += 1;
       return consumeOutcome;
     },
-    async deleteGoogleAttempt() {},
+    deleteGoogleAttempt() {
+      return Promise.resolve();
+    },
   };
 
   const service = new GoogleAttemptService(store, FLOW_KEY, () => NOW);
@@ -117,23 +125,39 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
   assert.match(started.state, /^[A-Za-z0-9_-]{43}$/);
   assert.match(started.nonce, /^[A-Za-z0-9_-]{43}$/);
   assert.match(started.codeVerifier, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(new Set([started.state, started.nonce, started.codeVerifier]).size, 3);
+  assert.equal(
+    new Set([started.state, started.nonce, started.codeVerifier]).size,
+    3,
+  );
   assert.equal(started.stateDigest, digestSessionSecret(started.state));
   assert.equal(createdInputs[0]?.stateDigest, started.stateDigest);
-  assert.equal(createdInputs[0]?.encryptedVerifier.includes(started.codeVerifier), false);
   assert.equal(
-    decryptPkceVerifier(createdInputs[0]!.encryptedVerifier, started.stateDigest, FLOW_KEY),
-    started.codeVerifier
+    createdInputs[0]?.encryptedVerifier.includes(started.codeVerifier),
+    false,
+  );
+  assert.equal(
+    decryptPkceVerifier(
+      createdInputs[0]!.encryptedVerifier,
+      started.stateDigest,
+      FLOW_KEY,
+    ),
+    started.codeVerifier,
   );
 
   // Malformed state/completion tokens skip DB calls.
   assert.deepEqual(
-    await service.claimAttempt('bad-state', { kind: 'sign_in', contextDigest: 'ctx-digest' }),
-    { outcome: 'invalid' }
+    await service.claimAttempt('bad-state', {
+      kind: 'sign_in',
+      contextDigest: 'ctx-digest',
+    }),
+    { outcome: 'invalid' },
   );
   assert.deepEqual(
-    await service.consumeCompletion('bad-completion', { kind: 'sign_in', contextDigest: 'ctx-digest' }),
-    { outcome: 'invalid' }
+    await service.consumeCompletion('bad-completion', {
+      kind: 'sign_in',
+      contextDigest: 'ctx-digest',
+    }),
+    { outcome: 'invalid' },
   );
   assert.equal(claimCalls, 0);
   assert.equal(consumeCalls, 0);
@@ -163,9 +187,10 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
   ] as const) {
     createOutcome = outcome;
     await expectHttpError(
-      () => service.startAttempt({ kind: 'sign_in', contextDigest: 'ctx-digest' }),
+      () =>
+        service.startAttempt({ kind: 'sign_in', contextDigest: 'ctx-digest' }),
       status,
-      code
+      code,
     );
   }
 
@@ -180,7 +205,7 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
       },
       observeLink: true,
     }),
-    null
+    null,
   );
 
   consumeOutcome = {

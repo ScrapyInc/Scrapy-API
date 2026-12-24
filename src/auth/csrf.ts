@@ -15,7 +15,11 @@ export function csrfProof(secret: string, kind: CsrfKind): string {
     .digest('base64url');
 }
 
-export function verifyCsrfProof(secret: string, kind: CsrfKind, proof: string | null): boolean {
+export function verifyCsrfProof(
+  secret: string,
+  kind: CsrfKind,
+  proof: string | null,
+): boolean {
   if (!isSessionSecret(secret)) return false;
   if (proof === null || !CSRF_PROOF_PATTERN.test(proof)) return false;
 
@@ -30,7 +34,11 @@ export function readCsrfProof(request: FastifyRequest): string | null {
   return typeof header === 'string' ? header : null;
 }
 
-export function assertCsrfProof(secret: string, kind: CsrfKind, proof: string | null): void {
+export function assertCsrfProof(
+  secret: string,
+  kind: CsrfKind,
+  proof: string | null,
+): void {
   if (!verifyCsrfProof(secret, kind, proof)) {
     throw new HttpError(403, 'FORBIDDEN', 'Invalid CSRF proof');
   }

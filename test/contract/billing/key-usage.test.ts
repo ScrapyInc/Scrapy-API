@@ -46,7 +46,7 @@ async function createKey(
   user: User,
   type: ApiKey['keyType'],
   label: string | null,
-  expiresAt: Date | null = null
+  expiresAt: Date | null = null,
 ): Promise<ApiKey> {
   return store.createApiKey(
     user.id,
@@ -66,7 +66,12 @@ before(async () => {
   otherCookie = await sessionCookie(other);
   liveKey = await createKey(owner, 'live', 'Production scraper');
   revokedKey = await createKey(owner, 'live', 'Old key');
-  expiredKey = await createKey(owner, 'test', null, new Date('2026-03-15T12:00:00.000Z'));
+  expiredKey = await createKey(
+    owner,
+    'test',
+    null,
+    new Date('2026-03-15T12:00:00.000Z'),
+  );
   otherKey = await createKey(other, 'live', 'Other account');
 
   await pool.query(
@@ -103,7 +108,16 @@ before(async () => {
        ($1, $2, 100, 'topup', $3, 'topup-with-key'),
        ($7, $8, -17, 'api_call', $3, 'other-key'),
        ($7, $2, -50, 'api_call', $3, 'other-user-same-key')`,
-    [owner.id, liveKey.id, start, asOf, revokedKey.id, expiredKey.keyId, other.id, otherKey.id],
+    [
+      owner.id,
+      liveKey.id,
+      start,
+      asOf,
+      revokedKey.id,
+      expiredKey.keyId,
+      other.id,
+      otherKey.id,
+    ],
   );
 });
 
@@ -173,8 +187,15 @@ test('key usage includes zero-call, expired and revoked keys and scopes usage to
   });
   assert.equal(otherResponse.statusCode, 200);
   assert.deepEqual(
-    otherResponse.json<{ keys: Array<{ id: string; calls_count: number; credits_used: number }> }>()
-      .keys.map(({ id, calls_count, credits_used }) => [id, calls_count, credits_used]),
+    otherResponse
+      .json<{
+        keys: Array<{ id: string; calls_count: number; credits_used: number }>;
+      }>()
+      .keys.map(({ id, calls_count, credits_used }) => [
+        id,
+        calls_count,
+        credits_used,
+      ]),
     [[otherKey.id, 1, 17]],
   );
 });
@@ -213,14 +234,16 @@ test('transaction history retains its response shape for attributed deductions',
   assert.deepEqual(response.json(), {
     period: '30d',
     as_of: asOf,
-    transactions: [{
-      id: recentTransactionId,
-      amount: -5,
-      amount_cents: null,
-      reason: 'api_call',
-      reference_id: 'recent',
-      created_at: recent,
-    }],
+    transactions: [
+      {
+        id: recentTransactionId,
+        amount: -5,
+        amount_cents: null,
+        reason: 'api_call',
+        reference_id: 'recent',
+        created_at: recent,
+      },
+    ],
     limit: 1,
     offset: 0,
     total: 5,

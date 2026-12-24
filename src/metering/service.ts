@@ -1,11 +1,11 @@
 import type { RedisInstance } from '../db/redis.ts';
 import type { Tier } from '../db/service/types.ts';
 import {
+  type CounterValues,
   getNextDailyReset,
   getNextMonthlyReset,
   getSecondsUntilReset,
   incrementCounters,
-  type CounterValues,
 } from './redis-counters.ts';
 
 export type MeteringErrorCode = 'TIER_CAP_EXCEEDED' | 'INSUFFICIENT_CREDITS';
@@ -32,7 +32,11 @@ export interface CounterCheckConfig {
 }
 
 export function calculateCost(endpoint: string, tier: Tier): number {
-  if (endpoint === '/v1/search' || endpoint === '/v1/chains' || endpoint.startsWith('/v1/refreshes')) {
+  if (
+    endpoint === '/v1/search' ||
+    endpoint === '/v1/chains' ||
+    endpoint.startsWith('/v1/refreshes')
+  ) {
     return tier.creditPerSearch;
   }
   return 0;
@@ -44,7 +48,10 @@ export function getResetAt(tier: Tier, date: Date = new Date()): Date {
     : getNextMonthlyReset(date);
 }
 
-export function getTierCapRemaining(counters: CounterValues, tier: Tier): number {
+export function getTierCapRemaining(
+  counters: CounterValues,
+  tier: Tier,
+): number {
   if (tier.dailySearchCap !== null) {
     return Math.max(0, tier.dailySearchCap - counters.dailyCount);
   }
@@ -58,8 +65,12 @@ export function isTierCapExceeded(
   dailyCount: number,
   monthlyCount: number,
   tier: Tier,
-  date: Date = new Date()
-): { exceeded: boolean; capType: 'daily' | 'monthly' | null; retryAfterSeconds: number } {
+  date: Date = new Date(),
+): {
+  exceeded: boolean;
+  capType: 'daily' | 'monthly' | null;
+  retryAfterSeconds: number;
+} {
   if (tier.dailySearchCap !== null && dailyCount > tier.dailySearchCap) {
     return {
       exceeded: true,
@@ -81,19 +92,33 @@ export function isCreditSufficient(balance: number, cost: number): boolean {
   return balance >= cost;
 }
 
-export async function checkAndIncrementCounters(config: CounterCheckConfig): Promise<CounterCheckResult> {
+export async function checkAndIncrementCounters(
+  config: CounterCheckConfig,
+): Promise<CounterCheckResult> {
   const now = config.now?.() ?? new Date();
-  const counters = await incrementCounters(config.redis, config.userId, config.tier, now);
-  const cap = isTierCapExceeded(counters.dailyCount, counters.monthlyCount, config.tier, now);
-  const tierCapRemaining = cap.exceeded ? 0 : getTierCapRemaining(counters, config.tier);
+  const counters = await incrementCounters(
+    config.redis,
+    config.userId,
+    config.tier,
+    now,
+  );
+  const cap = isTierCapExceeded(
+    counters.dailyCount,
+    counters.monthlyCount,
+    config.tier,
+    now,
+  );
+  const tierCapRemaining = cap.exceeded
+    ? 0
+    : getTierCapRemaining(counters, config.tier);
 
   return {
     allowed: !cap.exceeded,
     ...(cap.exceeded
       ? {
-        errorCode: 'TIER_CAP_EXCEEDED' as const,
-        retryAfterSeconds: cap.retryAfterSeconds,
-      }
+          errorCode: 'TIER_CAP_EXCEEDED' as const,
+          retryAfterSeconds: cap.retryAfterSeconds,
+        }
       : {}),
     tierCapRemaining,
     tierResetAt: getResetAt(config.tier, now).toISOString(),
@@ -103,7 +128,11 @@ export async function checkAndIncrementCounters(config: CounterCheckConfig): Pro
 
 export function checkCredits(balance: number, cost: number): CreditCheckResult {
   if (!isCreditSufficient(balance, cost)) {
-    return { allowed: false, creditsRemaining: 0, errorCode: 'INSUFFICIENT_CREDITS' };
+    return {
+      allowed: false,
+      creditsRemaining: 0,
+      errorCode: 'INSUFFICIENT_CREDITS',
+    };
   }
   return { allowed: true, creditsRemaining: balance - cost };
 }

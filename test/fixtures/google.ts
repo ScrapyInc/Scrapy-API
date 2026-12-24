@@ -2,18 +2,20 @@ import {
   createLocalJWKSet,
   exportJWK,
   generateKeyPair,
-  SignJWT,
   type JWTPayload,
   type JWTVerifyGetKey,
+  SignJWT,
 } from 'jose';
 
-export type GoogleSigningKey = Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
+export type GoogleSigningKey = Awaited<
+  ReturnType<typeof generateKeyPair>
+>['privateKey'];
 
 export interface GoogleTestAuthority {
   jwks: JWTVerifyGetKey;
   signIdToken: (
     claims: JWTPayload,
-    options?: { alg?: string; kid?: string; privateKey?: GoogleSigningKey }
+    options?: { alg?: string; kid?: string; privateKey?: GoogleSigningKey },
   ) => Promise<string>;
   signWrongKeyIdToken: (claims: JWTPayload) => Promise<string>;
 }
@@ -31,7 +33,7 @@ export async function createGoogleTestAuthority(): Promise<GoogleTestAuthority> 
 
   async function signIdToken(
     claims: JWTPayload,
-    options: { alg?: string; kid?: string; privateKey?: GoogleSigningKey } = {}
+    options: { alg?: string; kid?: string; privateKey?: GoogleSigningKey } = {},
   ): Promise<string> {
     const alg = options.alg ?? 'RS256';
     const header: { alg: string; typ: string; kid?: string } = {
@@ -45,7 +47,10 @@ export async function createGoogleTestAuthority(): Promise<GoogleTestAuthority> 
   }
 
   async function signWrongKeyIdToken(claims: JWTPayload): Promise<string> {
-    return signIdToken(claims, { privateKey: otherPair.privateKey, kid: 'other-key' });
+    return signIdToken(claims, {
+      privateKey: otherPair.privateKey,
+      kid: 'other-key',
+    });
   }
 
   return {
@@ -55,7 +60,10 @@ export async function createGoogleTestAuthority(): Promise<GoogleTestAuthority> 
   };
 }
 
-export function createJsonFetchResponse(status: number, body: unknown): Response {
+export function createJsonFetchResponse(
+  status: number,
+  body: unknown,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json' },

@@ -1,8 +1,16 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import { clearSessionCookie, readSessionSecret, sessionCookieName } from '../auth/session-http.ts';
+import {
+  clearSessionCookie,
+  readSessionSecret,
+  sessionCookieName,
+} from '../auth/session-http.ts';
 import type { AuthConfig } from '../config.ts';
-import type { ResolvedSession, User, UserSession } from '../db/service/types.ts';
+import type {
+  ResolvedSession,
+  User,
+  UserSession,
+} from '../db/service/types.ts';
 import { HttpError } from './errors.ts';
 import { appendSetCookie } from './set-cookie.ts';
 
@@ -26,7 +34,10 @@ declare module 'fastify' {
   }
 }
 
-export function hasRequestCookie(request: FastifyRequest, name: string): boolean {
+export function hasRequestCookie(
+  request: FastifyRequest,
+  name: string,
+): boolean {
   const header = request.headers.cookie;
   if (typeof header !== 'string') return false;
   return header.split(';').some((part) => {
@@ -43,10 +54,11 @@ export function createSessionGuard(deps: {
   async function resolve(
     request: FastifyRequest,
     reply: FastifyReply,
-    required: boolean
+    required: boolean,
   ): Promise<void> {
     const secret = readSessionSecret(request, deps.config);
-    const resolved = secret === null ? null : await deps.resolver.resolve(secret);
+    const resolved =
+      secret === null ? null : await deps.resolver.resolve(secret);
 
     if (resolved) {
       request.auth = { user: resolved.user, session: resolved.session };
@@ -73,7 +85,11 @@ export function assertSessionId(request: FastifyRequest): void {
   if (expected === undefined) return;
 
   const current = request.auth?.session.id;
-  if (typeof expected !== 'string' || current === undefined || expected !== current) {
+  if (
+    typeof expected !== 'string' ||
+    current === undefined ||
+    expected !== current
+  ) {
     throw new HttpError(401, 'UNAUTHORIZED', 'Session changed');
   }
 }

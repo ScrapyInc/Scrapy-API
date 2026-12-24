@@ -22,7 +22,9 @@ function redactValue(value: unknown, depth: number): unknown {
       name: value.name,
       message: scrubText(value.message),
       ...(typeof code === 'string' ? { code } : {}),
-      ...(value.cause !== undefined ? { cause: redactValue(value.cause, depth + 1) } : {}),
+      ...(value.cause !== undefined
+        ? { cause: redactValue(value.cause, depth + 1) }
+        : {}),
     };
   }
   if (Array.isArray(value)) {
@@ -32,7 +34,9 @@ function redactValue(value: unknown, depth: number): unknown {
     const output: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
       if (key === 'q' || key === 'query') continue;
-      output[key] = SENSITIVE_KEY.test(key) ? '[redacted]' : redactValue(entry, depth + 1);
+      output[key] = SENSITIVE_KEY.test(key)
+        ? '[redacted]'
+        : redactValue(entry, depth + 1);
     }
     return output;
   }

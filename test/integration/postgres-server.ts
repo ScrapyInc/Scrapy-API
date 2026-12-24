@@ -16,12 +16,28 @@ export async function localTestDatabase(): Promise<string> {
   rmSync(DIR, { recursive: true, force: true });
   mkdirSync(DIR, { recursive: true });
   const data = path.join(DIR, 'data');
-  await run(path.join(BIN, 'initdb.exe'), ['-D', data, '-U', 'postgres', '-A', 'trust', '--encoding=UTF8', '--locale=C']);
-  writeFileSync(path.join(data, 'pg_hba.conf'), 'local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n');
+  await run(path.join(BIN, 'initdb.exe'), [
+    '-D',
+    data,
+    '-U',
+    'postgres',
+    '-A',
+    'trust',
+    '--encoding=UTF8',
+    '--locale=C',
+  ]);
+  writeFileSync(
+    path.join(data, 'pg_hba.conf'),
+    'local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n',
+  );
   const log = path.join(DIR, 'server.log');
-  server = spawn(path.join(BIN, 'postgres.exe'), ['-D', data, '-p', String(PORT), '-h', '127.0.0.1'], {
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  server = spawn(
+    path.join(BIN, 'postgres.exe'),
+    ['-D', data, '-p', String(PORT), '-h', '127.0.0.1'],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   const stderr: Buffer[] = [];
   server.stderr?.on('data', (chunk: Buffer) => {
     stderr.push(chunk);
@@ -29,7 +45,16 @@ export async function localTestDatabase(): Promise<string> {
   });
   const databaseUrl = `postgresql://postgres@127.0.0.1:${PORT}/postgres`;
   await waitFor(databaseUrl);
-  await run(path.join(BIN, 'psql.exe'), ['-h', '127.0.0.1', '-p', String(PORT), '-U', 'postgres', '-c', 'CREATE DATABASE supermarket_api_test']);
+  await run(path.join(BIN, 'psql.exe'), [
+    '-h',
+    '127.0.0.1',
+    '-p',
+    String(PORT),
+    '-U',
+    'postgres',
+    '-c',
+    'CREATE DATABASE supermarket_api_test',
+  ]);
   url = `postgresql://postgres@127.0.0.1:${PORT}/supermarket_api_test`;
   return url;
 }

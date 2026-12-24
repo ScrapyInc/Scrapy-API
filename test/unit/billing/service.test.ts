@@ -70,14 +70,19 @@ interface HarnessOptions {
 
 function createHarness(options: HarnessOptions = {}) {
   const applied: AppliedCall[] = [];
-  const references = new Map<string, { amount: number; amountCents: number | null }>();
+  const references = new Map<
+    string,
+    { amount: number; amountCents: number | null }
+  >();
   const balances = new Map<string, number>();
   if (options.initialBalance !== undefined) {
     balances.set(USER.id, options.initialBalance);
   }
 
   const store = {
-    withSnapshot: async <T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T> => {
+    withSnapshot: async <T>(
+      fn: (reader: ServiceReader) => Promise<T>,
+    ): Promise<T> => {
       const reader = {
         findAllTiers: async (): Promise<Tier[]> => TIERS,
         findUserById: async (id: string): Promise<User | null> =>
@@ -90,20 +95,27 @@ function createHarness(options: HarnessOptions = {}) {
       amount: number,
       reason: CreditTransactionReason,
       referenceId: string | null,
-      amountCents: number | null = null
+      amountCents: number | null = null,
     ): Promise<CreditMutationResult> => {
       if (referenceId !== null) {
         const key = `${userId}:${reason}:${referenceId}`;
         const existing = references.get(key);
         if (existing) {
-          if (existing.amount !== amount || existing.amountCents !== amountCents) {
+          if (
+            existing.amount !== amount ||
+            existing.amountCents !== amountCents
+          ) {
             throw new HttpError(
               409,
               'PAYMENT_REFERENCE_CONFLICT',
-              'Reference was already used for a different purchase'
+              'Reference was already used for a different purchase',
             );
           }
-          throw new HttpError(409, 'DUPLICATE_TRANSACTION', 'This transaction was already applied');
+          throw new HttpError(
+            409,
+            'DUPLICATE_TRANSACTION',
+            'This transaction was already applied',
+          );
         }
         references.set(key, { amount, amountCents });
       }
@@ -154,7 +166,7 @@ test('getTiers returns the database tier catalog with caps intact', async () => 
       ['free', 100, null],
       ['paid_starter', 10000, null],
       ['paid_pro', null, null],
-    ]
+    ],
   );
   assert.ok(tiers.every((tier) => tier.creditPerSearch === 1));
 });
@@ -163,7 +175,10 @@ test('topUpCredits adds the pack credits to the current balance', async () => {
   const { store, balances } = createHarness({ initialBalance: 500 });
   const service = createBillingService(store);
 
-  const result = await service.topUpCredits({ userId: USER.id, packId: 'pack_10usd' });
+  const result = await service.topUpCredits({
+    userId: USER.id,
+    packId: 'pack_10usd',
+  });
 
   assert.deepEqual(result, {
     developer_id: USER.id,
@@ -225,7 +240,7 @@ test('topUpCredits rejects an unknown pack without touching the store', async ()
 
   await assert.rejects(
     () => service.topUpCredits({ userId: USER.id, packId: 'pack_999usd' }),
-    expectHttpError(400, 'INVALID_PACK')
+    expectHttpError(400, 'INVALID_PACK'),
   );
   assert.equal(applied.length, 0);
 });
@@ -235,8 +250,13 @@ test('topUpCredits rejects credits that do not match the pack', async () => {
   const service = createBillingService(store);
 
   await assert.rejects(
-    () => service.topUpCredits({ userId: USER.id, packId: 'pack_10usd', credits: 99999 }),
-    expectHttpError(400, 'INVALID_CREDITS')
+    () =>
+      service.topUpCredits({
+        userId: USER.id,
+        packId: 'pack_10usd',
+        credits: 99999,
+      }),
+    expectHttpError(400, 'INVALID_CREDITS'),
   );
   assert.equal(applied.length, 0);
 });
@@ -246,12 +266,22 @@ test('topUpCredits rejects zero or negative credits', async () => {
   const service = createBillingService(store);
 
   await assert.rejects(
-    () => service.topUpCredits({ userId: USER.id, packId: 'pack_10usd', credits: 0 }),
-    expectHttpError(400, 'INVALID_CREDITS')
+    () =>
+      service.topUpCredits({
+        userId: USER.id,
+        packId: 'pack_10usd',
+        credits: 0,
+      }),
+    expectHttpError(400, 'INVALID_CREDITS'),
   );
   await assert.rejects(
-    () => service.topUpCredits({ userId: USER.id, packId: 'pack_10usd', credits: -100 }),
-    expectHttpError(400, 'INVALID_CREDITS')
+    () =>
+      service.topUpCredits({
+        userId: USER.id,
+        packId: 'pack_10usd',
+        credits: -100,
+      }),
+    expectHttpError(400, 'INVALID_CREDITS'),
   );
   assert.equal(applied.length, 0);
 });
@@ -261,8 +291,13 @@ test('topUpCredits rejects an amount_usd that does not match the pack', async ()
   const service = createBillingService(store);
 
   await assert.rejects(
-    () => service.topUpCredits({ userId: USER.id, packId: 'pack_10usd', amountUsd: 9.99 }),
-    expectHttpError(400, 'INVALID_AMOUNT')
+    () =>
+      service.topUpCredits({
+        userId: USER.id,
+        packId: 'pack_10usd',
+        amountUsd: 9.99,
+      }),
+    expectHttpError(400, 'INVALID_AMOUNT'),
   );
   assert.equal(applied.length, 0);
 });
@@ -272,8 +307,9 @@ test('topUpCredits returns 404 and writes nothing for an unknown developer', asy
   const service = createBillingService(store);
 
   await assert.rejects(
-    () => service.topUpCredits({ userId: 'missing-user', packId: 'pack_10usd' }),
-    expectHttpError(404, 'NOT_FOUND')
+    () =>
+      service.topUpCredits({ userId: 'missing-user', packId: 'pack_10usd' }),
+    expectHttpError(404, 'NOT_FOUND'),
   );
   assert.equal(applied.length, 0);
 });
@@ -281,12 +317,16 @@ test('topUpCredits returns 404 and writes nothing for an unknown developer', asy
 test('topUpCredits rejects a replayed reference id and credits the balance once', async () => {
   const { store, applied, balances } = createHarness();
   const service = createBillingService(store);
-  const request = { userId: USER.id, packId: 'pack_10usd', referenceId: 'payment-1' };
+  const request = {
+    userId: USER.id,
+    packId: 'pack_10usd',
+    referenceId: 'payment-1',
+  };
 
   const first = await service.topUpCredits(request);
   await assert.rejects(
     () => service.topUpCredits(request),
-    expectHttpError(409, 'DUPLICATE_TRANSACTION')
+    expectHttpError(409, 'DUPLICATE_TRANSACTION'),
   );
 
   assert.equal(first.new_balance, 10000);
@@ -311,7 +351,10 @@ test('mockTopUpCredits adds pack credits and returns matching TopUpResult totals
   const { store, balances } = createHarness({ initialBalance: 250 });
   const service = createBillingService(store);
 
-  const result = await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_10usd' });
+  const result = await service.mockTopUpCredits({
+    userId: USER.id,
+    packId: 'pack_10usd',
+  });
 
   assert.deepEqual(result, {
     developer_id: USER.id,
@@ -320,7 +363,10 @@ test('mockTopUpCredits adds pack credits and returns matching TopUpResult totals
     new_balance: 10250,
     transaction_id: 'txn-1',
   });
-  assert.equal(result.previous_balance + result.added_credits, result.new_balance);
+  assert.equal(
+    result.previous_balance + result.added_credits,
+    result.new_balance,
+  );
   assert.equal(balances.get(USER.id), 10250);
 });
 
@@ -337,7 +383,7 @@ test('mockTopUpCredits writes mock_topup with mock:<uuid> when referenceId is om
   assert.equal(applied[0]!.reason, 'mock_topup');
   assert.match(
     applied[0]!.referenceId ?? '',
-    /^mock:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    /^mock:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
   );
 });
 
@@ -363,7 +409,7 @@ test('mockTopUpCredits rejects an unknown pack with 400 INVALID_PACK', async () 
 
   await assert.rejects(
     () => service.mockTopUpCredits({ userId: USER.id, packId: 'pack_unknown' }),
-    expectHttpError(400, 'INVALID_PACK')
+    expectHttpError(400, 'INVALID_PACK'),
   );
   assert.equal(applied.length, 0);
 });
@@ -399,7 +445,7 @@ test('mockTopUpCredits distinguishes a matching replay from a conflicting pack r
         packId: 'pack_10usd',
         referenceId: 'console-purchase-1',
       }),
-    expectHttpError(409, 'DUPLICATE_TRANSACTION')
+    expectHttpError(409, 'DUPLICATE_TRANSACTION'),
   );
 
   await assert.rejects(
@@ -409,7 +455,7 @@ test('mockTopUpCredits distinguishes a matching replay from a conflicting pack r
         packId: 'pack_50usd',
         referenceId: 'console-purchase-1',
       }),
-    expectHttpError(409, 'PAYMENT_REFERENCE_CONFLICT')
+    expectHttpError(409, 'PAYMENT_REFERENCE_CONFLICT'),
   );
 
   assert.equal(applied.length, 1);

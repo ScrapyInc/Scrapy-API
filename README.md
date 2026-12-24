@@ -49,12 +49,12 @@ Connection and query failures log `phase` and `databaseCode` without driver mess
 
 These four are required together only for dispatch:
 
-| Name | Where it comes from |
-| --- | --- |
-| `GITHUB_REPOSITORY` | `owner/name` of the repo that will contain the ingestion workflow. This repo's GitHub remote is `osherz80/Scrapy-API`. |
-| `GITHUB_WORKFLOW_ID` | The workflow file name, such as `refresh.yml`, or the numeric id shown on that workflow's Actions page. This repo does not have that file yet. |
-| `GITHUB_REF` | The git ref to run. For this repo's default branch that is `refs/heads/main`. |
-| `GITHUB_TOKEN` | A token you create under GitHub Settings → Developer settings → Personal access tokens, with permission to dispatch Actions on that repository. GitHub shows it once. |
+| Name                 | Where it comes from                                                                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_REPOSITORY`  | `owner/name` of the repo that will contain the ingestion workflow. This repo's GitHub remote is `osherz80/Scrapy-API`.                                                |
+| `GITHUB_WORKFLOW_ID` | The workflow file name, such as `refresh.yml`, or the numeric id shown on that workflow's Actions page. This repo does not have that file yet.                        |
+| `GITHUB_REF`         | The git ref to run. For this repo's default branch that is `refs/heads/main`.                                                                                         |
+| `GITHUB_TOKEN`       | A token you create under GitHub Settings → Developer settings → Personal access tokens, with permission to dispatch Actions on that repository. GitHub shows it once. |
 
 Optional values default to a 48-hour stale window, 60 search requests per minute, 5 refresh triggers per minute, a 15-second database statement timeout, a 30-second request budget, and database concurrency of 2. `LOG_ENV=production` forces the log level to at least `info`.
 
@@ -62,15 +62,15 @@ Optional values default to a 48-hour stale window, 60 search requests per minute
 
 The console uses an opaque session cookie. There is no JWT and no `/v1/auth/login` or `/v1/auth/refresh` route. Search, refresh, and billing top-up still require a bearer API key. A session cookie cannot call those routes, and an API key cannot call console routes.
 
-| Name | Purpose |
-| --- | --- |
-| `REDIS_URL` | Sign-in and credential-write limits. The process refuses to start when Redis is unreachable. |
-| `APP_ORIGIN` | Exact console origin, with no path or trailing slash. Local development uses `http://localhost:5173`. Production uses `https://scrapy-dev.pages.dev`. |
-| `TRUST_PROXY` | Set to `1` on Render so the first `X-Forwarded-For` hop is the client. Leave it unset or `false` locally. |
-| `AUTH_RATE_LIMIT_KEY_SECRET` | At least 32 characters. HMAC key for the per-account limiter. The raw email is never stored in Redis. |
-| `GOOGLE_CLIENT_ID` | Google OAuth client id. |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret. |
-| `GOOGLE_OAUTH_FLOW_KEY` | 32 bytes, as 64 hex characters or 43 unpadded base64url characters. Encrypts the PKCE verifier. |
+| Name                         | Purpose                                                                                                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REDIS_URL`                  | Sign-in and credential-write limits. The process refuses to start when Redis is unreachable.                                                          |
+| `APP_ORIGIN`                 | Exact console origin, with no path or trailing slash. Local development uses `http://localhost:5173`. Production uses `https://scrapy-dev.pages.dev`. |
+| `TRUST_PROXY`                | Set to `1` on Render so the first `X-Forwarded-For` hop is the client. Leave it unset or `false` locally.                                             |
+| `AUTH_RATE_LIMIT_KEY_SECRET` | At least 32 characters. HMAC key for the per-account limiter. The raw email is never stored in Redis.                                                 |
+| `GOOGLE_CLIENT_ID`           | Google OAuth client id.                                                                                                                               |
+| `GOOGLE_CLIENT_SECRET`       | Google OAuth client secret.                                                                                                                           |
+| `GOOGLE_OAUTH_FLOW_KEY`      | 32 bytes, as 64 hex characters or 43 unpadded base64url characters. Encrypts the PKCE verifier.                                                       |
 
 The Google redirect URI is `${APP_ORIGIN}/v1/auth/google/callback`. Register that exact URI for production and for local development.
 
@@ -82,14 +82,14 @@ A timer every 60 seconds deletes expired pre-auth contexts, expired Google attem
 
 Search and refresh use a developer API key. Console routes use the session cookie. `GET /openapi.json` lists both.
 
-| Method | Path | Result |
-| --- | --- | --- |
-| GET | `/health/live` | `200` when the process is up. No database call. |
-| GET | `/health/ready` | `200` after `SELECT 1`. `503` and `Retry-After: 5` when the database check fails. |
-| GET | `/v1/search` | Required `country`, `queryType` and `q`. Zero matches is `200` and `[]`. |
-| POST | `/v1/refreshes` | `202` when a run is admitted. `409` when a chain is already reserved. `503` when dispatch is unavailable. |
-| GET | `/v1/refreshes/:runId` | Run and per-chain status. Unknown id is `404`. |
-| GET | `/v1/chains` | Product count, publication time, source watermark, stale flag, active run. |
+| Method | Path                   | Result                                                                                                    |
+| ------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| GET    | `/health/live`         | `200` when the process is up. No database call.                                                           |
+| GET    | `/health/ready`        | `200` after `SELECT 1`. `503` and `Retry-After: 5` when the database check fails.                         |
+| GET    | `/v1/search`           | Required `country`, `queryType` and `q`. Zero matches is `200` and `[]`.                                  |
+| POST   | `/v1/refreshes`        | `202` when a run is admitted. `409` when a chain is already reserved. `503` when dispatch is unavailable. |
+| GET    | `/v1/refreshes/:runId` | Run and per-chain status. Unknown id is `404`.                                                            |
+| GET    | `/v1/chains`           | Product count, publication time, source watermark, stale flag, active run.                                |
 
 Search is limited to 60 requests per minute and refresh triggers to 5 per minute, for the whole process. Over the limit is `429` with `Retry-After`. Error bodies use `{ "error": { "code", "message" }, "requestId" }`. The request id is also returned in `x-request-id`.
 
@@ -104,7 +104,13 @@ curl.exe "http://localhost:3000/v1/search?country=IL&queryType=name&q=%D7%97%D7%
 Since 2026-11-01 search returns raw rows, not Neuton's legacy price envelope. Each item is a flat object:
 
 ```json
-{ "score": 9500, "chainId": "shufersal", "itemCode": "11210000094", "itemName": "רוטב טבסקו 60 מ\"ל", "...": "every other column" }
+{
+  "score": 9500,
+  "chainId": "shufersal",
+  "itemCode": "11210000094",
+  "itemName": "רוטב טבסקו 60 מ\"ל",
+  "...": "every other column"
+}
 ```
 
 The keys are the camelCase form of the `public.products` columns. The API strips `runId`, `updatedAt`, `nameTokens`, and (defensively) `normalizedName`. `subchainId` and `storeId` stay. Values are database-native: `itemPrice` is the stored text, `sampleCount` is a number, timestamps are ISO strings. The API does not format money, convert units, or compute comparison prices — the consumer owns that mapping.

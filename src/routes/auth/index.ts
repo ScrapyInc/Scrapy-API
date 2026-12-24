@@ -3,7 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { CredentialWriteLimiter } from '../../auth/credential-write-limiter.ts';
 import { GoogleAttemptService } from '../../auth/google-attempts.ts';
 import { GoogleFlowService } from '../../auth/google-flow.ts';
-import { GoogleOidcClient, type GoogleOidcClientOptions } from '../../auth/google-oidc.ts';
+import {
+  GoogleOidcClient,
+  type GoogleOidcClientOptions,
+} from '../../auth/google-oidc.ts';
 import { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import { SessionService } from '../../auth/session.ts';
 import type { AppConfig } from '../../config.ts';
@@ -14,19 +17,19 @@ import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
 import { registerCreateKey } from './create-key.ts';
 import { registerCsrfRoute } from './csrf.ts';
-import { registerListKeys } from './list-keys.ts';
-import { registerRevokeKey } from './revoke-key.ts';
-import { registerRotateKey } from './rotate-key.ts';
-import { registerUpdateKey } from './update-key.ts';
 import { registerGoogleRoutes } from './google.ts';
+import { registerListKeys } from './list-keys.ts';
 import { registerLogoutRoute } from './logout.ts';
 import { registerPasswordAddRoute } from './password-add.ts';
 import { registerPasswordChangeRoute } from './password-change.ts';
+import { registerRevokeKey } from './revoke-key.ts';
+import { registerRotateKey } from './rotate-key.ts';
 import { registerSessionRoute } from './session.ts';
 import { registerSessionRenewRoute } from './session-renew.ts';
 import { registerSessionsRoute } from './sessions.ts';
-import { registerSigninRoute, createSignInAdmission } from './signin.ts';
+import { createSignInAdmission, registerSigninRoute } from './signin.ts';
 import { registerSignupRoute, unavailableWriteLimiter } from './signup.ts';
+import { registerUpdateKey } from './update-key.ts';
 
 export interface AuthRouteDeps {
   config: AppConfig;
@@ -37,13 +40,16 @@ export interface AuthRouteDeps {
   googleOidc?: GoogleOidcClientOptions;
 }
 
-export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
+export function registerAuthRoutes(
+  app: FastifyInstance,
+  deps: AuthRouteDeps,
+): void {
   const sessions = new SessionService(deps.store, deps.now);
   const contexts = new PreAuthContextService(deps.store, deps.now);
   const googleAttempts = new GoogleAttemptService(
     deps.store,
     deps.config.auth.googleOAuthFlowKey,
-    deps.now
+    deps.now,
   );
   const googleOidc = new GoogleOidcClient(deps.config.auth, {
     now: deps.now,
@@ -56,14 +62,17 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     now: deps.now,
     logger: deps.logger,
   });
-  const guard = createSessionGuard({ resolver: sessions, config: deps.config.auth });
+  const guard = createSessionGuard({
+    resolver: sessions,
+    config: deps.config.auth,
+  });
   const csrf = createCsrfGuard(deps.config.auth);
   const writeLimiter = deps.redis
     ? new CredentialWriteLimiter(deps.redis)
     : unavailableWriteLimiter;
   const admission = createSignInAdmission(
     deps.redis,
-    deps.config.auth.authRateLimitKeySecret
+    deps.config.auth.authRateLimitKeySecret,
   );
 
   registerCsrfRoute(app, { config: deps.config.auth, sessions, contexts });

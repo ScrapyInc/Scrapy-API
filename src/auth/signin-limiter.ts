@@ -70,7 +70,11 @@ export class SignInLimiter {
   private readonly keySecret: string;
   private readonly options: Required<SignInLimiterOptions>;
 
-  constructor(redis: RedisInstance, keySecret: string, options: SignInLimiterOptions = {}) {
+  constructor(
+    redis: RedisInstance,
+    keySecret: string,
+    options: SignInLimiterOptions = {},
+  ) {
     this.redis = redis;
     this.keySecret = keySecret;
     this.options = {
@@ -104,9 +108,9 @@ export class SignInLimiter {
           String(this.options.accountLimit),
           String(this.options.ipLimit),
           attemptId,
-          String(this.options.windowMs)
+          String(this.options.windowMs),
         ),
-        this.options.timeoutMs
+        this.options.timeoutMs,
       );
     } catch {
       throw signInUnavailable();
@@ -120,28 +124,46 @@ export class SignInLimiter {
     try {
       await withTimeout(
         this.redis.zrem(reservation.accountKey, reservation.attemptId),
-        this.options.timeoutMs
+        this.options.timeoutMs,
       );
     } catch {
+      console.warn('Sign-in reservation release failed', {
+        flow: 'sign_in',
+        step: 'redis_release_account_reservation',
+      });
     }
   }
 }
 
 export function signInUnavailable(): HttpError {
-  return new HttpError(503, 'SERVICE_UNAVAILABLE', 'Sign-in is temporarily unavailable.');
+  return new HttpError(
+    503,
+    'SERVICE_UNAVAILABLE',
+    'Sign-in is temporarily unavailable.',
+  );
 }
 
 export function tooManySignInAttempts(): HttpError {
-  return new HttpError(429, 'RATE_LIMIT_EXCEEDED', 'Too many sign-in attempts.');
+  return new HttpError(
+    429,
+    'RATE_LIMIT_EXCEEDED',
+    'Too many sign-in attempts.',
+  );
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Redis command timed out')), timeoutMs);
+        timer = setTimeout(
+          () => reject(new Error('Redis command timed out')),
+          timeoutMs,
+        );
       }),
     ]);
   } finally {

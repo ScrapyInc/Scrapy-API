@@ -3,9 +3,9 @@ import { test } from 'node:test';
 
 import {
   BILLING_PERIODS,
+  type BillingWindow,
   DEFAULT_BILLING_PERIOD,
   parseBillingWindow,
-  type BillingWindow,
 } from '../../../src/billing/period.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 
@@ -23,7 +23,10 @@ function expectBillingError(code: string, path: string) {
 }
 
 function isInWindow(window: BillingWindow, instant: Date): boolean {
-  return instant.getTime() >= window.start.getTime() && instant.getTime() < window.end.getTime();
+  return (
+    instant.getTime() >= window.start.getTime() &&
+    instant.getTime() < window.end.getTime()
+  );
 }
 
 test('defaults to the last 30 days ending at the supplied server time', () => {
@@ -37,7 +40,10 @@ test('defaults to the last 30 days ending at the supplied server time', () => {
 
 test('accepts every period token and ends each window at as_of', () => {
   for (const period of BILLING_PERIODS) {
-    const window = parseBillingWindow({ period, as_of: NOW.toISOString() }, NOW);
+    const window = parseBillingWindow(
+      { period, as_of: NOW.toISOString() },
+      NOW,
+    );
 
     assert.equal(window.period, period);
     assert.equal(window.end.getTime(), NOW.getTime());
@@ -46,17 +52,32 @@ test('accepts every period token and ends each window at as_of', () => {
 });
 
 test('computes exact 60- and 90-day rolling windows from as_of', () => {
-  const sixtyDays = parseBillingWindow({ period: '60d', as_of: NOW.toISOString() }, NOW);
-  const ninetyDays = parseBillingWindow({ period: '90d', as_of: NOW.toISOString() }, NOW);
+  const sixtyDays = parseBillingWindow(
+    { period: '60d', as_of: NOW.toISOString() },
+    NOW,
+  );
+  const ninetyDays = parseBillingWindow(
+    { period: '90d', as_of: NOW.toISOString() },
+    NOW,
+  );
 
   assert.equal(sixtyDays.start.toISOString(), '2026-02-09T12:34:56.789Z');
   assert.equal(ninetyDays.start.toISOString(), '2026-01-10T12:34:56.789Z');
-  assert.equal(sixtyDays.end.getTime() - sixtyDays.start.getTime(), 60 * DAY_MS);
-  assert.equal(ninetyDays.end.getTime() - ninetyDays.start.getTime(), 90 * DAY_MS);
+  assert.equal(
+    sixtyDays.end.getTime() - sixtyDays.start.getTime(),
+    60 * DAY_MS,
+  );
+  assert.equal(
+    ninetyDays.end.getTime() - ninetyDays.start.getTime(),
+    90 * DAY_MS,
+  );
 });
 
 test('starts year to date at midnight UTC on January 1', () => {
-  const window = parseBillingWindow({ period: 'ytd', as_of: NOW.toISOString() }, NOW);
+  const window = parseBillingWindow(
+    { period: 'ytd', as_of: NOW.toISOString() },
+    NOW,
+  );
 
   assert.equal(window.start.toISOString(), '2026-01-01T00:00:00.000Z');
   assert.equal(window.end.toISOString(), NOW.toISOString());
@@ -72,13 +93,25 @@ test('moves the UTC year boundary for year to date', () => {
     NOW,
   );
 
-  assert.equal(lastInstantOfYear.start.toISOString(), '2025-01-01T00:00:00.000Z');
-  assert.equal(firstInstantOfYear.start.toISOString(), '2026-01-01T00:00:00.000Z');
-  assert.equal(firstInstantOfYear.start.getTime(), firstInstantOfYear.end.getTime());
+  assert.equal(
+    lastInstantOfYear.start.toISOString(),
+    '2025-01-01T00:00:00.000Z',
+  );
+  assert.equal(
+    firstInstantOfYear.start.toISOString(),
+    '2026-01-01T00:00:00.000Z',
+  );
+  assert.equal(
+    firstInstantOfYear.start.getTime(),
+    firstInstantOfYear.end.getTime(),
+  );
 });
 
 test('crosses a leap day without drifting the rolling window', () => {
-  const window = parseBillingWindow({ period: '60d', as_of: '2024-03-31T00:00:00.000Z' }, NOW);
+  const window = parseBillingWindow(
+    { period: '60d', as_of: '2024-03-31T00:00:00.000Z' },
+    NOW,
+  );
 
   assert.equal(window.start.toISOString(), '2024-01-31T00:00:00.000Z');
   assert.equal(window.end.getTime() - window.start.getTime(), 60 * DAY_MS);
@@ -95,7 +128,10 @@ test('uses the supplied as_of rather than server time for the window start', () 
 });
 
 test('uses an inclusive start and an exclusive end', () => {
-  const window = parseBillingWindow({ period: '30d', as_of: NOW.toISOString() }, NOW);
+  const window = parseBillingWindow(
+    { period: '30d', as_of: NOW.toISOString() },
+    NOW,
+  );
 
   assert.equal(isInWindow(window, window.start), true);
   assert.equal(isInWindow(window, new Date(window.end.getTime() - 1)), true);
@@ -112,8 +148,14 @@ test('accepts an as_of equal to server time', () => {
 test('normalizes valid UTC timestamps to an ISO UTC cutoff', () => {
   const noFraction = parseBillingWindow({ as_of: '2026-04-01T00:00:00Z' }, NOW);
   const tenths = parseBillingWindow({ as_of: '2026-04-01T00:00:00.1Z' }, NOW);
-  const hundredths = parseBillingWindow({ as_of: '2026-04-01T00:00:00.12Z' }, NOW);
-  const milliseconds = parseBillingWindow({ as_of: '2026-04-01T00:00:00.123Z' }, NOW);
+  const hundredths = parseBillingWindow(
+    { as_of: '2026-04-01T00:00:00.12Z' },
+    NOW,
+  );
+  const milliseconds = parseBillingWindow(
+    { as_of: '2026-04-01T00:00:00.123Z' },
+    NOW,
+  );
 
   assert.equal(noFraction.asOf.toISOString(), '2026-04-01T00:00:00.000Z');
   assert.equal(tenths.asOf.toISOString(), '2026-04-01T00:00:00.100Z');

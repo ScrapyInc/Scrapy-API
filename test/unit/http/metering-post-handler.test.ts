@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { test } from 'node:test';
 
 import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { Tier } from '../../../src/db/service/types.ts';
-import type { MeteringDeps, MeteringRequestContext } from '../../../src/http/metering-middleware.ts';
+import type {
+  MeteringDeps,
+  MeteringRequestContext,
+} from '../../../src/http/metering-middleware.ts';
 import { finalizeMetering } from '../../../src/http/metering-post-handler.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
@@ -48,12 +51,17 @@ function createRedis(counterValue: number): TestRedis {
   };
   return {
     commands,
-    get value() { return value; },
+    get value() {
+      return value;
+    },
     pipeline: () => pipeline,
   } as unknown as TestRedis;
 }
 
-function createDeps(redis: TestRedis, connect: () => Promise<unknown>): MeteringDeps {
+function createDeps(
+  redis: TestRedis,
+  connect: () => Promise<unknown>,
+): MeteringDeps {
   return {
     servicePool: { connect } as unknown as pg.Pool,
     redis,
@@ -80,7 +88,9 @@ function createReply(
   return { reply, headers };
 }
 
-function meteringContext(overrides: Partial<MeteringRequestContext> = {}): MeteringRequestContext {
+function meteringContext(
+  overrides: Partial<MeteringRequestContext> = {},
+): MeteringRequestContext {
   return {
     cost: 3,
     quotaCovered: false,
@@ -100,27 +110,41 @@ test('successful responses pass the key ID through settlement to the ledger inse
   const redis = createRedis(10);
   const { reply, headers } = createReply(200);
   const metering = meteringContext();
-  const query = t.mock.fn<(sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>>(
-    async (sql) => {
-      if (sql.includes('SELECT balance')) return { rows: [{ balance: 10 }] };
-      if (sql.includes('UPDATE credit_balances')) return { rows: [{ balance: 7 }] };
-      return { rows: [] };
-    }
-  );
+  const query = t.mock.fn<
+    (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+  >(async (sql) => {
+    if (sql.includes('SELECT balance')) return { rows: [{ balance: 10 }] };
+    if (sql.includes('UPDATE credit_balances'))
+      return { rows: [{ balance: 7 }] };
+    return { rows: [] };
+  });
 
   const payload = await finalizeMetering(
-    createDeps(redis, async () => ({ query, release() {} })),
+    createDeps(redis, async () => ({
+      query,
+      release() {
+        return undefined;
+      },
+    })),
     createRequest(metering),
     reply,
     'body',
   );
 
   const inserts = query.mock.calls.filter(({ arguments: [sql] }) =>
-    sql.includes('INSERT INTO credit_transactions')
+    sql.includes('INSERT INTO credit_transactions'),
   );
-  assert.deepEqual(inserts.map(({ arguments: [, params] }) => params), [
-    [metering.userId, -metering.cost, metering.referenceId, metering.apiKeyId],
-  ]);
+  assert.deepEqual(
+    inserts.map(({ arguments: [, params] }) => params),
+    [
+      [
+        metering.userId,
+        -metering.cost,
+        metering.referenceId,
+        metering.apiKeyId,
+      ],
+    ],
+  );
   assert.equal(payload, 'body');
   assert.equal(redis.value, 10);
   assert.equal(headers['x-credits-remaining'], '7');
@@ -132,14 +156,18 @@ test('successful quota-covered responses leave credits and counters untouched', 
     'x-credits-remaining': '10',
     'x-tier-cap-remaining': '4',
   });
-  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const connect = t.mock.fn(async () => {
+    throw new Error('Unexpected settlement');
+  });
   const payload = await finalizeMetering(
     createDeps(redis, connect),
-    createRequest(meteringContext({
-      cost: 0,
-      quotaCovered: true,
-      creditsRemaining: 10,
-    })),
+    createRequest(
+      meteringContext({
+        cost: 0,
+        quotaCovered: true,
+        creditsRemaining: 10,
+      }),
+    ),
     reply,
     'body',
   );
@@ -157,14 +185,18 @@ test('successful quota-covered responses leave credits and counters untouched', 
 test('failed quota-covered responses release the reservation and leave credits uncharged', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(503);
-  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const connect = t.mock.fn(async () => {
+    throw new Error('Unexpected settlement');
+  });
   const payload = await finalizeMetering(
     createDeps(redis, connect),
-    createRequest(meteringContext({
-      cost: 0,
-      quotaCovered: true,
-      creditsRemaining: 10,
-    })),
+    createRequest(
+      meteringContext({
+        cost: 0,
+        quotaCovered: true,
+        creditsRemaining: 10,
+      }),
+    ),
     reply,
     { error: 'unavailable' },
   );
@@ -180,7 +212,9 @@ test('failed quota-covered responses release the reservation and leave credits u
 test('failed over-quota responses restore credits without releasing a counter reservation', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(503);
-  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const connect = t.mock.fn(async () => {
+    throw new Error('Unexpected settlement');
+  });
   const payload = await finalizeMetering(
     createDeps(redis, connect),
     createRequest(meteringContext({ tierCapRemaining: 0 })),
@@ -199,17 +233,21 @@ test('failed over-quota responses restore credits without releasing a counter re
 test('429 responses leave unlimited tier caps at -1 and do not settle credits', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(429);
-  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const connect = t.mock.fn(async () => {
+    throw new Error('Unexpected settlement');
+  });
 
   await finalizeMetering(
     createDeps(redis, connect),
-    createRequest(meteringContext({
-      cost: 0,
-      quotaCovered: true,
-      creditsRemaining: 10,
-      tierCapRemaining: -1,
-      tier: { ...tier, dailySearchCap: null },
-    })),
+    createRequest(
+      meteringContext({
+        cost: 0,
+        quotaCovered: true,
+        creditsRemaining: 10,
+        tierCapRemaining: -1,
+        tier: { ...tier, dailySearchCap: null },
+      }),
+    ),
     reply,
     { error: 'rate limited' },
   );
@@ -223,9 +261,16 @@ test('requests without a metering context are left alone', async (t) => {
   const redis = createRedis(10);
   const { reply, headers } = createReply(500);
   const request = { id: 'req-1' } as unknown as FastifyRequest;
-  const connect = t.mock.fn(async () => { throw new Error('Unexpected settlement'); });
+  const connect = t.mock.fn(async () => {
+    throw new Error('Unexpected settlement');
+  });
 
-  const payload = await finalizeMetering(createDeps(redis, connect), request, reply, 'body');
+  const payload = await finalizeMetering(
+    createDeps(redis, connect),
+    request,
+    reply,
+    'body',
+  );
 
   assert.equal(payload, 'body');
   assert.equal(connect.mock.callCount(), 0);

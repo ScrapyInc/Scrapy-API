@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-
-import { createTestAuthConfig } from '../../fixtures/config.ts';
-import type { ResolvedSession, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ResolvedSession,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import {
   assertSessionId,
   createSessionGuard,
   hasRequestCookie,
 } from '../../../src/http/session-middleware.ts';
+import { createTestAuthConfig } from '../../fixtures/config.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -41,11 +44,16 @@ const SESSION: UserSession = {
   deviceLabel: 'Windows',
 };
 
-function request(headers: Record<string, string | string[] | undefined> = {}): FastifyRequest {
+function request(
+  headers: Record<string, string | string[] | undefined> = {},
+): FastifyRequest {
   return { headers } as unknown as FastifyRequest;
 }
 
-function reply(): { reply: FastifyReply; headers: Map<string, string | string[]> } {
+function reply(): {
+  reply: FastifyReply;
+  headers: Map<string, string | string[]>;
+} {
   const headers = new Map<string, string | string[]>();
   const fake = {
     getHeader(name: string) {
@@ -75,16 +83,25 @@ const RESOLVED: ResolvedSession = { user: USER, session: SESSION };
 test('hasRequestCookie distinguishes absent, present, and duplicate names', () => {
   assert.equal(hasRequestCookie(request(), 'scrapy-session-local'), false);
   assert.equal(
-    hasRequestCookie(request({ cookie: `scrapy-session-local=${SECRET}` }), 'scrapy-session-local'),
-    true
+    hasRequestCookie(
+      request({ cookie: `scrapy-session-local=${SECRET}` }),
+      'scrapy-session-local',
+    ),
+    true,
   );
   assert.equal(
-    hasRequestCookie(request({ cookie: `scrapy-session-local=${SECRET}=` }), 'scrapy-session-local'),
-    true
+    hasRequestCookie(
+      request({ cookie: `scrapy-session-local=${SECRET}=` }),
+      'scrapy-session-local',
+    ),
+    true,
   );
   assert.equal(
-    hasRequestCookie(request({ cookie: 'scrapy-session-locality=x' }), 'scrapy-session-local'),
-    false
+    hasRequestCookie(
+      request({ cookie: 'scrapy-session-locality=x' }),
+      'scrapy-session-local',
+    ),
+    false,
   );
 });
 
@@ -125,7 +142,8 @@ test('required resolution rejects missing, malformed, expired, and duplicate coo
   ]) {
     const fake = reply();
     await assert.rejects(
-      () => guardFor(null).required(request(cookie ? { cookie } : {}), fake.reply),
+      () =>
+        guardFor(null).required(request(cookie ? { cookie } : {}), fake.reply),
       (error: unknown) =>
         error instanceof Error &&
         'statusCode' in error &&
@@ -133,12 +151,15 @@ test('required resolution rejects missing, malformed, expired, and duplicate coo
         'code' in error &&
         error.code === 'UNAUTHORIZED' &&
         error.message === 'Authentication required',
-      String(cookie)
+      String(cookie),
     );
     if (cookie === undefined) {
       assert.equal(fake.headers.has('set-cookie'), false);
     } else {
-      assert.match(String(fake.headers.get('set-cookie')), /scrapy-session-local=;/);
+      assert.match(
+        String(fake.headers.get('set-cookie')),
+        /scrapy-session-local=;/,
+      );
     }
   }
 });
@@ -169,7 +190,7 @@ test('X-Session-Id must match the resolved session when present', () => {
         error.statusCode === 401 &&
         'code' in error &&
         error.code === 'UNAUTHORIZED' &&
-        error.message === 'Session changed'
+        error.message === 'Session changed',
     );
   }
 

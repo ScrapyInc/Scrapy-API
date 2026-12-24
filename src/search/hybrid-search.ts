@@ -1,27 +1,35 @@
-import { LOCAL_CATALOG_ADAPTER, type SourceBinding } from '../contracts/markets.ts';
 import {
-  readLocalKeywordPhase,
-  resolveLocalVectorPhase,
+  LOCAL_CATALOG_ADAPTER,
+  type SourceBinding,
+} from '../contracts/markets.ts';
+import {
   type CatalogScope,
   type CatalogSnapshotStore,
   type RankedKeywordList,
+  readLocalKeywordPhase,
+  resolveLocalVectorPhase,
   type VectorProductList,
 } from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import { fuseRankedLists, selectRerankRows, type CandidateRow, type FusedProduct } from './fusion.ts';
-import { readLiveCandidates, type LiveSearchAdapter } from './live-search.ts';
-import { searchPhrases, type SearchQuery, type StoredProduct } from './rank.ts';
-import { buildRerankPassage, rerankProducts, type Reranker } from './rerank.ts';
-import { toSearchResult, type SearchResult } from './row-result.ts';
+import {
+  type CandidateRow,
+  type FusedProduct,
+  fuseRankedLists,
+  selectRerankRows,
+} from './fusion.ts';
+import { type LiveSearchAdapter, readLiveCandidates } from './live-search.ts';
+import { type SearchQuery, type StoredProduct, searchPhrases } from './rank.ts';
+import { buildRerankPassage, type Reranker, rerankProducts } from './rerank.ts';
+import { type SearchResult, toSearchResult } from './row-result.ts';
 import type { VectorHit } from './semantic-search.ts';
 import {
   attachSearchErrorTrace,
   buildTraceFinalResults,
   emptyStageOutputs,
   emptyStageTimings,
-  readNullableString,
   type HybridSearchTrace,
+  readNullableString,
   type SearchTraceErrorStage,
 } from './trace-types.ts';
 
@@ -31,14 +39,24 @@ interface HybridOptions {
   chainCap: number;
   rerankCap: number;
   resultLimit: number;
-  searchVectors?: (phrase: string, country: CatalogScope['country'], phraseIndex?: number) => Promise<VectorHit[]>;
+  searchVectors?: (
+    phrase: string,
+    country: CatalogScope['country'],
+    phraseIndex?: number,
+  ) => Promise<VectorHit[]>;
   onTiming?: (event: SearchTimingEvent) => void;
   liveAdapters?: ReadonlyMap<string, LiveSearchAdapter>;
   rerank: Reranker;
 }
 
 export interface SearchTimingEvent {
-  stage: 'keyword' | 'embedding' | 'zilliz' | 'semantic_branch' | 'semantic_phrase' | 'hydration';
+  stage:
+    | 'keyword'
+    | 'embedding'
+    | 'zilliz'
+    | 'semantic_branch'
+    | 'semantic_phrase'
+    | 'hydration';
   country: CatalogScope['country'];
   durationMs: number;
   phraseIndex?: number;
@@ -63,7 +81,10 @@ export function createHybridSearch(options: HybridOptions) {
     let candidatesScored = 0;
     let shortlistCount = 0;
 
-    const attachError = (error: unknown, errorStage: SearchTraceErrorStage): Error => {
+    const attachError = (
+      error: unknown,
+      errorStage: SearchTraceErrorStage,
+    ): Error => {
       const target = error instanceof Error ? error : unavailable();
       attachSearchErrorTrace(target, {
         errorStage,
@@ -80,15 +101,17 @@ export function createHybridSearch(options: HybridOptions) {
     const liveSources = [];
     for (const source of sources) {
       if (!source.enabled || source.country !== country) continue;
-      if (source.kind === 'local' && source.adapterId === LOCAL_CATALOG_ADAPTER) {
+      if (
+        source.kind === 'local' &&
+        source.adapterId === LOCAL_CATALOG_ADAPTER
+      ) {
         for (const chainId of source.chainIds) chainIds.add(chainId);
         continue;
       }
       const adapter = options.liveAdapters?.get(source.adapterId);
       if (source.kind !== 'live' || !adapter) {
-        const errorStage: SearchTraceErrorStage = source.kind === 'live'
-          ? `live:${source.adapterId}`
-          : 'unknown';
+        const errorStage: SearchTraceErrorStage =
+          source.kind === 'live' ? `live:${source.adapterId}` : 'unknown';
         throw attachError(unavailable(), errorStage);
       }
       liveSources.push({ id: source.adapterId, adapter });
@@ -96,15 +119,21 @@ export function createHybridSearch(options: HybridOptions) {
     liveSources.sort((a, b) => a.id.localeCompare(b.id));
 
     const scope = { country, chainIds: [...chainIds] };
-    const phrases = query.queryType === 'sku' ? [query.q] : searchPhrases(query);
+    const phrases =
+      query.queryType === 'sku' ? [query.q] : searchPhrases(query);
     const vectorLists = new Map<string, VectorHit[]>();
     let completedKeywords: RankedKeywordList[] = [];
     let retrievalError: Error | undefined;
     const recordVectorHits = () => {
       stageOutputs.vectorRawHits = phrases.flatMap((phrase) =>
-        (vectorLists.get(phrase) ?? []).map(({ documentId, similarity }, index) => ({
-          phrase, rank: index + 1, documentId, similarity,
-        })),
+        (vectorLists.get(phrase) ?? []).map(
+          ({ documentId, similarity }, index) => ({
+            phrase,
+            rank: index + 1,
+            documentId,
+            similarity,
+          }),
+        ),
       );
     };
     const retrieve = async <T>(
@@ -137,7 +166,9 @@ export function createHybridSearch(options: HybridOptions) {
     if (chainIds.size > 0) {
       if (query.queryType === 'sku') {
         const rows = await retrieve('local_db', () =>
-          options.catalog.withSnapshot((reader) => reader.findBySku(query.q, scope)),
+          options.catalog.withSnapshot((reader) =>
+            reader.findBySku(query.q, scope),
+          ),
         );
         lists.push(rows.map(localRow));
       } else {
@@ -145,36 +176,55 @@ export function createHybridSearch(options: HybridOptions) {
         const keywordStarted = performance.now();
         const keywords = retrieve(
           'local_db',
-          () => readLocalKeywordPhase(options.catalog, phrases, scope, Boolean(searchVectors)),
+          () =>
+            readLocalKeywordPhase(
+              options.catalog,
+              phrases,
+              scope,
+              Boolean(searchVectors),
+            ),
           ({ lists: ranked }) => {
             completedKeywords = ranked;
-            recordTiming(options.onTiming, { stage: 'keyword', country, durationMs: elapsedMs(keywordStarted) });
+            recordTiming(options, {
+              stage: 'keyword',
+              country,
+              durationMs: elapsedMs(keywordStarted),
+            });
           },
         );
         const semanticBranchStarted = performance.now();
-        const semantic = searchVectors ? phrases.map((phrase, phraseIndex) => {
-          const semanticStarted = performance.now();
-          return retrieve(
-            'semantic',
-            async () => {
-              try {
-                return await upstream('semantic', scope, () => searchVectors(phrase, country, phraseIndex));
-              } finally {
-                recordTiming(options.onTiming, {
-                  stage: 'semantic_phrase', country, phraseIndex, durationMs: elapsedMs(semanticStarted),
-                });
-              }
-            },
-            (hits) => {
-              vectorLists.set(phrase, hits);
-            },
-          );
-        }) : [];
+        const semantic = searchVectors
+          ? phrases.map((phrase, phraseIndex) => {
+              const semanticStarted = performance.now();
+              return retrieve(
+                'semantic',
+                async () => {
+                  try {
+                    return await upstream('semantic', scope, () =>
+                      searchVectors(phrase, country, phraseIndex),
+                    );
+                  } finally {
+                    recordTiming(options, {
+                      stage: 'semantic_phrase',
+                      country,
+                      phraseIndex,
+                      durationMs: elapsedMs(semanticStarted),
+                    });
+                  }
+                },
+                (hits) => {
+                  vectorLists.set(phrase, hits);
+                },
+              );
+            })
+          : [];
         let semanticBranch: Promise<VectorHit[][]>;
         if (semantic.length > 0) {
           semanticBranch = Promise.all(semantic).finally(() => {
-            recordTiming(options.onTiming, {
-              stage: 'semantic_branch', country, durationMs: elapsedMs(semanticBranchStarted),
+            recordTiming(options, {
+              stage: 'semantic_branch',
+              country,
+              durationMs: elapsedMs(semanticBranchStarted),
             });
           });
         } else {
@@ -184,18 +234,30 @@ export function createHybridSearch(options: HybridOptions) {
         recordVectorHits();
 
         const vectorIds = new Map(
-          [...vectorLists].filter(([, hits]) => hits.length > 0)
-            .map(([phrase, hits]) => [phrase, hits.map(({ documentId }) => documentId)] as const),
+          [...vectorLists]
+            .filter(([, hits]) => hits.length > 0)
+            .map(
+              ([phrase, hits]) =>
+                [phrase, hits.map(({ documentId }) => documentId)] as const,
+            ),
         );
         let keywordLists = keywordPhase.lists;
         let resolvedLists: VectorProductList[] = [];
         if (vectorIds.size > 0) {
           const hydrationStarted = performance.now();
           const resolution = await retrieve('local_db', () =>
-            resolveLocalVectorPhase(options.catalog, keywordPhase, vectorIds, scope),
+            resolveLocalVectorPhase(
+              options.catalog,
+              keywordPhase,
+              vectorIds,
+              scope,
+            ),
           );
-          recordTiming(options.onTiming, {
-            stage: 'hydration', country, durationMs: elapsedMs(hydrationStarted), reread: resolution.reread,
+          recordTiming(options, {
+            stage: 'hydration',
+            country,
+            durationMs: elapsedMs(hydrationStarted),
+            reread: resolution.reread,
           });
           keywordLists = resolution.keywordLists;
           resolvedLists = resolution.vectorLists;
@@ -207,7 +269,9 @@ export function createHybridSearch(options: HybridOptions) {
           if (!resolved || !vectorIds.has(phrase)) continue;
           lists.push(resolved.products.map(localRow));
           for (const [rank, product] of resolved.products.entries()) {
-            stageOutputs.vectorResolved.push(traceLocalHit(phrase, product, rank));
+            stageOutputs.vectorResolved.push(
+              traceLocalHit(phrase, product, rank),
+            );
           }
         }
       }
@@ -219,7 +283,13 @@ export function createHybridSearch(options: HybridOptions) {
         let rows: CandidateRow[];
         try {
           rows = await upstream(id, scope, () =>
-            readLiveCandidates(adapter, id, sourceIndex + 1, { queryType: query.queryType, q }, country),
+            readLiveCandidates(
+              adapter,
+              id,
+              sourceIndex + 1,
+              { queryType: query.queryType, q },
+              country,
+            ),
           );
           timingsMs.liveMs += elapsedMs(liveStart);
         } catch (error) {
@@ -245,7 +315,11 @@ export function createHybridSearch(options: HybridOptions) {
     if (query.queryType === 'sku') {
       const items = exactSkuResults(lists, query.q);
       stageOutputs.finalResults = buildTraceFinalResults(items);
-      return { items, candidatesScored, trace: { timingsMs, stageOutputs, shortlistCount: 0 } };
+      return {
+        items,
+        candidatesScored,
+        trace: { timingsMs, stageOutputs, shortlistCount: 0 },
+      };
     }
 
     const fusionStart = performance.now();
@@ -255,7 +329,9 @@ export function createHybridSearch(options: HybridOptions) {
     shortlistCount = shortlist.length;
     stageOutputs.fusedResults = fused.map((group, index) => {
       const primary = group.rows[0];
-      const sku = primary ? (primary.retailerSku ?? readNullableString(primary.data.itemCode)) : null;
+      const sku = primary
+        ? (primary.retailerSku ?? readNullableString(primary.data.itemCode))
+        : null;
       return {
         rank: index + 1,
         productKey: group.key,
@@ -318,7 +394,10 @@ export function createHybridSearch(options: HybridOptions) {
     try {
       const result = await run();
       options.logger.debug('search stage complete', {
-        stage, country: scope.country, durationMs: Date.now() - started, resultCount: result.length,
+        stage,
+        country: scope.country,
+        durationMs: Date.now() - started,
+        resultCount: result.length,
       });
       return result;
     } catch (error) {
@@ -336,10 +415,20 @@ export function createHybridSearch(options: HybridOptions) {
 export type HybridSearch = ReturnType<typeof createHybridSearch>;
 
 function unavailable(cause?: unknown): HttpError {
-  return new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5, cause);
+  return new HttpError(
+    503,
+    'UNAVAILABLE',
+    'Search source unavailable',
+    undefined,
+    5,
+    cause,
+  );
 }
 
-function rrfFallbackResults(fused: readonly FusedProduct[], resultLimit: number): SearchResult[] {
+function rrfFallbackResults(
+  fused: readonly FusedProduct[],
+  resultLimit: number,
+): SearchResult[] {
   const results: SearchResult[] = [];
   for (const group of fused) {
     const primary = group.rows[0];
@@ -360,19 +449,28 @@ function elapsedMs(started: number): number {
 }
 
 function recordTiming(
-  onTiming: HybridOptions['onTiming'],
+  { onTiming, logger }: Pick<HybridOptions, 'onTiming' | 'logger'>,
   event: SearchTimingEvent,
 ): void {
   try {
     onTiming?.(event);
   } catch {
+    logger.warn('Search timing callback failed', {
+      flow: 'search',
+      step: 'record_hybrid_timing',
+      stage: event.stage,
+    });
   }
 }
 
-function exactSkuResults(lists: readonly CandidateRow[][], sku: string): SearchResult[] {
+function exactSkuResults(
+  lists: readonly CandidateRow[][],
+  sku: string,
+): SearchResult[] {
   const byChain = new Map<string, CandidateRow>();
   for (const row of lists.flat()) {
-    if (row.retailerSku === sku && !byChain.has(row.chainId)) byChain.set(row.chainId, row);
+    if (row.retailerSku === sku && !byChain.has(row.chainId))
+      byChain.set(row.chainId, row);
   }
   return [...byChain.values()]
     .sort((a, b) => a.chainId.localeCompare(b.chainId))
@@ -381,8 +479,12 @@ function exactSkuResults(lists: readonly CandidateRow[][], sku: string): SearchR
 
 function localRow(product: StoredProduct): CandidateRow {
   return {
-    chainId: product.chainId, sourceId: LOCAL_CATALOG_ADAPTER, rowId: product.itemCode,
-    sourcePriority: 0, retailerSku: product.itemCode, data: product,
+    chainId: product.chainId,
+    sourceId: LOCAL_CATALOG_ADAPTER,
+    rowId: product.itemCode,
+    sourcePriority: 0,
+    retailerSku: product.itemCode,
+    data: product,
   };
 }
 
@@ -393,5 +495,11 @@ function traceKeywordHits(lists: readonly RankedKeywordList[]) {
 }
 
 function traceLocalHit(phrase: string, product: StoredProduct, index: number) {
-  return { phrase, rank: index + 1, chainId: product.chainId, sku: product.itemCode, itemName: product.itemName };
+  return {
+    phrase,
+    rank: index + 1,
+    chainId: product.chainId,
+    sku: product.itemCode,
+    itemName: product.itemName,
+  };
 }

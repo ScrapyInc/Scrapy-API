@@ -3,7 +3,10 @@ import { test } from 'node:test';
 
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
-import { createPgSearchTraceSink, type SearchTracePool } from '../../src/search/trace-sink.ts';
+import {
+  createPgSearchTraceSink,
+  type SearchTracePool,
+} from '../../src/search/trace-sink.ts';
 import {
   emptyStageOutputs,
   type SearchTraceRecord,
@@ -108,11 +111,15 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
     query() {
       attempt += 1;
       if (attempt === 1) {
-        const failure = new Error('postgresql://user:super-secret@db.example/evals failed');
+        const failure = new Error(
+          'postgresql://user:super-secret@db.example/evals failed',
+        );
         (failure as { code?: string }).code = 'ECONNREFUSED';
         return Promise.reject(failure);
       }
-      throw new Error('postgresql://user:another-secret@db.example/evals exploded');
+      throw new Error(
+        'postgresql://user:another-secret@db.example/evals exploded',
+      );
     },
   };
   const { logger, transport } = makeLogger();
@@ -125,7 +132,10 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
   assert.equal(transport.records.length, 2);
   assert.equal(transport.records[0]?.level, 'warn');
   assert.equal(transport.records[0]?.message, 'search trace write failed');
-  assert.equal(transport.records[0]?.meta.requestId, '00000000-0000-4000-8000-000000000002');
+  assert.equal(
+    transport.records[0]?.meta.requestId,
+    '00000000-0000-4000-8000-000000000002',
+  );
   assert.equal(transport.records[0]?.meta.code, 'ECONNREFUSED');
   assert.equal(transport.records[1]?.meta.code, 'UNKNOWN');
 
@@ -190,7 +200,7 @@ test('drain returns immediately when idle and stops waiting after timeoutMs for 
   const { logger } = makeLogger();
   const pool: SearchTracePool = {
     query() {
-      return new Promise(() => {});
+      return new Promise(() => undefined);
     },
   };
   const sink = createPgSearchTraceSink(pool, logger);
@@ -203,13 +213,18 @@ test('drain returns immediately when idle and stops waiting after timeoutMs for 
   const hangStart = performance.now();
   await sink.drain(40);
   const elapsed = performance.now() - hangStart;
-  assert.ok(elapsed >= 30 && elapsed < 400, `unexpected drain duration: ${elapsed}`);
+  assert.ok(
+    elapsed >= 30 && elapsed < 400,
+    `unexpected drain duration: ${elapsed}`,
+  );
 });
 
 test('pool error events are handled with a sanitized warn log', () => {
   let listener: ((error: unknown) => void) | undefined;
   const pool: SearchTracePool = {
-    async query() {},
+    query() {
+      return Promise.resolve();
+    },
     on(event, fn) {
       if (event === 'error') {
         listener = fn;
@@ -220,7 +235,9 @@ test('pool error events are handled with a sanitized warn log', () => {
   createPgSearchTraceSink(pool, logger);
 
   assert.ok(listener);
-  const error = new Error('connection terminated postgresql://u:secret@db.example/evals');
+  const error = new Error(
+    'connection terminated postgresql://u:secret@db.example/evals',
+  );
   (error as { code?: string }).code = '57P01';
   listener(error);
 

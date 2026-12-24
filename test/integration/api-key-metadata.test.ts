@@ -19,7 +19,10 @@ import { createTestConfig } from '../fixtures/config.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
-const schema = readFileSync(path.join(dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'), 'utf-8');
+const schema = readFileSync(
+  path.join(dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
+  'utf-8',
+);
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 
 const logger = createLoggerFactory({
@@ -33,13 +36,19 @@ let pool: pg.Pool;
 
 before(async () => {
   const baseUrl = await localTestDatabase();
-  const adminPool = new pg.Pool({ connectionString: baseUrl.replace('/supermarket_api_test', '/postgres'), max: 1 });
+  const adminPool = new pg.Pool({
+    connectionString: baseUrl.replace('/supermarket_api_test', '/postgres'),
+    max: 1,
+  });
   try {
     await adminPool.query('CREATE DATABASE supermarket_api_test_key_metadata');
   } finally {
     await adminPool.end();
   }
-  const url = baseUrl.replace('/supermarket_api_test', '/supermarket_api_test_key_metadata');
+  const url = baseUrl.replace(
+    '/supermarket_api_test',
+    '/supermarket_api_test_key_metadata',
+  );
   pool = new pg.Pool({ connectionString: url, max: 4 });
 });
 
@@ -48,12 +57,14 @@ after(async () => {
   await stopLocalTestDatabase();
 });
 
-async function columnDefinitions(): Promise<Array<{ column_name: string; is_nullable: string; data_type: string }>> {
+async function columnDefinitions(): Promise<
+  Array<{ column_name: string; is_nullable: string; data_type: string }>
+> {
   const result = await pool.query(
     `SELECT column_name, is_nullable, data_type
      FROM information_schema.columns
      WHERE table_name = 'api_keys' AND column_name IN ('label', 'description')
-     ORDER BY column_name`
+     ORDER BY column_name`,
   );
   return result.rows;
 }
@@ -67,44 +78,68 @@ test('a fresh schema has nullable text label and description columns and stores 
 
   const store = new PgServiceStore(pool, logger);
   const suffix = randomUUID().slice(0, 8);
-  const user = await store.createUser(`meta-${suffix}@example.com`, 'hashed-password');
+  const user = await store.createUser(
+    `meta-${suffix}@example.com`,
+    'hashed-password',
+  );
 
-  const plain = await store.createApiKey(user.id, `plain${suffix}`, 'live', 'abcd', 'hash-plain', null);
+  const plain = await store.createApiKey(
+    user.id,
+    `plain${suffix}`,
+    'live',
+    'abcd',
+    'hash-plain',
+    null,
+  );
   assert.equal(plain.label, null);
   assert.equal(plain.description, null);
 
-  const labelled = await store.createApiKey(user.id, `named${suffix}`, 'test', 'wxyz', 'hash-named', null, {
-    label: 'Production',
-    description: 'Used by the checkout service',
-  });
+  const labelled = await store.createApiKey(
+    user.id,
+    `named${suffix}`,
+    'test',
+    'wxyz',
+    'hash-named',
+    null,
+    {
+      label: 'Production',
+      description: 'Used by the checkout service',
+    },
+  );
   assert.equal(labelled.label, 'Production');
   assert.equal(labelled.description, 'Used by the checkout service');
 
-  const byKeyId = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(labelled.keyId));
+  const byKeyId = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId(labelled.keyId),
+  );
   assert.equal(byKeyId?.label, 'Production');
-  const listed = await store.withSnapshot(async (reader) => reader.findApiKeysByUserId(user.id));
+  const listed = await store.withSnapshot(async (reader) =>
+    reader.findApiKeysByUserId(user.id),
+  );
   assert.deepEqual(
     listed.map((key) => [key.keyId, key.label, key.description]).sort(),
     [
       [`named${suffix}`, 'Production', 'Used by the checkout service'],
       [`plain${suffix}`, null, null],
-    ]
+    ],
   );
 });
 
 test('reapplying the schema to a retained database adds the columns and keeps existing keys null', async () => {
-  await pool.query('ALTER TABLE api_keys DROP COLUMN label, DROP COLUMN description');
+  await pool.query(
+    'ALTER TABLE api_keys DROP COLUMN label, DROP COLUMN description',
+  );
   assert.deepEqual(await columnDefinitions(), []);
 
   const suffix = randomUUID().slice(0, 8);
   const user = await pool.query<{ id: string }>(
     `INSERT INTO users (email, password_hash) VALUES ($1, 'hashed-password') RETURNING id`,
-    [`retained-${suffix}@example.com`]
+    [`retained-${suffix}@example.com`],
   );
   await pool.query(
     `INSERT INTO api_keys (user_id, key_id, key_type, key_last4, key_hash)
      VALUES ($1, $2, 'live', 'abcd', 'hash-retained')`,
-    [user.rows[0]?.id, `old${suffix}`]
+    [user.rows[0]?.id, `old${suffix}`],
   );
 
   await pool.query(schema);
@@ -112,7 +147,9 @@ test('reapplying the schema to a retained database adds the columns and keeps ex
   assert.equal((await columnDefinitions()).length, 2);
 
   const store = new PgServiceStore(pool, logger);
-  const retained = await store.withSnapshot(async (reader) => reader.findApiKeyByKeyId(`old${suffix}`));
+  const retained = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId(`old${suffix}`),
+  );
   assert.equal(retained?.keyHash, 'hash-retained');
   assert.equal(retained?.label, null);
   assert.equal(retained?.description, null);
@@ -124,20 +161,35 @@ test('a failed replacement insert rolls back revocation and leaves the original 
   const suffix = randomUUID().slice(0, 8);
   const owner = await store.createUser(`rollback-${suffix}@example.com`, null);
   const expiresAt = new Date('2027-01-01T00:00:00.000Z');
-  const original = await store.createApiKey(owner.id, `rollback-${suffix}`, 'test', 'abcd', 'old-hash', expiresAt, {
-    label: 'Inventory',
-    description: 'Used by the importer',
-  });
+  const original = await store.createApiKey(
+    owner.id,
+    `rollback-${suffix}`,
+    'test',
+    'abcd',
+    'old-hash',
+    expiresAt,
+    {
+      label: 'Inventory',
+      description: 'Used by the importer',
+    },
+  );
 
   await assert.rejects(
-    store.rotateOwnedApiKey(owner.id, original.id, { now: NOW, expiresAt: null }, () => ({
-      keyId: original.keyId,
-      keyLast4: 'efgh',
-      keyHash: 'replacement-hash',
-    })),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 503
+    store.rotateOwnedApiKey(
+      owner.id,
+      original.id,
+      { now: NOW, expiresAt: null },
+      () => ({
+        keyId: original.keyId,
+        keyLast4: 'efgh',
+        keyHash: 'replacement-hash',
+      }),
+    ),
+    (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
-  const keys = await store.withSnapshot((reader) => reader.findApiKeysByUserId(owner.id));
+  const keys = await store.withSnapshot((reader) =>
+    reader.findApiKeysByUserId(owner.id),
+  );
   assert.deepEqual(keys, [original]);
 });
 
@@ -146,10 +198,18 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
   const store = new PgServiceStore(pool, logger);
   const suffix = randomUUID().slice(0, 8);
   const owner = await store.createUser(`race-${suffix}@example.com`, null);
-  const original = await store.createApiKey(owner.id, `race-${suffix}`, 'test', 'abcd', 'old-hash', NOW, {
-    label: 'Inventory',
-    description: 'Used by the importer',
-  });
+  const original = await store.createApiKey(
+    owner.id,
+    `race-${suffix}`,
+    'test',
+    'abcd',
+    'old-hash',
+    NOW,
+    {
+      label: 'Inventory',
+      description: 'Used by the importer',
+    },
+  );
   const config = createTestConfig();
   process.env.API_KEY_PEPPER ??= config.apiKeyPepper;
   const { secret } = await new SessionService(store, () => NOW).issue({
@@ -176,9 +236,13 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
   let responses;
   try {
     await blocker.query('BEGIN');
-    await blocker.query('SELECT id FROM api_keys WHERE id = $1 FOR UPDATE', [original.id]);
+    await blocker.query('SELECT id FROM api_keys WHERE id = $1 FOR UPDATE', [
+      original.id,
+    ]);
     const rotations = Promise.all(
-      choices.map((expires_at) => app.inject({ ...request, payload: { expires_at } }))
+      choices.map((expires_at) =>
+        app.inject({ ...request, payload: { expires_at } }),
+      ),
     );
     try {
       const deadline = Date.now() + 5_000;
@@ -187,12 +251,16 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
         const result = await pool.query<{ waiting: number }>(
           `SELECT count(*)::int AS waiting FROM pg_stat_activity
            WHERE datname = current_database() AND wait_event_type = 'Lock'
-             AND query LIKE 'SELECT%FROM api_keys%FOR UPDATE%'`
+             AND query LIKE 'SELECT%FROM api_keys%FOR UPDATE%'`,
         );
         waiting = result.rows[0]!.waiting;
         if (waiting < 2) await delay(20);
       }
-      assert.equal(waiting, 2, 'Both rotations should be waiting for the original row lock');
+      assert.equal(
+        waiting,
+        2,
+        'Both rotations should be waiting for the original row lock',
+      );
     } finally {
       await blocker.query('ROLLBACK');
       responses = await rotations;
@@ -201,7 +269,10 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
     blocker.release();
   }
 
-  assert.deepEqual(responses.map(({ statusCode }) => statusCode).sort(), [201, 404]);
+  assert.deepEqual(
+    responses.map(({ statusCode }) => statusCode).sort(),
+    [201, 404],
+  );
   const winner = responses.findIndex(({ statusCode }) => statusCode === 201);
   const replacement = responses[winner]!.json();
   assert.match(replacement.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
@@ -210,7 +281,9 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
   assert.equal(loser.error.code, 'KEY_NOT_FOUND');
   assert.equal(loser.plaintext, undefined);
 
-  const keys = await store.withSnapshot((reader) => reader.findApiKeysByUserId(owner.id));
+  const keys = await store.withSnapshot((reader) =>
+    reader.findApiKeysByUserId(owner.id),
+  );
   assert.equal(keys.length, 2);
   const retired = keys.find(({ id }) => id === original.id)!;
   assert.equal(retired.isActive, false);

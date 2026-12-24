@@ -3,8 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import type { SessionService } from '../../auth/session.ts';
 import { readSessionSecret, sessionCookie } from '../../auth/session-http.ts';
 import type { AuthConfig } from '../../config.ts';
-import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { setNoStore } from '../../http/credential-request.ts';
+import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
 import {
   requireRequestAuth,
@@ -22,7 +22,7 @@ export interface SessionRenewDeps {
 
 export function registerSessionRenewRoute(
   app: FastifyInstance,
-  deps: SessionRenewDeps
+  deps: SessionRenewDeps,
 ): void {
   app.post(
     '/v1/auth/session/renew',
@@ -45,10 +45,13 @@ export function registerSessionRenewRoute(
         if (secret === null) {
           throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
         }
-        appendSetCookie(reply, sessionCookie(deps.config, secret, renewed.session));
+        appendSetCookie(
+          reply,
+          sessionCookie(deps.config, secret, renewed.session),
+        );
       }
 
       return { ...toSessionInfo(renewed.session), extended: renewed.extended };
-    }
+    },
   );
 }

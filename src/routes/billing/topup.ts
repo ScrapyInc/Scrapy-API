@@ -14,7 +14,11 @@ interface TopUpBody {
   reference_id?: unknown;
 }
 
-export function registerTopUp(app: FastifyInstance, servicePool: pg.Pool, logger: Logger): void {
+export function registerTopUp(
+  app: FastifyInstance,
+  servicePool: pg.Pool,
+  logger: Logger,
+): void {
   const requireApiKey = createApiKeyMiddleware(servicePool, logger);
 
   app.post<{ Body: TopUpBody }>(
@@ -27,8 +31,15 @@ export function registerTopUp(app: FastifyInstance, servicePool: pg.Pool, logger
       if (typeof body.pack_id !== 'string' || body.pack_id.length === 0) {
         throw new HttpError(400, 'INVALID_PACK', 'pack_id is required');
       }
-      if (body.amount_usd !== undefined && typeof body.amount_usd !== 'number') {
-        throw new HttpError(400, 'INVALID_AMOUNT', 'amount_usd must be a number');
+      if (
+        body.amount_usd !== undefined &&
+        typeof body.amount_usd !== 'number'
+      ) {
+        throw new HttpError(
+          400,
+          'INVALID_AMOUNT',
+          'amount_usd must be a number',
+        );
       }
       if (body.credits !== undefined && typeof body.credits !== 'number') {
         throw new HttpError(400, 'INVALID_CREDITS', 'credits must be a number');
@@ -38,14 +49,22 @@ export function registerTopUp(app: FastifyInstance, servicePool: pg.Pool, logger
         body.reference_id !== null &&
         typeof body.reference_id !== 'string'
       ) {
-        throw new HttpError(400, 'INVALID_REFERENCE_ID', 'reference_id must be a string');
+        throw new HttpError(
+          400,
+          'INVALID_REFERENCE_ID',
+          'reference_id must be a string',
+        );
       }
 
-      const service = createBillingService(createServiceStore(servicePool, logger));
+      const service = createBillingService(
+        createServiceStore(servicePool, logger),
+      );
       const result = await service.topUpCredits({
         userId: user.id,
         packId: body.pack_id,
-        ...(body.amount_usd !== undefined ? { amountUsd: body.amount_usd } : {}),
+        ...(body.amount_usd !== undefined
+          ? { amountUsd: body.amount_usd }
+          : {}),
         ...(body.credits !== undefined ? { credits: body.credits } : {}),
         ...(body.reference_id !== undefined
           ? { referenceId: body.reference_id as string | null }
@@ -53,6 +72,6 @@ export function registerTopUp(app: FastifyInstance, servicePool: pg.Pool, logger
       });
 
       return reply.send(result);
-    }
+    },
   );
 }

@@ -90,9 +90,7 @@ Schema:
         "type": "number"
       }
     },
-    "required": [
-      "score"
-    ],
+    "required": ["score"],
     "type": "object"
   },
   "type": "array"
@@ -119,13 +117,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -141,13 +135,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -163,13 +153,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -185,13 +171,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -485,10 +467,7 @@ Schema:
       "type": "string"
     },
     "key_type": {
-      "enum": [
-        "live",
-        "test"
-      ],
+      "enum": ["live", "test"],
       "type": "string"
     },
     "label": {
@@ -498,9 +477,7 @@ Schema:
       "type": "string"
     }
   },
-  "required": [
-    "key_type"
-  ],
+  "required": ["key_type"],
   "type": "object"
 }
 ```
@@ -680,10 +657,7 @@ Schema:
     "expires_at": {
       "description": "Use a timestamp strictly later than server time or null for no expiry. Omit to inherit a future expiry or no expiry. An expired key requires an explicit choice.",
       "format": "date-time",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     }
   },
   "type": "object"
@@ -980,11 +954,7 @@ Schema:
   "additionalProperties": false,
   "properties": {
     "pack_id": {
-      "enum": [
-        "pack_10usd",
-        "pack_50usd",
-        "pack_100usd"
-      ],
+      "enum": ["pack_10usd", "pack_50usd", "pack_100usd"],
       "type": "string"
     },
     "reference_id": {
@@ -994,10 +964,7 @@ Schema:
       "type": "string"
     }
   },
-  "required": [
-    "pack_id",
-    "reference_id"
-  ],
+  "required": ["pack_id", "reference_id"],
   "type": "object"
 }
 ```
@@ -1064,11 +1031,7 @@ Schema:
   "additionalProperties": false,
   "properties": {
     "pack_id": {
-      "enum": [
-        "pack_10usd",
-        "pack_50usd",
-        "pack_100usd"
-      ],
+      "enum": ["pack_10usd", "pack_50usd", "pack_100usd"],
       "type": "string"
     },
     "reference_id": {
@@ -1078,9 +1041,7 @@ Schema:
       "type": "string"
     }
   },
-  "required": [
-    "pack_id"
-  ],
+  "required": ["pack_id"],
   "type": "object"
 }
 ```
@@ -1143,20 +1104,14 @@ Schema:
       "type": "integer"
     },
     "pack_id": {
-      "enum": [
-        "pack_10usd",
-        "pack_50usd",
-        "pack_100usd"
-      ],
+      "enum": ["pack_10usd", "pack_50usd", "pack_100usd"],
       "type": "string"
     },
     "reference_id": {
       "type": "string"
     }
   },
-  "required": [
-    "pack_id"
-  ],
+  "required": ["pack_id"],
   "type": "object"
 }
 ```
@@ -1280,10 +1235,7 @@ Schema:
       "type": "array"
     }
   },
-  "required": [
-    "packs",
-    "mock_topup_enabled"
-  ],
+  "required": ["packs", "mock_topup_enabled"],
   "type": "object"
 }
 ```
@@ -1463,16 +1415,11 @@ Schema:
   "additionalProperties": false,
   "properties": {
     "tier_id": {
-      "enum": [
-        "paid_starter",
-        "paid_pro"
-      ],
+      "enum": ["paid_starter", "paid_pro"],
       "type": "string"
     }
   },
-  "required": [
-    "tier_id"
-  ],
+  "required": ["tier_id"],
   "type": "object"
 }
 ```
@@ -1641,9 +1588,7 @@ Schema:
       "type": "string"
     }
   },
-  "required": [
-    "effective_at"
-  ],
+  "required": ["effective_at"],
   "type": "object"
 }
 ```
@@ -1739,16 +1684,11 @@ Schema:
   "additionalProperties": false,
   "properties": {
     "destination": {
-      "enum": [
-        "overview",
-        "payment"
-      ],
+      "enum": ["overview", "payment"],
       "type": "string"
     }
   },
-  "required": [
-    "destination"
-  ],
+  "required": ["destination"],
   "type": "object"
 }
 ```
@@ -1883,9 +1823,7 @@ Schema:
       "type": "string"
     }
   },
-  "required": [
-    "id"
-  ],
+  "required": ["id"],
   "type": "object"
 }
 ```
@@ -2063,9 +2001,7 @@ Schema:
       "type": "array"
     }
   },
-  "required": [
-    "tiers"
-  ],
+  "required": ["tiers"],
   "type": "object"
 }
 ```
@@ -2194,9 +2130,7 @@ Schema:
       "type": "boolean"
     }
   },
-  "required": [
-    "received"
-  ],
+  "required": ["received"],
   "type": "object"
 }
 ```
@@ -2262,13 +2196,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -2288,13 +2218,9 @@ Example (generated from the schema):
 {
   "error": {
     "code": "string",
-    "details": [
-      {}
-    ],
+    "details": [{}],
     "message": "string",
-    "supportedCountries": [
-      "string"
-    ]
+    "supportedCountries": ["string"]
   },
   "requestId": "string"
 }
@@ -2337,12 +2263,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     }
   },
-  "required": [
-    "keys",
-    "total",
-    "limit",
-    "offset"
-  ],
+  "required": ["keys", "total", "limit", "offset"],
   "type": "object"
 }
 ```
@@ -2381,10 +2302,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     },
     "key_type": {
-      "enum": [
-        "live",
-        "test"
-      ],
+      "enum": ["live", "test"],
       "type": "string"
     },
     "label": {
@@ -2429,9 +2347,7 @@ Schema: `string` (enum `mock`)
           "type": "string"
         }
       },
-      "required": [
-        "plaintext"
-      ],
+      "required": ["plaintext"],
       "type": "object"
     }
   ]
@@ -2454,10 +2370,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     }
   },
-  "required": [
-    "balance",
-    "updated_at"
-  ],
+  "required": ["balance", "updated_at"],
   "type": "object"
 }
 ```
@@ -2469,35 +2382,19 @@ Schema: `string` (enum `mock`)
   "additionalProperties": false,
   "properties": {
     "amount_usd": {
-      "enum": [
-        10,
-        50,
-        100
-      ],
+      "enum": [10, 50, 100],
       "type": "integer"
     },
     "credits": {
-      "enum": [
-        10000,
-        55000,
-        115000
-      ],
+      "enum": [10000, 55000, 115000],
       "type": "integer"
     },
     "id": {
-      "enum": [
-        "pack_10usd",
-        "pack_50usd",
-        "pack_100usd"
-      ],
+      "enum": ["pack_10usd", "pack_50usd", "pack_100usd"],
       "type": "string"
     }
   },
-  "required": [
-    "id",
-    "amount_usd",
-    "credits"
-  ],
+  "required": ["id", "amount_usd", "credits"],
   "type": "object"
 }
 ```
@@ -2528,12 +2425,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     },
     "period": {
-      "enum": [
-        "30d",
-        "60d",
-        "90d",
-        "ytd"
-      ],
+      "enum": ["30d", "60d", "90d", "ytd"],
       "type": "string"
     }
   },
@@ -2615,12 +2507,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     },
     "period": {
-      "enum": [
-        "30d",
-        "60d",
-        "90d",
-        "ytd"
-      ],
+      "enum": ["30d", "60d", "90d", "ytd"],
       "type": "string"
     },
     "total": {
@@ -2658,10 +2545,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     },
     "environment": {
-      "enum": [
-        "sandbox",
-        "live"
-      ],
+      "enum": ["sandbox", "live"],
       "type": "string"
     },
     "intent_id": {
@@ -2672,12 +2556,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     }
   },
-  "required": [
-    "environment",
-    "client_token",
-    "transaction_id",
-    "intent_id"
-  ],
+  "required": ["environment", "client_token", "transaction_id", "intent_id"],
   "type": "object"
 }
 ```
@@ -2710,20 +2589,14 @@ Schema: `string` (enum `mock`)
           "type": "array"
         }
       },
-      "required": [
-        "code",
-        "message"
-      ],
+      "required": ["code", "message"],
       "type": "object"
     },
     "requestId": {
       "type": "string"
     }
   },
-  "required": [
-    "error",
-    "requestId"
-  ],
+  "required": ["error", "requestId"],
   "type": "object"
 }
 ```
@@ -2764,31 +2637,19 @@ Schema: `string` (enum `mock`)
             "type": "string"
           },
           "key_type": {
-            "enum": [
-              "live",
-              "test"
-            ],
+            "enum": ["live", "test"],
             "type": "string"
           },
           "label": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           },
           "last_used_at": {
             "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           },
           "revoked_at": {
             "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           }
         },
         "required": [
@@ -2808,20 +2669,11 @@ Schema: `string` (enum `mock`)
       "type": "array"
     },
     "period": {
-      "enum": [
-        "30d",
-        "60d",
-        "90d",
-        "ytd"
-      ],
+      "enum": ["30d", "60d", "90d", "ytd"],
       "type": "string"
     }
   },
-  "required": [
-    "period",
-    "as_of",
-    "keys"
-  ],
+  "required": ["period", "as_of", "keys"],
   "type": "object"
 }
 ```
@@ -2839,11 +2691,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     },
     "pack_id": {
-      "enum": [
-        "pack_10usd",
-        "pack_50usd",
-        "pack_100usd"
-      ],
+      "enum": ["pack_10usd", "pack_50usd", "pack_100usd"],
       "type": "string"
     },
     "payment_mode": {
@@ -2879,9 +2727,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     }
   },
-  "required": [
-    "url"
-  ],
+  "required": ["url"],
   "type": "object"
 }
 ```
@@ -2903,9 +2749,7 @@ Schema: `string` (enum `mock`)
           "type": "string"
         }
       },
-      "required": [
-        "last_used_at"
-      ],
+      "required": ["last_used_at"],
       "type": "object"
     }
   ]
@@ -2920,17 +2764,11 @@ Schema: `string` (enum `mock`)
   "properties": {
     "access_until": {
       "format": "date-time",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "cancellation_at": {
       "format": "date-time",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "checkout_options": {
       "properties": {
@@ -2947,11 +2785,7 @@ Schema: `string` (enum `mock`)
                 "type": "string"
               }
             },
-            "required": [
-              "tier_id",
-              "name",
-              "monthly_price_cents"
-            ],
+            "required": ["tier_id", "name", "monthly_price_cents"],
             "type": "object"
           },
           "type": "array"
@@ -2960,15 +2794,8 @@ Schema: `string` (enum `mock`)
           "type": "boolean"
         },
         "environment": {
-          "enum": [
-            "sandbox",
-            "live",
-            null
-          ],
-          "type": [
-            "string",
-            "null"
-          ]
+          "enum": ["sandbox", "live", null],
+          "type": ["string", "null"]
         },
         "open_intent": {
           "properties": {
@@ -2983,10 +2810,7 @@ Schema: `string` (enum `mock`)
               "type": "string"
             },
             "transaction_id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": ["string", "null"]
             }
           },
           "required": [
@@ -2995,44 +2819,23 @@ Schema: `string` (enum `mock`)
             "transaction_id",
             "confirmation_pending"
           ],
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": ["object", "null"]
         }
       },
-      "required": [
-        "enabled",
-        "environment",
-        "available_tiers",
-        "open_intent"
-      ],
+      "required": ["enabled", "environment", "available_tiers", "open_intent"],
       "type": "object"
     },
     "environment": {
-      "enum": [
-        "sandbox",
-        "live",
-        null
-      ],
-      "type": [
-        "string",
-        "null"
-      ]
+      "enum": ["sandbox", "live", null],
+      "type": ["string", "null"]
     },
     "paid_from": {
       "format": "date-time",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "paid_through": {
       "format": "date-time",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "pending_downgrade": {
       "properties": {
@@ -3047,28 +2850,14 @@ Schema: `string` (enum `mock`)
           "type": "string"
         }
       },
-      "required": [
-        "target_tier_id",
-        "effective_at",
-        "status"
-      ],
-      "type": [
-        "object",
-        "null"
-      ]
+      "required": ["target_tier_id", "effective_at", "status"],
+      "type": ["object", "null"]
     },
     "portal_available": {
       "type": "boolean"
     },
     "status": {
-      "enum": [
-        "none",
-        "active",
-        "past_due",
-        "canceled",
-        "paused",
-        "trialing"
-      ],
+      "enum": ["none", "active", "past_due", "canceled", "paused", "trialing"],
       "type": "string"
     },
     "tier_id": {
@@ -3105,10 +2894,7 @@ Schema: `string` (enum `mock`)
         "recurring_total_cents",
         "expires_at"
       ],
-      "type": [
-        "object",
-        "null"
-      ]
+      "type": ["object", "null"]
     }
   },
   "required": [
@@ -3141,11 +2927,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     },
     "id": {
-      "enum": [
-        "free",
-        "paid_starter",
-        "paid_pro"
-      ],
+      "enum": ["free", "paid_starter", "paid_pro"],
       "type": "string"
     },
     "monthly_price_cents": {
@@ -3248,9 +3030,7 @@ Schema: `string` (enum `mock`)
   "additionalProperties": false,
   "properties": {
     "currency": {
-      "enum": [
-        "USD"
-      ],
+      "enum": ["USD"],
       "type": "string"
     },
     "due_now_cents": {
@@ -3336,11 +3116,7 @@ Schema: `string` (enum `mock`)
       "type": "integer"
     },
     "id": {
-      "enum": [
-        "free",
-        "paid_starter",
-        "paid_pro"
-      ],
+      "enum": ["free", "paid_starter", "paid_pro"],
       "type": "string"
     },
     "monthly_search_cap": {
@@ -3351,12 +3127,7 @@ Schema: `string` (enum `mock`)
       "type": "string"
     }
   },
-  "required": [
-    "id",
-    "name",
-    "daily_search_cap",
-    "monthly_search_cap"
-  ],
+  "required": ["id", "name", "daily_search_cap", "monthly_search_cap"],
   "type": "object"
 }
 ```
@@ -3375,19 +3146,11 @@ Schema: `string` (enum `mock`)
       "type": "string"
     },
     "tier": {
-      "enum": [
-        "free",
-        "paid_starter",
-        "paid_pro"
-      ],
+      "enum": ["free", "paid_starter", "paid_pro"],
       "type": "string"
     }
   },
-  "required": [
-    "id",
-    "email",
-    "tier"
-  ],
+  "required": ["id", "email", "tier"],
   "type": "object"
 }
 ```

@@ -24,12 +24,17 @@ export function isSecureOrigin(appOrigin: string): boolean {
 
 export function cookieNames(appOrigin: string): CookieNames {
   if (isSecureOrigin(appOrigin)) {
-    return { session: '__Host-scrapy-session', context: '__Host-scrapy-context' };
+    return {
+      session: '__Host-scrapy-session',
+      context: '__Host-scrapy-context',
+    };
   }
   return { session: 'scrapy-session-local', context: 'scrapy-context-local' };
 }
 
-export function parseCookieHeader(header: string | undefined): Map<string, string> {
+export function parseCookieHeader(
+  header: string | undefined,
+): Map<string, string> {
   const cookies = new Map<string, string>();
   if (!header) return cookies;
 
@@ -56,7 +61,10 @@ export function parseCookieHeader(header: string | undefined): Map<string, strin
   return cookies;
 }
 
-export function readCookieSecret(request: FastifyRequest, name: string): string | null {
+export function readCookieSecret(
+  request: FastifyRequest,
+  name: string,
+): string | null {
   let cookies: Map<string, string>;
   try {
     cookies = parseCookieHeader(request.headers.cookie);
@@ -64,7 +72,9 @@ export function readCookieSecret(request: FastifyRequest, name: string): string 
     return null;
   }
   const value = cookies.get(name);
-  return value !== undefined && COOKIE_SECRET_PATTERN.test(value) ? value : null;
+  return value !== undefined && COOKIE_SECRET_PATTERN.test(value)
+    ? value
+    : null;
 }
 
 export interface SerializeCookieOptions {
@@ -75,9 +85,12 @@ export interface SerializeCookieOptions {
 export function serializeCookie(
   name: string,
   value: string,
-  options: SerializeCookieOptions
+  options: SerializeCookieOptions,
 ): string {
-  if (!COOKIE_NAME_PATTERN.test(name) || (value !== '' && !COOKIE_SECRET_PATTERN.test(value))) {
+  if (
+    !COOKIE_NAME_PATTERN.test(name) ||
+    (value !== '' && !COOKIE_SECRET_PATTERN.test(value))
+  ) {
     throw new CookieParseError('Malformed cookie');
   }
   const parts = [`${name}=${value}`, 'Path=/'];

@@ -7,18 +7,21 @@ import {
   generateSessionSecret,
   sessionTimes,
 } from '../../auth/session.ts';
-import {
-  clearContextCookie,
-  sessionCookie,
-} from '../../auth/session-http.ts';
+import { clearContextCookie, sessionCookie } from '../../auth/session-http.ts';
 import type { SignInReservation } from '../../auth/signin-limiter.ts';
-import { signInUnavailable, SignInLimiter } from '../../auth/signin-limiter.ts';
+import { SignInLimiter, signInUnavailable } from '../../auth/signin-limiter.ts';
 import { parseSigninBody } from '../../auth/validation.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
-import { CREDENTIAL_BODY_LIMIT_BYTES, setNoStore } from '../../http/credential-request.ts';
+import {
+  CREDENTIAL_BODY_LIMIT_BYTES,
+  setNoStore,
+} from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
 import { appendSetCookie } from '../../http/set-cookie.ts';
-import { requireCredentialBinding, type CredentialBindingDeps } from './binding.ts';
+import {
+  type CredentialBindingDeps,
+  requireCredentialBinding,
+} from './binding.ts';
 import { toSessionUser } from './session-view.ts';
 
 export interface SignInAdmission {
@@ -32,7 +35,10 @@ export interface SigninRouteDeps extends CredentialBindingDeps {
   admission: SignInAdmission;
 }
 
-export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps): void {
+export function registerSigninRoute(
+  app: FastifyInstance,
+  deps: SigninRouteDeps,
+): void {
   app.post(
     '/v1/auth/signin',
     { bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES },
@@ -58,7 +64,10 @@ export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps)
         email: input.email,
         passwordHash: account.passwordHash,
         securityVersion: account.securityVersion,
-        contextDigest: binding.kind === 'context' ? digestSessionSecret(binding.secret) : null,
+        contextDigest:
+          binding.kind === 'context'
+            ? digestSessionSecret(binding.secret)
+            : null,
         secretDigest: digestSessionSecret(secret),
         deviceLabel: deviceLabelForUserAgent(request.headers['user-agent']),
         now,
@@ -70,17 +79,24 @@ export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps)
         throw new HttpError(
           409,
           'AUTH_CONTEXT_CHANGED',
-          'Browser context changed. Try again.'
+          'Browser context changed. Try again.',
         );
       }
       if (result.outcome === 'credentials_changed') {
-        throw new HttpError(401, 'UNAUTHORIZED', 'Credentials changed. Sign in again.');
+        throw new HttpError(
+          401,
+          'UNAUTHORIZED',
+          'Credentials changed. Sign in again.',
+        );
       }
 
-      appendSetCookie(reply, sessionCookie(deps.config, secret, result.session));
+      appendSetCookie(
+        reply,
+        sessionCookie(deps.config, secret, result.session),
+      );
       appendSetCookie(reply, clearContextCookie(deps.config));
       return { user: toSessionUser(result.user) };
-    }
+    },
   );
 }
 
@@ -88,13 +104,16 @@ export const unavailableSignInAdmission: SignInAdmission = {
   async reserve(): Promise<never> {
     throw signInUnavailable();
   },
-  async release(): Promise<void> {
+  release(): Promise<void> {
+    return Promise.resolve();
   },
 };
 
 export function createSignInAdmission(
   redis: ConstructorParameters<typeof SignInLimiter>[0] | undefined,
-  keySecret: string
+  keySecret: string,
 ): SignInAdmission {
-  return redis ? new SignInLimiter(redis, keySecret) : unavailableSignInAdmission;
+  return redis
+    ? new SignInLimiter(redis, keySecret)
+    : unavailableSignInAdmission;
 }

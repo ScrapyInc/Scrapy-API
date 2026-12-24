@@ -5,11 +5,19 @@ import { PaddleHttpError } from '../../../src/billing/paddle-http.ts';
 import { createSubscriptionUpgradeService } from '../../../src/billing/subscription-upgrade.ts';
 import type { ServiceReader } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
-import { createChangeFixture, NOW, PRO_PRICE, USER_ID } from '../../fixtures/subscription-changes.ts';
+import {
+  createChangeFixture,
+  NOW,
+  PRO_PRICE,
+  USER_ID,
+} from '../../fixtures/subscription-changes.ts';
 
 test('upgrade rejects malformed or non-USD quote totals without persisting a quote', async () => {
   const h = createChangeFixture();
-  const service = createSubscriptionUpgradeService({ ...h, serviceStore: { withSnapshot: () => assert.fail() } });
+  const service = createSubscriptionUpgradeService({
+    ...h,
+    serviceStore: { withSnapshot: () => assert.fail() },
+  });
   h.immediateTotals.currency_code = 'EUR';
   await assert.rejects(service.preview(USER_ID), { statusCode: 503 });
   h.immediateTotals.currency_code = 'USD';
@@ -20,7 +28,10 @@ test('upgrade rejects malformed or non-USD quote totals without persisting a quo
 
 test('upgrade rechecks expiry under the subscription lock after re-preview', async () => {
   const h = createChangeFixture();
-  const service = createSubscriptionUpgradeService({ ...h, serviceStore: { withSnapshot: () => assert.fail() } });
+  const service = createSubscriptionUpgradeService({
+    ...h,
+    serviceStore: { withSnapshot: () => assert.fail() },
+  });
   const quote = await service.preview(USER_ID);
   const preview = h.paddleHttp.previewSubscriptionUpdate;
   h.paddleHttp.previewSubscriptionUpdate = async (id, update) => {
@@ -28,38 +39,64 @@ test('upgrade rechecks expiry under the subscription lock after re-preview', asy
     return preview(id, update);
   };
 
-  await assert.rejects(service.confirm(USER_ID, quote.id), { statusCode: 409, code: 'UPGRADE_QUOTE_EXPIRED' });
+  await assert.rejects(service.confirm(USER_ID, quote.id), {
+    statusCode: 409,
+    code: 'UPGRADE_QUOTE_EXPIRED',
+  });
   assert.equal(h.updates.length, 0);
 });
 
 test('concurrent confirmations only send one Paddle write and preserve existing custom data', async () => {
   const h = createChangeFixture();
-  const reader = { findUserById: async () => null, findAllTiers: async () => [] };
+  const reader = {
+    findUserById: async () => null,
+    findAllTiers: async () => [],
+  };
   const service = createSubscriptionUpgradeService({
     ...h,
-    serviceStore: { withSnapshot: (fn) => fn(reader as unknown as ServiceReader) },
+    serviceStore: {
+      withSnapshot: (fn) => fn(reader as unknown as ServiceReader),
+    },
   });
   const quote = await service.preview(USER_ID);
-  const results = await Promise.allSettled([service.confirm(USER_ID, quote.id), service.confirm(USER_ID, quote.id)]);
-  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
+  const results = await Promise.allSettled([
+    service.confirm(USER_ID, quote.id),
+    service.confirm(USER_ID, quote.id),
+  ]);
+  assert.equal(
+    results.filter(({ status }) => status === 'fulfilled').length,
+    1,
+  );
   const rejected = results.find(({ status }) => status === 'rejected');
   assert.ok(rejected?.status === 'rejected');
   assert.ok(rejected.reason instanceof HttpError);
   assert.equal(rejected.reason.code, 'UPGRADE_QUOTE_STALE');
-  assert.deepEqual(h.updates, [{
-    items: [{ price_id: PRO_PRICE, quantity: 1 }], proration_billing_mode: 'prorated_immediately',
-    on_payment_failure: 'prevent_change', custom_data: { account: 'existing metadata', scrapy_upgrade: quote.id },
-  }]);
+  assert.deepEqual(h.updates, [
+    {
+      items: [{ price_id: PRO_PRICE, quantity: 1 }],
+      proration_billing_mode: 'prorated_immediately',
+      on_payment_failure: 'prevent_change',
+      custom_data: { account: 'existing metadata', scrapy_upgrade: quote.id },
+    },
+  ]);
 });
 
 test('a definite provider rejection fails the quote and allows a new quote', async () => {
   const h = createChangeFixture();
-  const service = createSubscriptionUpgradeService({ ...h, serviceStore: { withSnapshot: () => assert.fail() } });
+  const service = createSubscriptionUpgradeService({
+    ...h,
+    serviceStore: { withSnapshot: () => assert.fail() },
+  });
   const quote = await service.preview(USER_ID);
-  h.paddleHttp.updateSubscription = async () => { throw new PaddleHttpError(400); };
+  h.paddleHttp.updateSubscription = async () => {
+    throw new PaddleHttpError(400);
+  };
 
   await assert.rejects(service.confirm(USER_ID, quote.id), { statusCode: 503 });
-  assert.equal((await h.paddleStore.getUpgradeByUserId(USER_ID))?.status, 'failed');
+  assert.equal(
+    (await h.paddleStore.getUpgradeByUserId(USER_ID))?.status,
+    'failed',
+  );
   const freshQuote = await service.preview(USER_ID);
   assert.notEqual(freshQuote.id, quote.id);
 });

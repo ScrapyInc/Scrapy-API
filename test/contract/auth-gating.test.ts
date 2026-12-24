@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import type pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
-import { testSearchConfig } from '../fixtures/search-config.ts';
-import { createTestConfig } from '../fixtures/config.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { RefreshStore } from '../../src/refresh/store.ts';
+import { createTestConfig } from '../fixtures/config.ts';
+import { testSearchConfig } from '../fixtures/search-config.ts';
 
 function config(): AppConfig {
   return createTestConfig();
@@ -20,31 +20,43 @@ function fakeServicePool(): pg.Pool {
     async query(sql: string) {
       if (sql.replace(/\s+/g, ' ').includes('FROM tiers')) {
         return {
-          rows: [{
-            id: 'free',
-            name: 'Free',
-            daily_search_cap: 100,
-            monthly_search_cap: null,
-            credit_per_search: 1,
-            created_at: new Date(),
-          }],
+          rows: [
+            {
+              id: 'free',
+              name: 'Free',
+              daily_search_cap: 100,
+              monthly_search_cap: null,
+              credit_per_search: 1,
+              created_at: new Date(),
+            },
+          ],
         };
       }
       return { rows: [] };
     },
-    release() {},
+    release() {
+      return undefined;
+    },
   };
   return {
-    async connect() { return client; },
-    async query(sql: string) { return client.query(sql); },
+    async connect() {
+      return client;
+    },
+    async query(sql: string) {
+      return client.query(sql);
+    },
   } as unknown as pg.Pool;
 }
 
 const catalog: CatalogStore = {
   async withSnapshot(fn) {
     return fn({
-      async findBySku() { return []; },
-      async findNameCandidates() { return []; },
+      async findBySku() {
+        return [];
+      },
+      async findNameCandidates() {
+        return [];
+      },
     });
   },
 };
@@ -53,9 +65,15 @@ const refreshStore: RefreshStore = {
   async admit() {
     return { runId: '00000000-0000-4000-8000-000000000001' };
   },
-  async recordDispatch() {},
-  async getRun() { return null; },
-  async listChains() { return []; },
+  recordDispatch() {
+    return Promise.resolve();
+  },
+  async getRun() {
+    return null;
+  },
+  async listChains() {
+    return [];
+  },
 };
 
 test('gated endpoints require an API key while public endpoints stay open', async () => {
@@ -77,13 +95,23 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
     { method: 'GET', url: '/v1/search?country=IL&queryType=name&q=milk' },
     { method: 'GET', url: '/v1/chains' },
     { method: 'POST', url: '/v1/refreshes', payload: {} },
-    { method: 'GET', url: '/v1/refreshes/00000000-0000-4000-8000-000000000001' },
+    {
+      method: 'GET',
+      url: '/v1/refreshes/00000000-0000-4000-8000-000000000001',
+    },
   ] as const;
 
   for (const request of gated) {
     const response = await app.inject(request);
-    assert.equal(response.statusCode, 401, `${request.method} ${request.url} should be gated`);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'UNAUTHORIZED');
+    assert.equal(
+      response.statusCode,
+      401,
+      `${request.method} ${request.url} should be gated`,
+    );
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'UNAUTHORIZED',
+    );
   }
 
   const health = await app.inject({ method: 'GET', url: '/health/live' });
@@ -105,8 +133,15 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
   ] as const;
   for (const request of removed) {
     const response = await app.inject(request);
-    assert.equal(response.statusCode, 404, `${request.method} ${request.url} is removed`);
-    assert.equal(response.json<{ error: { code: string } }>().error.code, 'NOT_FOUND');
+    assert.equal(
+      response.statusCode,
+      404,
+      `${request.method} ${request.url} is removed`,
+    );
+    assert.equal(
+      response.json<{ error: { code: string } }>().error.code,
+      'NOT_FOUND',
+    );
   }
 
   const tiers = await app.inject({ method: 'GET', url: '/v1/billing/tiers' });

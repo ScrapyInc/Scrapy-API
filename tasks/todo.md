@@ -501,6 +501,7 @@ Instrument each branch and compare the complete request against Task 1 under ide
 ## Stage 1 — Identity & Access (API Keys) — COMPLETE
 
 All Stage 1 tasks implemented and tested:
+
 - Auth routes: signup, login, refresh, create-key, list-keys, revoke-key, rotate-key
 - Auth utilities: password hashing (bcrypt cost 12), JWT tokens (15m/30d), API key generation/validation
 - Middleware: requireLogin (access token), requireApiKey (API key)

@@ -45,7 +45,9 @@ export function scoreMatch(
     if (normalizedName.startsWith(q)) score += 2000;
   }
 
-  const manufacturerOverlap = qTokens.filter((token) => mTokens.includes(token)).length;
+  const manufacturerOverlap = qTokens.filter((token) =>
+    mTokens.includes(token),
+  ).length;
   score += manufacturerOverlap * 50;
 
   const lengthFactor = Math.max(0.4, 1 / Math.log(Math.max(3, nTokens.length)));

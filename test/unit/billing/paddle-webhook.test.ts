@@ -4,7 +4,10 @@ import { test } from 'node:test';
 
 import Fastify from 'fastify';
 
-import { registerPaddleWebhook, verifyPaddleSignature } from '../../../src/routes/billing/paddle-webhook.ts';
+import {
+  registerPaddleWebhook,
+  verifyPaddleSignature,
+} from '../../../src/routes/billing/paddle-webhook.ts';
 
 const secret = 'test-secret';
 const raw = Buffer.from('{ "message": "café" }\n');
@@ -13,25 +16,44 @@ const seconds = Math.floor(now.getTime() / 1_000);
 const otherSignature = 'a'.repeat(64);
 
 function header(timestamp = seconds, body = raw): string {
-  const digest = createHmac('sha256', secret).update(`${timestamp}:`).update(body).digest('hex');
+  const digest = createHmac('sha256', secret)
+    .update(`${timestamp}:`)
+    .update(body)
+    .digest('hex');
   return `ts=${timestamp};h1=${digest}`;
 }
 
 test('verifies the signed raw bytes, including multiple h1 values and the replay boundary', () => {
-  for (const signature of [header(), `h1=${otherSignature}; ${header()}`, header(seconds - 5), header(seconds + 5)]) {
+  for (const signature of [
+    header(),
+    `h1=${otherSignature}; ${header()}`,
+    header(seconds - 5),
+    header(seconds + 5),
+  ]) {
     assert.equal(verifyPaddleSignature(raw, signature, secret, now), true);
   }
 });
 
 test('rejects incorrect signatures, old and future timestamps, and malformed headers', () => {
   for (const signature of [
-    undefined, '', `ts=${seconds};h1=${otherSignature}`, header(seconds - 6), header(seconds + 6),
-    `ts=${seconds};${header()}`, `ts=${seconds};h1=00`, `ts=not-unix;h1=${otherSignature}`,
-    `ts=${seconds}`, `h1=${otherSignature}`, `${header()};h1=malformed`,
+    undefined,
+    '',
+    `ts=${seconds};h1=${otherSignature}`,
+    header(seconds - 6),
+    header(seconds + 6),
+    `ts=${seconds};${header()}`,
+    `ts=${seconds};h1=00`,
+    `ts=not-unix;h1=${otherSignature}`,
+    `ts=${seconds}`,
+    `h1=${otherSignature}`,
+    `${header()};h1=malformed`,
   ]) {
     assert.equal(verifyPaddleSignature(raw, signature, secret, now), false);
   }
-  assert.equal(verifyPaddleSignature(Buffer.from('{}'), header(), secret, now), false);
+  assert.equal(
+    verifyPaddleSignature(Buffer.from('{}'), header(), secret, now),
+    false,
+  );
 });
 
 test('the webhook plugin rejects non-JSON and malformed signed event fields', async (t) => {
@@ -39,10 +61,21 @@ test('the webhook plugin rejects non-JSON and malformed signed event fields', as
   t.after(() => app.close());
   registerPaddleWebhook(app, {
     config: {
-      checkoutEnvironment: 'sandbox', subscriptionsEnabled: true,
-      sandbox: { apiKey: 'key', clientToken: 'token', webhookSecret: secret, starterPriceId: 'starter', proPriceId: 'pro' },
+      checkoutEnvironment: 'sandbox',
+      subscriptionsEnabled: true,
+      sandbox: {
+        apiKey: 'key',
+        clientToken: 'token',
+        webhookSecret: secret,
+        starterPriceId: 'starter',
+        proPriceId: 'pro',
+      },
     },
-    store: { async enqueuePaddleEvent() { assert.fail('Invalid event reached enqueue'); } },
+    store: {
+      async enqueuePaddleEvent() {
+        assert.fail('Invalid event reached enqueue');
+      },
+    },
     now: () => now,
   });
   const event = {
@@ -62,8 +95,13 @@ test('the webhook plugin rejects non-JSON and malformed signed event fields', as
   for (const entry of cases) {
     const payload = Buffer.from(JSON.stringify(entry.event));
     const response = await app.inject({
-      method: 'POST', url: '/v1/billing/webhooks/paddle/sandbox', payload,
-      headers: { 'content-type': entry.type ?? 'application/json', 'paddle-signature': header(seconds, payload) },
+      method: 'POST',
+      url: '/v1/billing/webhooks/paddle/sandbox',
+      payload,
+      headers: {
+        'content-type': entry.type ?? 'application/json',
+        'paddle-signature': header(seconds, payload),
+      },
     });
     assert.equal(response.statusCode, entry.status, response.body);
   }

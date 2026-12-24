@@ -2,9 +2,12 @@ import type { FastifyInstance } from 'fastify';
 
 import { setNoStore } from '../../http/credential-request.ts';
 import { requireRequestAuth } from '../../http/session-middleware.ts';
-import { keyNotFound, readKeyRecordId, type KeyRouteDeps } from './key-view.ts';
+import { type KeyRouteDeps, keyNotFound, readKeyRecordId } from './key-view.ts';
 
-export function registerRevokeKey(app: FastifyInstance, deps: KeyRouteDeps): void {
+export function registerRevokeKey(
+  app: FastifyInstance,
+  deps: KeyRouteDeps,
+): void {
   app.post(
     '/v1/auth/keys/:id/revoke',
     {
@@ -18,10 +21,10 @@ export function registerRevokeKey(app: FastifyInstance, deps: KeyRouteDeps): voi
       const auth = requireRequestAuth(request);
       const result = await deps.store.revokeOwnedApiKey(
         auth.user.id,
-        readKeyRecordId(request.params)
+        readKeyRecordId(request.params),
       );
       if (result === 'not_found') throw keyNotFound();
       return reply.code(204).send();
-    }
+    },
   );
 }

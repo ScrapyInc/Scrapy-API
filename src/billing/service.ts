@@ -41,13 +41,19 @@ export function createBillingService(store: ServiceStore): BillingService {
     async topUpCredits(request: TopUpRequest): Promise<TopUpResult> {
       const pack = getCreditPack(request.packId);
       if (!pack) {
-        throw new HttpError(400, 'INVALID_PACK', `Unknown credit pack: ${request.packId}`);
+        throw new HttpError(
+          400,
+          'INVALID_PACK',
+          `Unknown credit pack: ${request.packId}`,
+        );
       }
 
       assertPackAmount(request.amountUsd, pack.amountUsd, 'amount_usd');
       assertPackCredits(request.credits, pack.credits);
 
-      const user = await store.withSnapshot((reader) => reader.findUserById(request.userId));
+      const user = await store.withSnapshot((reader) =>
+        reader.findUserById(request.userId),
+      );
       if (!user) {
         throw new HttpError(404, 'NOT_FOUND', 'Developer not found');
       }
@@ -58,7 +64,7 @@ export function createBillingService(store: ServiceStore): BillingService {
         pack.credits,
         'topup',
         referenceId,
-        pack.amountCents
+        pack.amountCents,
       );
 
       return {
@@ -73,7 +79,11 @@ export function createBillingService(store: ServiceStore): BillingService {
     async mockTopUpCredits(request: MockTopUpRequest): Promise<TopUpResult> {
       const pack = getCreditPack(request.packId);
       if (!pack) {
-        throw new HttpError(400, 'INVALID_PACK', `Unknown credit pack: ${request.packId}`);
+        throw new HttpError(
+          400,
+          'INVALID_PACK',
+          `Unknown credit pack: ${request.packId}`,
+        );
       }
 
       const referenceId = request.referenceId ?? `mock:${randomUUID()}`;
@@ -82,7 +92,7 @@ export function createBillingService(store: ServiceStore): BillingService {
         pack.credits,
         'mock_topup',
         referenceId,
-        pack.amountCents
+        pack.amountCents,
       );
 
       return {
@@ -96,27 +106,53 @@ export function createBillingService(store: ServiceStore): BillingService {
   };
 }
 
-function assertPackAmount(amountUsd: number | undefined, expected: number, field: string): void {
+function assertPackAmount(
+  amountUsd: number | undefined,
+  expected: number,
+  field: string,
+): void {
   if (amountUsd === undefined) return;
   if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
-    throw new HttpError(400, 'INVALID_AMOUNT', `${field} must be a positive number`);
+    throw new HttpError(
+      400,
+      'INVALID_AMOUNT',
+      `${field} must be a positive number`,
+    );
   }
   if (amountUsd !== expected) {
-    throw new HttpError(400, 'INVALID_AMOUNT', `${field} must be ${expected} for this pack`);
+    throw new HttpError(
+      400,
+      'INVALID_AMOUNT',
+      `${field} must be ${expected} for this pack`,
+    );
   }
 }
 
-function assertPackCredits(credits: number | undefined, expected: number): void {
+function assertPackCredits(
+  credits: number | undefined,
+  expected: number,
+): void {
   if (credits === undefined) return;
   if (!Number.isInteger(credits) || credits <= 0) {
-    throw new HttpError(400, 'INVALID_CREDITS', 'credits must be a positive integer');
+    throw new HttpError(
+      400,
+      'INVALID_CREDITS',
+      'credits must be a positive integer',
+    );
   }
   if (credits !== expected) {
-    throw new HttpError(400, 'INVALID_CREDITS', `credits must be ${expected} for this pack`);
+    throw new HttpError(
+      400,
+      'INVALID_CREDITS',
+      `credits must be ${expected} for this pack`,
+    );
   }
 }
 
-function resolveReferenceId(referenceId: string | null | undefined, packId: string): string {
+function resolveReferenceId(
+  referenceId: string | null | undefined,
+  packId: string,
+): string {
   const trimmed = referenceId?.trim();
   if (trimmed) return trimmed;
   return `${packId}:${randomUUID()}`;

@@ -6,20 +6,24 @@ export interface CounterValues {
   monthlyCount: number;
 }
 
-export function getDailyCounterKey(userId: string, date: Date = new Date()): string {
+export function getDailyCounterKey(
+  userId: string,
+  date: Date = new Date(),
+): string {
   return `metering:daily:user:${userId}:${date.toISOString().slice(0, 10)}`;
 }
 
-export function getMonthlyCounterKey(userId: string, date: Date = new Date()): string {
+export function getMonthlyCounterKey(
+  userId: string,
+  date: Date = new Date(),
+): string {
   return `metering:monthly:user:${userId}:${date.toISOString().slice(0, 7)}`;
 }
 
 export function getNextDailyReset(date: Date = new Date()): Date {
-  return new Date(Date.UTC(
-    date.getUTCFullYear(),
-    date.getUTCMonth(),
-    date.getUTCDate() + 1,
-  ));
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1),
+  );
 }
 
 export function getNextMonthlyReset(date: Date = new Date()): Date {
@@ -27,20 +31,28 @@ export function getNextMonthlyReset(date: Date = new Date()): Date {
 }
 
 export function getDailyTtl(date: Date = new Date()): number {
-  return Math.max(1, Math.ceil((getNextDailyReset(date).getTime() - date.getTime()) / 1000));
+  return Math.max(
+    1,
+    Math.ceil((getNextDailyReset(date).getTime() - date.getTime()) / 1000),
+  );
 }
 
 export function getMonthlyTtl(date: Date = new Date()): number {
-  return Math.max(1, Math.ceil((getNextMonthlyReset(date).getTime() - date.getTime()) / 1000));
+  return Math.max(
+    1,
+    Math.ceil((getNextMonthlyReset(date).getTime() - date.getTime()) / 1000),
+  );
 }
 
 export function getSecondsUntilReset(
   tier: Pick<Tier, 'dailySearchCap' | 'monthlySearchCap'>,
-  date: Date = new Date()
+  date: Date = new Date(),
 ): number {
   const resets: number[] = [];
-  if (tier.dailySearchCap !== null) resets.push(getNextDailyReset(date).getTime());
-  if (tier.monthlySearchCap !== null) resets.push(getNextMonthlyReset(date).getTime());
+  if (tier.dailySearchCap !== null)
+    resets.push(getNextDailyReset(date).getTime());
+  if (tier.monthlySearchCap !== null)
+    resets.push(getNextMonthlyReset(date).getTime());
   if (resets.length === 0) return 1;
   return Math.max(1, Math.ceil((Math.min(...resets) - date.getTime()) / 1000));
 }
@@ -52,22 +64,16 @@ export function getEndOfDay(date: Date = new Date()): string {
 }
 
 export function getEndOfMonth(date: Date = new Date()): string {
-  return new Date(Date.UTC(
-    date.getUTCFullYear(),
-    date.getUTCMonth() + 1,
-    0,
-    23,
-    59,
-    59,
-    999,
-  )).toISOString();
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0, 23, 59, 59, 999),
+  ).toISOString();
 }
 
 export async function incrementCounters(
   redis: RedisInstance,
   userId: string,
   tier: Tier,
-  date: Date = new Date()
+  date: Date = new Date(),
 ): Promise<CounterValues> {
   const hasDaily = tier.dailySearchCap !== null;
   const hasMonthly = tier.monthlySearchCap !== null;
@@ -95,7 +101,7 @@ export async function decrementCounters(
   redis: RedisInstance,
   userId: string,
   tier: Tier,
-  date: Date = new Date()
+  date: Date = new Date(),
 ): Promise<CounterValues> {
   const hasDaily = tier.dailySearchCap !== null;
   const hasMonthly = tier.monthlySearchCap !== null;
@@ -115,7 +121,7 @@ export async function getCounters(
   redis: RedisInstance,
   userId: string,
   tier: Tier,
-  date: Date = new Date()
+  date: Date = new Date(),
 ): Promise<CounterValues> {
   const hasDaily = tier.dailySearchCap !== null;
   const hasMonthly = tier.monthlySearchCap !== null;

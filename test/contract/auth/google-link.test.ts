@@ -6,11 +6,18 @@ import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
-import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
@@ -36,7 +43,9 @@ interface Harness {
   setNextClaims: (claims: Record<string, unknown>) => void;
 }
 
-async function harness(options: { store?: FakeAuthStore } = {}): Promise<Harness> {
+async function harness(
+  options: { store?: FakeAuthStore } = {},
+): Promise<Harness> {
   const clock = { now: NOW };
   const store = options.store ?? new FakeAuthStore();
   const authority = await createGoogleTestAuthority();
@@ -48,7 +57,10 @@ async function harness(options: { store?: FakeAuthStore } = {}): Promise<Harness
 
   const app = buildApp({
     config: createTestConfig({
-      auth: createTestAuthConfig({ appOrigin: ORIGIN, googleClientId: CLIENT_ID }),
+      auth: createTestAuthConfig({
+        appOrigin: ORIGIN,
+        googleClientId: CLIENT_ID,
+      }),
     }),
     logger: createLoggerFactory({
       level: 'error',
@@ -91,7 +103,7 @@ function seedSession(
   store: FakeAuthStore,
   user: User,
   secret: string,
-  overrides: Partial<UserSession> = {}
+  overrides: Partial<UserSession> = {},
 ): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: `00000000-0000-4000-8000-${String(store.sessions.length + 1).padStart(12, '0')}`,
@@ -106,7 +118,7 @@ function seedSession(
 
 function sessionHeaders(
   secret: string,
-  extra: Record<string, string> = {}
+  extra: Record<string, string> = {},
 ): Record<string, string> {
   return {
     origin: ORIGIN,
@@ -119,12 +131,15 @@ function sessionHeaders(
 async function runLinkCallback(
   app: FastifyInstance,
   secret: string,
-  sessionId?: string
+  sessionId?: string,
 ): Promise<string> {
   const start = await app.inject({
     method: 'POST',
     url: '/v1/auth/google/start',
-    headers: sessionHeaders(secret, sessionId ? { 'x-session-id': sessionId } : {}),
+    headers: sessionHeaders(
+      secret,
+      sessionId ? { 'x-session-id': sessionId } : {},
+    ),
     payload: { purpose: 'link' },
   });
   assert.equal(start.statusCode, 200);
@@ -138,17 +153,24 @@ async function runLinkCallback(
     headers: { cookie: `scrapy-session-local=${secret}` },
   });
   assert.equal(cb.statusCode, 303);
-  const match = /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})&purpose=link$/.exec(
-    String(cb.headers.location)
-  );
+  const match =
+    /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})&purpose=link$/.exec(
+      String(cb.headers.location),
+    );
   assert.ok(match, String(cb.headers.location));
   return match[1]!;
 }
 
 test('B22: link completes with no cookie, supports idempotent same identity, and rejects conflicts/wrong sessions', async () => {
   const { app, store, setNextClaims } = await harness();
-  const user = store.addUser({ email: 'dev@example.com', passwordHash: PASSWORD_HASH });
-  const otherUser = store.addUser({ email: 'other@example.com', passwordHash: PASSWORD_HASH });
+  const user = store.addUser({
+    email: 'dev@example.com',
+    passwordHash: PASSWORD_HASH,
+  });
+  const otherUser = store.addUser({
+    email: 'other@example.com',
+    passwordHash: PASSWORD_HASH,
+  });
   const secret = 'a'.repeat(43);
   const otherSessionSecret = 'b'.repeat(43);
   const thirdUserSecret = 'c'.repeat(43);
@@ -186,7 +208,10 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
   assert.equal(linked.statusCode, 200);
   assert.equal(linked.headers['cache-control'], 'no-store');
   assert.equal(linked.headers['set-cookie'], undefined);
-  assert.deepEqual(linked.json(), { outcome: 'linked', destination: '/account' });
+  assert.deepEqual(linked.json(), {
+    outcome: 'linked',
+    destination: '/account',
+  });
   assert.equal(user.googleLinkRevision, 1);
   assert.equal(store.googleIdentities.get(user.id)?.subject, 'sub-link-1');
 
@@ -209,11 +234,18 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: sameId, purpose: 'link' },
   });
   assert.equal(idempotent.statusCode, 200);
-  assert.deepEqual(idempotent.json(), { outcome: 'linked', destination: '/account' });
+  assert.deepEqual(idempotent.json(), {
+    outcome: 'linked',
+    destination: '/account',
+  });
   assert.equal(user.googleLinkRevision, 1);
 
   // Different identity for already-linked user -> 409 GOOGLE_LINK_CONFLICT.
-  setNextClaims({ sub: 'sub-link-different', email: 'dev@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-link-different',
+    email: 'dev@example.com',
+    email_verified: true,
+  });
   const diffId = await runLinkCallback(app, secret, session.id);
   const diffConflict = await app.inject({
     method: 'POST',
@@ -235,7 +267,11 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
   assert.equal(replayConflict.json().error.code, 'GOOGLE_FLOW_INVALID');
 
   // Subject already claimed by another user -> 409 GOOGLE_LINK_CONFLICT.
-  setNextClaims({ sub: 'sub-link-1', email: 'other@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-link-1',
+    email: 'other@example.com',
+    email_verified: true,
+  });
   const claimedId = await runLinkCallback(app, thirdUserSecret);
   const claimedConflict = await app.inject({
     method: 'POST',
@@ -247,7 +283,11 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
   assert.equal(claimedConflict.json().error.code, 'GOOGLE_LINK_CONFLICT');
 
   // Stale link revision between callback and complete -> 400 GOOGLE_FLOW_INVALID.
-  setNextClaims({ sub: 'sub-link-stale', email: 'other@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-link-stale',
+    email: 'other@example.com',
+    email_verified: true,
+  });
   const staleId = await runLinkCallback(app, thirdUserSecret);
   otherUser.googleLinkRevision += 1;
   const staleRes = await app.inject({
@@ -264,15 +304,26 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
 
 test('B22: concurrent competing link completions produce one winner and one failure', async () => {
   const { app, store, setNextClaims } = await harness();
-  const user = store.addUser({ email: 'race-link@example.com', passwordHash: PASSWORD_HASH });
+  const user = store.addUser({
+    email: 'race-link@example.com',
+    passwordHash: PASSWORD_HASH,
+  });
   const s1 = 'd'.repeat(43);
   const s2 = 'e'.repeat(43);
   const sess1 = seedSession(store, user, s1);
   const sess2 = seedSession(store, user, s2);
 
-  setNextClaims({ sub: 'sub-competing-1', email: 'race@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-competing-1',
+    email: 'race@example.com',
+    email_verified: true,
+  });
   const c1 = await runLinkCallback(app, s1, sess1.id);
-  setNextClaims({ sub: 'sub-competing-2', email: 'race@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-competing-2',
+    email: 'race@example.com',
+    email_verified: true,
+  });
   const c2 = await runLinkCallback(app, s2, sess2.id);
 
   const [r1, r2] = await Promise.all([
@@ -332,20 +383,26 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
   const otherGoogleSession = seedSession(store, user, otherGoogleSecret, {
     signInMethod: 'google',
   });
-  const pwSession = seedSession(store, user, pwSecret, { signInMethod: 'password' });
+  const pwSession = seedSession(store, user, pwSecret, {
+    signInMethod: 'password',
+  });
 
   // Wrong CSRF -> 403.
   const badCsrf = await app.inject({
     method: 'DELETE',
     url: '/v1/auth/google/link',
-    headers: sessionHeaders(currentGoogleSecret, { 'x-csrf-token': 'z'.repeat(43) }),
+    headers: sessionHeaders(currentGoogleSecret, {
+      'x-csrf-token': 'z'.repeat(43),
+    }),
   });
   assert.equal(badCsrf.statusCode, 403);
 
   const badOrigin = await app.inject({
     method: 'DELETE',
     url: '/v1/auth/google/link',
-    headers: sessionHeaders(currentGoogleSecret, { origin: 'http://localhost:5174' }),
+    headers: sessionHeaders(currentGoogleSecret, {
+      origin: 'http://localhost:5174',
+    }),
   });
   assert.equal(badOrigin.statusCode, 403);
 
@@ -360,14 +417,24 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
   assert.equal(store.googleIdentities.has(user.id), true);
 
   // Stale link completion prepared before unlink becomes invalid after unlink.
-  setNextClaims({ sub: 'sub-relink', email: 'unlink@example.com', email_verified: true });
-  const staleLinkCompletion = await runLinkCallback(app, currentGoogleSecret, currentSession.id);
+  setNextClaims({
+    sub: 'sub-relink',
+    email: 'unlink@example.com',
+    email_verified: true,
+  });
+  const staleLinkCompletion = await runLinkCallback(
+    app,
+    currentGoogleSecret,
+    currentSession.id,
+  );
 
   // Successful unlink -> 204.
   const unlinked = await app.inject({
     method: 'DELETE',
     url: '/v1/auth/google/link',
-    headers: sessionHeaders(currentGoogleSecret, { 'x-session-id': currentSession.id }),
+    headers: sessionHeaders(currentGoogleSecret, {
+      'x-session-id': currentSession.id,
+    }),
   });
   assert.equal(unlinked.statusCode, 204);
   assert.equal(unlinked.body, '');
@@ -389,7 +456,7 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
         headers: { cookie: `scrapy-session-local=${otherGoogleSecret}` },
       })
     ).statusCode,
-    401
+    401,
   );
   for (const live of [currentGoogleSecret, pwSecret]) {
     const ok = await app.inject({
@@ -444,7 +511,9 @@ test('B23: unexpected unlink failure returns 503 SERVICE_UNAVAILABLE without sta
   });
   store.addGoogleIdentity(user.id, 'sub-fail-unlink');
   const secret = 'j'.repeat(43);
-  const otherGoogle = seedSession(store, user, 'k'.repeat(43), { signInMethod: 'google' });
+  const otherGoogle = seedSession(store, user, 'k'.repeat(43), {
+    signInMethod: 'google',
+  });
   seedSession(store, user, secret, { signInMethod: 'password' });
 
   store.onUnlink = () => {

@@ -1,9 +1,20 @@
 import type { FastifyRequest } from 'fastify';
 
-import { LOCAL_CATALOG_ADAPTER, type MarketRegistry } from '../contracts/markets.ts';
-import { runSearch, type CatalogScope, type CatalogStore } from '../db/catalog.ts';
+import {
+  LOCAL_CATALOG_ADAPTER,
+  type MarketRegistry,
+} from '../contracts/markets.ts';
+import {
+  type CatalogScope,
+  type CatalogStore,
+  runSearch,
+} from '../db/catalog.ts';
 import { HttpError } from '../http/errors.ts';
-import { parseSearchCountry, parseSearchQuery, rejectUnknownQueryKeys } from '../http/search-input.ts';
+import {
+  parseSearchCountry,
+  parseSearchQuery,
+  rejectUnknownQueryKeys,
+} from '../http/search-input.ts';
 import type { Logger } from '../logger/types.ts';
 import type { HybridSearch, SearchOutcome } from './hybrid-search.ts';
 import {
@@ -30,7 +41,12 @@ export interface SearchConfig {
 
 export function parseSearchRequest(input: unknown, markets: MarketRegistry) {
   const query = input as Record<string, unknown>;
-  rejectUnknownQueryKeys(query, ['country', 'queryType', 'q', 'alternativeQuery']);
+  rejectUnknownQueryKeys(query, [
+    'country',
+    'queryType',
+    'q',
+    'alternativeQuery',
+  ]);
   const country = parseSearchCountry(query.country, markets);
   const parsed = parseSearchQuery({
     queryType: query.queryType,
@@ -42,14 +58,24 @@ export function parseSearchRequest(input: unknown, markets: MarketRegistry) {
 
 export function createSearchRunner(
   store: CatalogStore,
-  { markets, chainShortlistCap, hybridSearch, traceSink, traceConfigSnapshot }: SearchConfig,
+  {
+    markets,
+    chainShortlistCap,
+    hybridSearch,
+    traceSink,
+    traceConfigSnapshot,
+  }: SearchConfig,
   logger: Logger,
   event: SearchTraceSource,
 ) {
-  const configSnapshot = traceConfigSnapshot ?? defaultConfigSnapshot(chainShortlistCap);
+  const configSnapshot =
+    traceConfigSnapshot ?? defaultConfigSnapshot(chainShortlistCap);
   const searchMode: SearchTraceMode = hybridSearch ? 'hybrid' : 'keyword_only';
 
-  return async (request: FastifyRequest, { country, parsed }: ReturnType<typeof parseSearchRequest>) => {
+  return async (
+    request: FastifyRequest,
+    { country, parsed }: ReturnType<typeof parseSearchRequest>,
+  ) => {
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
     const startedPerf = performance.now();
@@ -58,7 +84,9 @@ export function createSearchRunner(
     try {
       let result: SearchOutcome;
       if (hybridSearch) {
-        result = await guardDatabase(() => hybridSearch(parsed, country, markets.sourcesFor(country)));
+        result = await guardDatabase(() =>
+          hybridSearch(parsed, country, markets.sourcesFor(country)),
+        );
       } else {
         result = await guardDatabase(() => {
           const scope = catalogScope(country, markets);
@@ -128,9 +156,16 @@ function buildSuccessTrace(input: {
   const stageTrace = result.trace;
   const stageOutputs = stageTrace
     ? stageTrace.stageOutputs
-    : { ...emptyStageOutputs(), finalResults: buildTraceFinalResults(result.items) };
+    : {
+        ...emptyStageOutputs(),
+        finalResults: buildTraceFinalResults(result.items),
+      };
   const fallbackLocalDbMs = searchMode === 'keyword_only' ? totalMs : 0;
-  const timingsMs = resolveTimingsMs(totalMs, stageTrace?.timingsMs, fallbackLocalDbMs);
+  const timingsMs = resolveTimingsMs(
+    totalMs,
+    stageTrace?.timingsMs,
+    fallbackLocalDbMs,
+  );
   const shortlistCount = stageTrace ? stageTrace.shortlistCount : 0;
 
   return {
@@ -185,7 +220,11 @@ function buildErrorTrace(input: {
   }
 
   const fallbackLocalDbMs = input.enteredLocalDb ? input.totalMs : 0;
-  const timingsMs = resolveTimingsMs(input.totalMs, attached?.timingsMs, fallbackLocalDbMs);
+  const timingsMs = resolveTimingsMs(
+    input.totalMs,
+    attached?.timingsMs,
+    fallbackLocalDbMs,
+  );
 
   return {
     requestId: input.requestId,
@@ -245,7 +284,9 @@ function recordTraceSafely(
   }
 }
 
-function defaultConfigSnapshot(chainShortlistCap: number): SearchTraceConfigSnapshot {
+function defaultConfigSnapshot(
+  chainShortlistCap: number,
+): SearchTraceConfigSnapshot {
   return {
     appVersion: 'unknown',
     chainShortlistCap,
@@ -265,11 +306,20 @@ function elapsedMs(started: number): number {
   return Math.max(0, Math.round(performance.now() - started));
 }
 
-function catalogScope(country: CatalogScope['country'], markets: MarketRegistry): CatalogScope {
+function catalogScope(
+  country: CatalogScope['country'],
+  markets: MarketRegistry,
+): CatalogScope {
   const chainIds = new Set<string>();
   for (const source of markets.sourcesFor(country)) {
     if (source.kind !== 'local' || source.adapterId !== LOCAL_CATALOG_ADAPTER) {
-      throw new HttpError(503, 'UNAVAILABLE', 'Search source unavailable', undefined, 5);
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Search source unavailable',
+        undefined,
+        5,
+      );
     }
     for (const chainId of source.chainIds) chainIds.add(chainId);
   }
@@ -281,7 +331,14 @@ async function guardDatabase<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    const wrapped = new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5, error);
+    const wrapped = new HttpError(
+      503,
+      'UNAVAILABLE',
+      'Database unavailable',
+      undefined,
+      5,
+      error,
+    );
     const attached = readSearchErrorTrace(error);
     if (attached) {
       attachSearchErrorTrace(wrapped, attached);

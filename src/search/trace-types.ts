@@ -5,11 +5,7 @@ export type SearchTraceSource = 'search' | 'playground_search';
 export type SearchTraceMode = 'hybrid' | 'keyword_only';
 export type SearchTraceStatus = 'ok' | 'error';
 export type SearchTraceErrorStage =
-  | 'semantic'
-  | 'local_db'
-  | 'rerank'
-  | 'unknown'
-  | `live:${string}`;
+  'semantic' | 'local_db' | 'rerank' | 'unknown' | `live:${string}`;
 
 export interface SearchTraceConfigSnapshot {
   appVersion: string;
@@ -169,16 +165,23 @@ export function emptyStageTimings(): Omit<SearchTraceTimingsMs, 'totalMs'> {
   };
 }
 
-export function attachSearchErrorTrace(error: Error, trace: SearchStageErrorTrace): void {
+export function attachSearchErrorTrace(
+  error: Error,
+  trace: SearchStageErrorTrace,
+): void {
   errorTraces.set(error, trace);
 }
 
-export function readSearchErrorTrace(error: unknown): SearchStageErrorTrace | undefined {
+export function readSearchErrorTrace(
+  error: unknown,
+): SearchStageErrorTrace | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
   return errorTraces.get(error);
 }
 
-export function buildTraceFinalResults(items: readonly SearchResult[]): TraceFinalResult[] {
+export function buildTraceFinalResults(
+  items: readonly SearchResult[],
+): TraceFinalResult[] {
   return items.map((item, index) => ({
     rank: index + 1,
     chainId: readNullableString(item.chainId) ?? '',

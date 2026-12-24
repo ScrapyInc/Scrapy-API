@@ -37,12 +37,20 @@ export function normalizeOrigin(value: string | undefined): string | null {
   return url.origin === value ? url.origin : null;
 }
 
-export function isAllowedOrigin(origin: string | undefined, config: AuthConfig): boolean {
+export function isAllowedOrigin(
+  origin: string | undefined,
+  config: AuthConfig,
+): boolean {
   const normalized = normalizeOrigin(origin);
-  return normalized !== null && allowedOrigins(config.appOrigin).includes(normalized);
+  return (
+    normalized !== null && allowedOrigins(config.appOrigin).includes(normalized)
+  );
 }
 
-export function assertAllowedOrigin(request: FastifyRequest, config: AuthConfig): void {
+export function assertAllowedOrigin(
+  request: FastifyRequest,
+  config: AuthConfig,
+): void {
   if (!isAllowedOrigin(request.headers.origin, config)) {
     throw new HttpError(403, 'FORBIDDEN', 'Origin not allowed');
   }

@@ -6,10 +6,20 @@ import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
 import type { RedisInstance } from '../../../src/db/redis.ts';
-import type { ServiceStore, User, UserSession } from '../../../src/db/service/types.ts';
+import type {
+  ServiceStore,
+  User,
+  UserSession,
+} from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
-import { createMemoryTransport, type LogRecord } from '../../../src/logger/transports/memory.ts';
-import { createTestAuthConfig, createTestConfig } from '../../fixtures/config.ts';
+import {
+  createMemoryTransport,
+  type LogRecord,
+} from '../../../src/logger/transports/memory.ts';
+import {
+  createTestAuthConfig,
+  createTestConfig,
+} from '../../fixtures/config.ts';
 import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
@@ -39,10 +49,9 @@ interface Harness {
   setNextClaims: (claims: Record<string, unknown>) => void;
 }
 
-async function harness(options: {
-  origin?: string;
-  store?: FakeAuthStore;
-} = {}): Promise<Harness> {
+async function harness(
+  options: { origin?: string; store?: FakeAuthStore } = {},
+): Promise<Harness> {
   const origin = options.origin ?? LOCAL_ORIGIN;
   const clock = { now: NOW };
   const store = options.store ?? new FakeAuthStore();
@@ -58,7 +67,10 @@ async function harness(options: {
 
   const app = buildApp({
     config: createTestConfig({
-      auth: createTestAuthConfig({ appOrigin: origin, googleClientId: CLIENT_ID }),
+      auth: createTestAuthConfig({
+        appOrigin: origin,
+        googleClientId: CLIENT_ID,
+      }),
     }),
     logger: createLoggerFactory({
       level: 'info',
@@ -98,7 +110,10 @@ async function harness(options: {
   };
 }
 
-function cookiePrefix(origin = LOCAL_ORIGIN): { session: string; context: string } {
+function cookiePrefix(origin = LOCAL_ORIGIN): {
+  session: string;
+  context: string;
+} {
   return origin.startsWith('https://')
     ? { session: '__Host-scrapy-session', context: '__Host-scrapy-context' }
     : { session: 'scrapy-session-local', context: 'scrapy-context-local' };
@@ -106,7 +121,7 @@ function cookiePrefix(origin = LOCAL_ORIGIN): { session: string; context: string
 
 async function bootstrapContext(
   app: FastifyInstance,
-  origin = LOCAL_ORIGIN
+  origin = LOCAL_ORIGIN,
 ): Promise<{ cookie: string; secret: string; token: string }> {
   const response = await app.inject({
     method: 'POST',
@@ -123,7 +138,7 @@ async function bootstrapContext(
 async function runCallbackToCompletion(
   app: FastifyInstance,
   ctx: { cookie: string; token: string },
-  origin = LOCAL_ORIGIN
+  origin = LOCAL_ORIGIN,
 ): Promise<string> {
   const start = await app.inject({
     method: 'POST',
@@ -148,7 +163,7 @@ async function runCallbackToCompletion(
   });
   assert.equal(callback.statusCode, 303);
   const match = /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})$/.exec(
-    String(callback.headers.location)
+    String(callback.headers.location),
   );
   assert.ok(match, String(callback.headers.location));
   return match[1]!;
@@ -158,7 +173,7 @@ function seedSession(
   store: FakeAuthStore,
   user: User,
   secret: string,
-  overrides: Partial<UserSession> = {}
+  overrides: Partial<UserSession> = {},
 ): UserSession {
   return store.addSession(user.id, digestSessionSecret(secret), {
     id: `session-${store.sessions.length + 1}`,
@@ -198,12 +213,17 @@ test('B19: Google signup creates password-less user, sets session cookie, clears
   assert.match(setCookies, /SameSite=Lax/);
   assert.match(setCookies, /Secure/);
 
-  const sessionSecret = /__Host-scrapy-session=([A-Za-z0-9_-]{43})/.exec(setCookies)![1]!;
+  const sessionSecret = /__Host-scrapy-session=([A-Za-z0-9_-]{43})/.exec(
+    setCookies,
+  )![1]!;
   assert.equal(store.users.length, 1);
   assert.equal(store.users[0]?.passwordHash, null);
   assert.equal(store.users[0]?.googleLinkRevision, 1);
   assert.equal(store.users[0]?.fullName, 'Ada Lovelace');
-  assert.equal(store.users[0]?.avatarUrl, 'https://lh3.googleusercontent.com/a/ada.png');
+  assert.equal(
+    store.users[0]?.avatarUrl,
+    'https://lh3.googleusercontent.com/a/ada.png',
+  );
   assert.equal(store.sessions[0]?.session.signInMethod, 'google');
   assert.equal(store.contexts.size, 0);
 
@@ -328,7 +348,11 @@ test('B21: missing/unverified email returns 400 GOOGLE_EMAIL_REQUIRED and consum
   const { app, store, setNextClaims } = await harness();
 
   for (const claims of [
-    { sub: 'sub-unverified', email: 'unverified@example.com', email_verified: false },
+    {
+      sub: 'sub-unverified',
+      email: 'unverified@example.com',
+      email_verified: false,
+    },
     { sub: 'sub-no-email', email: undefined, email_verified: true },
   ]) {
     setNextClaims(claims);
@@ -460,9 +484,17 @@ test('B21: concurrent completions for the same subject or same browser produce o
 
   // Same-browser race with two distinct completions on one context.
   const sameCtx = await bootstrapContext(app);
-  setNextClaims({ sub: 'sub-browser-a', email: 'a@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-browser-a',
+    email: 'a@example.com',
+    email_verified: true,
+  });
   const cA = await runCallbackToCompletion(app, sameCtx);
-  setNextClaims({ sub: 'sub-browser-b', email: 'b@example.com', email_verified: true });
+  setNextClaims({
+    sub: 'sub-browser-b',
+    email: 'b@example.com',
+    email_verified: true,
+  });
   const cB = await runCallbackToCompletion(app, sameCtx);
 
   const [b1, b2] = await Promise.all([

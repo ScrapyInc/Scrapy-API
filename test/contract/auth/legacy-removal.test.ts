@@ -5,12 +5,17 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildApp } from '../../../src/app.ts';
-import { openApiDocument } from '../../../src/openapi.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import { openApiDocument } from '../../../src/openapi.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const root = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  '..',
+);
 
 test('B32 JWT login and refresh are gone', async () => {
   const app = buildApp({
@@ -34,10 +39,16 @@ test('B32 JWT login and refresh are gone', async () => {
   assert.equal(document.includes('/v1/auth/refresh'), false);
   assert.equal(document.includes('jwtAuth'), false);
 
-  const schema = readFileSync(path.join(root, 'src', 'db', 'service', 'schema.sql'), 'utf8');
+  const schema = readFileSync(
+    path.join(root, 'src', 'db', 'service', 'schema.sql'),
+    'utf8',
+  );
   assert.equal(schema.includes('refresh_token'), false);
   assert.equal(schema.includes('bcrypt'), false);
-  const session = readFileSync(path.join(root, 'src', 'auth', 'session.ts'), 'utf8');
+  const session = readFileSync(
+    path.join(root, 'src', 'auth', 'session.ts'),
+    'utf8',
+  );
   assert.equal(session.includes('bcrypt'), false);
   assert.equal(session.includes('jsonwebtoken'), false);
   assert.equal(session.includes("from 'jose'"), false);

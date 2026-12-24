@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { test } from 'node:test';
 
 import { HttpError } from '../../src/http/errors.ts';
 import {
@@ -41,12 +41,14 @@ function createServicePool(balance: number, tier = tierRow()): pg.Pool {
       if (sql.includes('FROM tiers')) return { rows: [tier] };
       if (sql.includes('FROM credit_balances')) {
         return {
-          rows: [{
-            user_id: 'user-1',
-            // pg returns BIGINT balances as strings.
-            balance: String(balance),
-            updated_at: new Date().toISOString(),
-          }],
+          rows: [
+            {
+              user_id: 'user-1',
+              // pg returns BIGINT balances as strings.
+              balance: String(balance),
+              updated_at: new Date().toISOString(),
+            },
+          ],
         };
       }
       throw new Error(`Unexpected query: ${sql}`);
@@ -70,10 +72,22 @@ function createRedis(counterValue = 0): TestRedis {
     commands.push(command);
   };
   const pipeline = {
-    get() { push('get'); return pipeline; },
-    incr() { push('incr'); return pipeline; },
-    decr() { push('decr'); return pipeline; },
-    expire() { push('expire'); return pipeline; },
+    get() {
+      push('get');
+      return pipeline;
+    },
+    incr() {
+      push('incr');
+      return pipeline;
+    },
+    decr() {
+      push('decr');
+      return pipeline;
+    },
+    expire() {
+      push('expire');
+      return pipeline;
+    },
     async exec() {
       const results = pending.map((command) => {
         if (command === 'incr') {
@@ -92,17 +106,21 @@ function createRedis(counterValue = 0): TestRedis {
   };
   return {
     commands,
-    get value() { return value; },
+    get value() {
+      return value;
+    },
     pipeline: () => pipeline,
   } as unknown as TestRedis;
 }
 
-function createDeps(options: {
-  balance?: number;
-  counterValue?: number;
-  sandboxPaymentsEnabled?: boolean;
-  tier?: Record<string, unknown>;
-} = {}): MeteringDeps {
+function createDeps(
+  options: {
+    balance?: number;
+    counterValue?: number;
+    sandboxPaymentsEnabled?: boolean;
+    tier?: Record<string, unknown>;
+  } = {},
+): MeteringDeps {
   return {
     servicePool: createServicePool(options.balance ?? 0, tierRow(options.tier)),
     redis: createRedis(options.counterValue),
@@ -126,7 +144,10 @@ function createRequest(routeUrl = '/v1/search'): FastifyRequest {
   } as unknown as FastifyRequest;
 }
 
-function createReply(): { reply: FastifyReply; headers: Record<string, string> } {
+function createReply(): {
+  reply: FastifyReply;
+  headers: Record<string, string>;
+} {
   const headers: Record<string, string> = {};
   const reply = {
     header(name: string, value: string | number) {
@@ -138,7 +159,11 @@ function createReply(): { reply: FastifyReply; headers: Record<string, string> }
 }
 
 test('quota-covered requests are served free even with zero credits', async () => {
-  const deps = createDeps({ balance: 0, counterValue: 0, tier: { daily_search_cap: 100 } });
+  const deps = createDeps({
+    balance: 0,
+    counterValue: 0,
+    tier: { daily_search_cap: 100 },
+  });
   const { reply, headers } = createReply();
   const request = createRequest();
 
@@ -172,7 +197,11 @@ test('unlimited tier quotas serve free with zero credits', async () => {
 });
 
 test('over-quota requests with sufficient credits are admitted and charged', async () => {
-  const deps = createDeps({ balance: 100, counterValue: 1, tier: { daily_search_cap: 1 } });
+  const deps = createDeps({
+    balance: 100,
+    counterValue: 1,
+    tier: { daily_search_cap: 1 },
+  });
   const { reply, headers } = createReply();
   const request = createRequest();
 
@@ -180,10 +209,12 @@ test('over-quota requests with sufficient credits are admitted and charged', asy
 
   const redis = deps.redis as unknown as TestRedis;
   assert.equal(redis.value, 1);
-  assert.deepEqual(redis.commands.filter((command) => command === 'incr' || command === 'decr'), [
-    'incr',
-    'decr',
-  ]);
+  assert.deepEqual(
+    redis.commands.filter(
+      (command) => command === 'incr' || command === 'decr',
+    ),
+    ['incr', 'decr'],
+  );
   assert.equal(headers['x-tier-cap-remaining'], '0');
   assert.equal(headers['x-credits-remaining'], '95');
   assert.equal(request.metering?.cost, 5);
@@ -203,7 +234,8 @@ test('metering advertises mock payments on sandbox insufficient credits', async 
 
   await assert.rejects(
     () => createMeteringMiddleware(deps)(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
+    (error: unknown) =>
+      error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
   );
   const redis = deps.redis as unknown as TestRedis;
   assert.equal(redis.value, 100);
@@ -224,14 +256,19 @@ test('metering does not advertise mock payments outside the sandbox', async () =
 
   await assert.rejects(
     () => createMeteringMiddleware(deps)(createRequest(), reply),
-    (error: unknown) => error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
+    (error: unknown) =>
+      error instanceof HttpError && error.code === 'INSUFFICIENT_CREDITS',
   );
   assert.equal(headers['x-payment-mode'], undefined);
   assert.equal(headers['retry-after'], '0');
 });
 
 test('admitted quota-covered requests keep their reservation for the response handler', async () => {
-  const deps = createDeps({ balance: 100, counterValue: 0, tier: { daily_search_cap: 100 } });
+  const deps = createDeps({
+    balance: 100,
+    counterValue: 0,
+    tier: { daily_search_cap: 100 },
+  });
   const { reply, headers } = createReply();
 
   await createMeteringMiddleware(deps)(createRequest(), reply);

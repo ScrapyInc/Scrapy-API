@@ -25,16 +25,19 @@ The inventory is published **before** any installation or configuration edit, so
 **Tooling root / package manager:** repo root; **npm**.
 
 **Tracked manifests / lockfiles:**
+
 - `package.json` — name `@supermarket/api`, v0.1.0, `type: module`
 - `package-lock.json` — lockfileVersion 3
 
 **TypeScript configs:**
+
 - `tsconfig.json` — `strict: true`, ES2024, NodeNext module, `include: ["src/**/*.ts", "test/**/*.ts"]`, `noEmit: true`
 - `tsconfig.build.json` — extends `tsconfig.json`, `outDir: dist`, `rootDir: src`, `sourceMap: true`
 
 **Python package roots:** none (JavaScript/TypeScript repo).
 
 **Lint / format settings:**
+
 - **ESLint** only: `eslint.config.js` uses `@eslint/js` recommended + `typescript-eslint` recommended, ignores `dist/**` and `node_modules/**`, sets `@typescript-eslint/consistent-type-imports` and `@typescript-eslint/no-explicit-any` to `error`. devDeps: `eslint` 10.14.0, `typescript-eslint` 8.72.1, `@eslint/js` 10.0.1.
 - No Prettier, no Biome, no Oxlint, no Ruff, no Pyright config present.
 
@@ -51,6 +54,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Runtime pins:** `engines: { "node": ">=24 <25" }`. No `.nvmrc`.
 
 **Test and build entry points:**
+
 - test: `node --test --test-concurrency=1 --experimental-strip-types "test/contract/**/*.test.ts"` plus `test/unit/**` and `test/integration/**` variants (`test:unit`, `test:contract`, `test:integration`)
 - build: `tsc -p tsconfig.build.json` → `dist/`
 - typecheck: `tsc --noEmit -p tsconfig.json`
@@ -70,10 +74,12 @@ The inventory is published **before** any installation or configuration edit, so
 **Tooling root / package manager:** repo root; **npm**.
 
 **Tracked manifests / lockfiles:**
+
 - `package.json` — name `scrapy-dev`, v0.0.0, Vite + React 19 app
 - `package-lock.json` — lockfileVersion 3 (`.gitignore` comments: "Keep package-lock.json committed for reproducible installs")
 
 **TypeScript configs:**
+
 - `tsconfig.json` — project references `tsconfig.app.json` and `tsconfig.node.json`
 - `tsconfig.app.json` — `include: ["src"]`, JSX react-jsx, bundler module resolution
 - `tsconfig.node.json` — `include: ["vite.config.ts", "vitest.config.ts"]`
@@ -81,6 +87,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Python package roots:** none.
 
 **Lint / format settings:**
+
 - **Oxlint**: `.oxlintrc.json` (plugins `react`, `typescript`, `oxc`; rules `react/rules-of-hooks` error, `react/only-export-components` warn), devDep `oxlint` ^1.90.0, script `lint: oxlint`.
 - **Prettier**: `.prettierrc.json` (`semi: false`, `singleQuote: true`, `trailingComma: all`), devDep `prettier` ^3.9.10, script `format: prettier --write src test docs README.md index.html vite.config.ts functions`.
 - No ESLint, no Biome, no Ruff, no Pyright.
@@ -98,6 +105,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Runtime pins:** no `engines` field in `package.json`; no `.nvmrc`.
 
 **Test and build entry points:**
+
 - test: `vitest run` (`include: ["test/**/*.test.ts", "test/**/*.test.tsx", "functions/**/*.test.ts"]`, jsdom, `setupFiles: ["./test/setup.ts"]`)
 - coverage: `vitest run --coverage` (`@vitest/coverage-v8`)
 - build: `tsc -b && vite build` (→ `dist/`)
@@ -123,6 +131,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Python package root:** `src/scrapy_evals/` (package `scrapy_evals`: `calibrate.py`, `cli.py`, `compare.py`, `config.py`, `dataset.py`, `db.py`, `experiment.py`, `judge.py`, `metrics.py`, `report.py`, `scorer.py`, `templates/compare.html.j2`).
 
 **Lint / format settings:**
+
 - **Ruff**: configured in `pyproject.toml` — `[tool.ruff]` (`line-length = 100`, `target-version = "py312"`, `src = ["src"]`); `[tool.ruff.lint]` `select = ["E", "F", "I", "UP", "B"]`. devDep `ruff>=0.11,<1`.
 - No `pyrightconfig.json` / Pyright config; no ESLint/Prettier/Oxlint/Biome (not a JS repo).
 
@@ -139,6 +148,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Runtime pins:** `requires-python = ">=3.12,<3.13"`. No `.python-version` tracked.
 
 **Test and build entry points:**
+
 - test: `pytest` (`[tool.pytest.ini_options] testpaths = ["tests"]`)
 - build: hatchling sdist/wheel (`[tool.hatch.build.targets.sdist]`, `[tool.hatch.build.targets.wheel] packages = ["src/scrapy_evals"]`)
 
@@ -156,6 +166,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Tooling root / package manager:** `services/ingestor/` for the Python service; **uv** (committed `uv.lock`; CI uses `uv sync --locked`, installs uv `0.13.6` and Python `3.12.16` via the `setup-ingestor` composite action).
 
 **Tracked manifests / lockfiles:**
+
 - `services/ingestor/pyproject.toml` — name `neuton-supermarket-ingestor`, v0.1.0, build-system `hatchling==1.30.1`, `requires-python = ">=3.12,<3.13"`
 - `services/ingestor/uv.lock` — tracked uv lockfile
 
@@ -164,6 +175,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Python package root:** `services/ingestor/src/ingestor/`.
 
 **Lint / format settings:**
+
 - **Ruff**: `services/ingestor/pyproject.toml` — `[tool.ruff]` (`target-version = "py312"`, `line-length = 100`, `cache-dir = "../../Temp/ruff-cache"`); `[tool.ruff.lint]` `select = ["E", "F", "I", "UP", "B"]`; `[tool.ruff.lint.isort] known-first-party = ["ingestor"]`. `ruff` in dev dependencies.
 - CI (`.github/workflows/ci.yml`) runs `.venv312/bin/python -m ruff check services/ingestor` and `.venv312/bin/python -m ruff format --check services/ingestor`.
 - **actionlint**: CI runs `Temp/bin/actionlint -color`; the `setup-ingestor` action installs actionlint `v1.7.12` (checksum-pinned) in development mode.
@@ -172,6 +184,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Hook configuration:** none committed. No `lefthook.yml`, `.husky/`, `.pre-commit-config.yaml`, or Antigravity hook config in `git ls-files`.
 
 **Existing CI workflows:** `.github/workflows/` contains two tracked workflows:
+
 - `ci.yml` ("Scraper CI", on `push`/`pull_request`/`workflow_dispatch`): job `verify` runs `actionlint`, `ruff check`, `ruff format --check`, `ingestor.config.load_settings()`, starts an isolated PostgreSQL (docker, `127.0.0.1:55439`), runs `pytest services/ingestor/tests --basetemp=Temp/pytest`, and builds `python -m build --no-isolation --outdir Temp/dist services/ingestor`. Job `source-pilot` (workflow_dispatch only) runs a production source-only pilot with no database access. Uses `UV_PROJECT_ENVIRONMENT: .venv312`, `UV_CACHE_DIR: ${{ github.workspace }}/Temp/uv-cache`, Python `3.12.16`.
 - `refresh.yml` ("Supermarket refresh", schedule `0 1 * * *` Asia/Jerusalem + `workflow_dispatch`): `refresh` / `embeddings` / `maintenance` jobs using secrets (`DATABASE_URL`, `EMBEDDING_API_KEY`, `ZILLIZ_URI`, `ZILLIZ_TOKEN`) and vars.
 - Custom action: `.github/actions/setup-ingestor/action.yml` — installs uv `0.13.6` (checksum-pinned), `uv python install 3.12.16`, `uv sync --project services/ingestor --locked --python 3.12.16 --no-python-downloads --extra probe` (plus `--extra dev` in development mode), and actionlint `v1.7.12` when development.
@@ -185,6 +198,7 @@ The inventory is published **before** any installation or configuration edit, so
 **Runtime pins:** `.python-version` = `3.12` (repo root); `requires-python = ">=3.12,<3.13"` (ingestor `pyproject.toml`); CI pins Python `3.12.16` via uv.
 
 **Test and build entry points:**
+
 - test: `pytest` (`pytest.ini` — `testpaths = services/ingestor/tests/unit`, `addopts = -ra --import-mode=importlib`, `cache_dir = Temp/pytest-cache`; CI runs `services/ingestor/tests`)
 - build: `python -m build --no-isolation --outdir Temp/dist services/ingestor`
 

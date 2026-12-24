@@ -8,7 +8,7 @@ import { buildSessionEnvelope } from './session-view.ts';
 
 export function registerSessionRoute(
   app: FastifyInstance,
-  deps: { store: ServiceStore; guard: SessionGuard }
+  deps: { store: ServiceStore; guard: SessionGuard },
 ): void {
   app.get(
     '/v1/session',
@@ -20,6 +20,6 @@ export function registerSessionRoute(
         throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
       }
       return reply.send(await buildSessionEnvelope(deps.store, auth));
-    }
+    },
   );
 }

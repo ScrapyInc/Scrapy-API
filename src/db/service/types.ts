@@ -43,8 +43,7 @@ export interface ApiKeyMetadataPatch {
 }
 
 export type UpdateOwnedApiKeyMetadataResult =
-  | { outcome: 'updated'; key: ApiKey }
-  | { outcome: 'not_found' };
+  { outcome: 'updated'; key: ApiKey } | { outcome: 'not_found' };
 
 export interface IssuedApiKeyMaterial {
   keyId: string;
@@ -78,7 +77,8 @@ export interface CreditBalance {
   updatedAt: Date;
 }
 
-export type CreditTransactionReason = 'topup' | 'x402_topup' | 'mock_topup' | 'api_call';
+export type CreditTransactionReason =
+  'topup' | 'x402_topup' | 'mock_topup' | 'api_call';
 
 export interface CreditTransaction {
   id: string;
@@ -97,10 +97,18 @@ export interface BillingPeriodTotals {
   hasUnpricedPurchases: boolean;
 }
 
-export interface BillingKeyUsage extends Pick<
-  ApiKey,
-  'id' | 'keyId' | 'label' | 'keyType' | 'isActive' | 'revokedAt' | 'createdAt' | 'lastUsedAt'
-> {
+export interface BillingKeyUsage
+  extends Pick<
+    ApiKey,
+    | 'id'
+    | 'keyId'
+    | 'label'
+    | 'keyType'
+    | 'isActive'
+    | 'revokedAt'
+    | 'createdAt'
+    | 'lastUsedAt'
+  > {
   callsCount: number;
   creditsUsed: number;
 }
@@ -124,10 +132,7 @@ export interface CreditDeductionResult {
 export type SignInMethod = 'password' | 'google';
 
 export type SessionRevocationReason =
-  | 'sign_out'
-  | 'sign_out_all'
-  | 'password_change'
-  | 'google_unlink';
+  'sign_out' | 'sign_out_all' | 'password_change' | 'google_unlink';
 
 export interface UserSession {
   id: string;
@@ -300,8 +305,7 @@ export interface PublishGoogleCompletionInput {
 }
 
 export type PublishGoogleCompletionOutcome =
-  | { outcome: 'published'; expiresAt: Date }
-  | { outcome: 'invalid' };
+  { outcome: 'published'; expiresAt: Date } | { outcome: 'invalid' };
 
 export type GoogleConsumeBinding =
   | { kind: 'sign_in'; contextDigest: string }
@@ -403,25 +407,42 @@ export interface ServiceReader {
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents?: number | null
+    amountCents?: number | null,
   ): Promise<CreditTransaction>;
-  findCreditTransactionsByUserId(userId: string, limit: number): Promise<CreditTransaction[]>;
+  findCreditTransactionsByUserId(
+    userId: string,
+    limit: number,
+  ): Promise<CreditTransaction[]>;
   findCreditTransactionsByUser(
     userId: string,
     limit: number,
-    offset: number
+    offset: number,
   ): Promise<CreditTransaction[]>;
-  summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
-  readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]>;
+  summarizeBillingPeriod(
+    userId: string,
+    start: Date,
+    end: Date,
+  ): Promise<BillingPeriodTotals>;
+  readBillingKeyUsage(
+    userId: string,
+    start: Date,
+    end: Date,
+  ): Promise<BillingKeyUsage[]>;
   readBillingTransactionPage(
     userId: string,
     start: Date,
     end: Date,
     limit: number,
-    offset: number
+    offset: number,
   ): Promise<BillingTransactionPage>;
-  findSessionBySecretDigest(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
-  findSessionByIdForUser(id: string, userId: string): Promise<UserSession | null>;
+  findSessionBySecretDigest(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null>;
+  findSessionByIdForUser(
+    id: string,
+    userId: string,
+  ): Promise<UserSession | null>;
   findLiveSessionsByUserId(userId: string, now: Date): Promise<UserSession[]>;
 }
 
@@ -435,27 +456,30 @@ export interface ServiceStore {
     keyLast4: string,
     keyHash: string,
     expiresAt: Date | null,
-    metadata?: ApiKeyMetadata
+    metadata?: ApiKeyMetadata,
   ): Promise<ApiKey>;
   revokeApiKey(keyId: string): Promise<void>;
-  revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'>;
+  revokeOwnedApiKey(
+    userId: string,
+    id: string,
+  ): Promise<'revoked' | 'not_found'>;
   updateOwnedApiKeyMetadata(
     userId: string,
     id: string,
-    patch: ApiKeyMetadataPatch
+    patch: ApiKeyMetadataPatch,
   ): Promise<UpdateOwnedApiKeyMetadataResult>;
   rotateOwnedApiKey(
     userId: string,
     id: string,
     options: RotateOwnedApiKeyOptions,
-    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial
+    issue: (keyType: 'live' | 'test') => IssuedApiKeyMaterial,
   ): Promise<RotateOwnedApiKeyResult>;
   createCreditTransaction(
     userId: string,
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents?: number | null
+    amountCents?: number | null,
   ): Promise<CreditTransaction>;
   updateCreditBalance(userId: string, amount: number): Promise<CreditBalance>;
   applyCreditTransaction(
@@ -463,29 +487,45 @@ export interface ServiceStore {
     amount: number,
     reason: CreditTransactionReason,
     referenceId: string | null,
-    amountCents?: number | null
+    amountCents?: number | null,
   ): Promise<CreditMutationResult>;
   deductCreditsWithLedger(
     userId: string,
     amount: number,
     referenceId: string,
-    apiKeyId: string | null
+    apiKeyId: string | null,
   ): Promise<CreditDeductionResult>;
   applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult>;
   createSession(input: NewSession): Promise<UserSession>;
-  resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
-  renewSession(id: string, now: Date, idleExpiresAt: Date): Promise<UserSession | null>;
+  resolveSession(
+    secretDigest: string,
+    now: Date,
+  ): Promise<ResolvedSession | null>;
+  renewSession(
+    id: string,
+    now: Date,
+    idleExpiresAt: Date,
+  ): Promise<UserSession | null>;
   revokeSession(
     id: string,
     userId: string,
     reason: SessionRevocationReason,
-    now: Date
+    now: Date,
   ): Promise<SessionRevokeResult>;
-  revokeAllSessions(userId: string, reason: SessionRevocationReason, now: Date): Promise<void>;
+  revokeAllSessions(
+    userId: string,
+    reason: SessionRevocationReason,
+    now: Date,
+  ): Promise<void>;
   listLiveSessions(userId: string, now: Date): Promise<UserSession[]>;
   createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void>;
-  findPreAuthContext(secretDigest: string, now: Date): Promise<PreAuthContext | null>;
-  findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null>;
+  findPreAuthContext(
+    secretDigest: string,
+    now: Date,
+  ): Promise<PreAuthContext | null>;
+  findPreAuthContextRecord(
+    secretDigest: string,
+  ): Promise<PreAuthContext | null>;
   consumePreAuthContext(secretDigest: string, now: Date): Promise<boolean>;
   hasGoogleIdentity(userId: string): Promise<boolean>;
   signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome>;
@@ -493,23 +533,32 @@ export interface ServiceStore {
   signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome>;
   addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome>;
   changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome>;
-  createGoogleAttempt(input: CreateGoogleAttemptInput): Promise<CreateGoogleAttemptOutcome>;
-  claimGoogleAttempt(input: ClaimGoogleAttemptInput): Promise<ClaimGoogleAttemptOutcome>;
+  createGoogleAttempt(
+    input: CreateGoogleAttemptInput,
+  ): Promise<CreateGoogleAttemptOutcome>;
+  claimGoogleAttempt(
+    input: ClaimGoogleAttemptInput,
+  ): Promise<ClaimGoogleAttemptOutcome>;
   publishGoogleCompletion(
-    input: PublishGoogleCompletionInput
+    input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome>;
   consumeGoogleCompletion(
-    input: ConsumeGoogleCompletionInput
+    input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome>;
-  completeGoogleSignIn(input: CompleteGoogleSignInInput): Promise<CompleteGoogleSignInOutcome>;
-  completeGoogleLink(input: CompleteGoogleLinkInput): Promise<CompleteGoogleLinkOutcome>;
+  completeGoogleSignIn(
+    input: CompleteGoogleSignInInput,
+  ): Promise<CompleteGoogleSignInOutcome>;
+  completeGoogleLink(
+    input: CompleteGoogleLinkInput,
+  ): Promise<CompleteGoogleLinkOutcome>;
   unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
   touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void>;
 }
 
 export type PaddleEnvironment = 'sandbox' | 'live';
-export type PaddleProviderStatus = 'active' | 'past_due' | 'canceled' | 'paused' | 'trialing';
+export type PaddleProviderStatus =
+  'active' | 'past_due' | 'canceled' | 'paused' | 'trialing';
 
 export interface UserSubscription {
   userId: string;
@@ -547,7 +596,8 @@ export interface PaddleCheckoutIntent {
   updatedAt: Date;
 }
 
-export type PaddleUpgradeStatus = 'quoted' | 'confirming' | 'declined' | 'failed' | 'completed';
+export type PaddleUpgradeStatus =
+  'quoted' | 'confirming' | 'declined' | 'failed' | 'completed';
 
 export interface PaddleUpgrade {
   userId: string;
@@ -568,7 +618,8 @@ export interface PaddleUpgrade {
   updatedAt: Date;
 }
 
-export type PaddleDowngradeStatus = 'confirming' | 'scheduled' | 'failed' | 'closed';
+export type PaddleDowngradeStatus =
+  'confirming' | 'scheduled' | 'failed' | 'closed';
 
 export interface PaddleDowngrade {
   userId: string;

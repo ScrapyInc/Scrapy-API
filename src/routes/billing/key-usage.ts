@@ -1,9 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 
-import { parseBillingWindow, type BillingWindowQuery } from '../../billing/period.ts';
+import {
+  type BillingWindowQuery,
+  parseBillingWindow,
+} from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
-import { requireRequestAuth, type SessionGuard } from '../../http/session-middleware.ts';
+import {
+  requireRequestAuth,
+  type SessionGuard,
+} from '../../http/session-middleware.ts';
 
 interface KeyUsageRouteDeps {
   store: ServiceStore;
@@ -11,7 +17,10 @@ interface KeyUsageRouteDeps {
   now?: () => Date;
 }
 
-export function registerKeyUsage(app: FastifyInstance, deps: KeyUsageRouteDeps): void {
+export function registerKeyUsage(
+  app: FastifyInstance,
+  deps: KeyUsageRouteDeps,
+): void {
   app.get(
     '/v1/billing/key-usage',
     {
@@ -21,9 +30,12 @@ export function registerKeyUsage(app: FastifyInstance, deps: KeyUsageRouteDeps):
     async (request) => {
       const { user } = requireRequestAuth(request);
       const now = deps.now?.() ?? new Date();
-      const window = parseBillingWindow(request.query as BillingWindowQuery, now);
+      const window = parseBillingWindow(
+        request.query as BillingWindowQuery,
+        now,
+      );
       const keys = await deps.store.withSnapshot((reader) =>
-        reader.readBillingKeyUsage(user.id, window.start, window.end)
+        reader.readBillingKeyUsage(user.id, window.start, window.end),
       );
 
       return {
@@ -42,6 +54,6 @@ export function registerKeyUsage(app: FastifyInstance, deps: KeyUsageRouteDeps):
           credits_used: key.creditsUsed,
         })),
       };
-    }
+    },
   );
 }

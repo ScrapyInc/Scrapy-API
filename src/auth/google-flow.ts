@@ -1,3 +1,11 @@
+import type {
+  GoogleAttemptBinding,
+  GoogleClaimBinding,
+  ServiceStore,
+  UserSession,
+} from '../db/service/types.ts';
+import { HttpError } from '../http/errors.ts';
+import type { Logger } from '../logger/types.ts';
 import type { GoogleAttemptService } from './google-attempts.ts';
 import type { GoogleOidcClient } from './google-oidc.ts';
 import {
@@ -8,14 +16,6 @@ import {
   sessionTimes,
 } from './session.ts';
 import type { GoogleFlowPurpose } from './validation.ts';
-import type {
-  GoogleAttemptBinding,
-  GoogleClaimBinding,
-  ServiceStore,
-  UserSession,
-} from '../db/service/types.ts';
-import { HttpError } from '../http/errors.ts';
-import type { Logger } from '../logger/types.ts';
 
 export type GoogleCallbackNotice = 'canceled' | 'retry' | 'unavailable';
 
@@ -41,12 +41,18 @@ export interface GoogleCompleteLinkResult {
   destination: '/account';
 }
 
-function failureLocation(purpose: GoogleFlowPurpose, notice: GoogleCallbackNotice): string {
+function failureLocation(
+  purpose: GoogleFlowPurpose,
+  notice: GoogleCallbackNotice,
+): string {
   const basePath = purpose === 'link' ? '/account' : '/signin';
   return `${basePath}?google=${notice}`;
 }
 
-function successLocation(purpose: GoogleFlowPurpose, completionId: string): string {
+function successLocation(
+  purpose: GoogleFlowPurpose,
+  completionId: string,
+): string {
   if (purpose === 'link') {
     return `/auth/complete#completionId=${completionId}&purpose=link`;
   }
@@ -91,7 +97,9 @@ export class GoogleFlowService {
     });
     this.logger.info('auth.google_started', {
       purpose: binding.kind,
-      ...(binding.kind === 'link' ? { userId: binding.userId, sessionId: binding.sessionId } : {}),
+      ...(binding.kind === 'link'
+        ? { userId: binding.userId, sessionId: binding.sessionId }
+        : {}),
     });
     return { authorizationUrl };
   }
@@ -101,9 +109,12 @@ export class GoogleFlowService {
     purpose: GoogleFlowPurpose;
     rawQuery: unknown;
   }): Promise<GoogleCallbackResult> {
-    const query = params.rawQuery !== null && typeof params.rawQuery === 'object' && !Array.isArray(params.rawQuery)
-      ? (params.rawQuery as Record<string, unknown>)
-      : {};
+    const query =
+      params.rawQuery !== null &&
+      typeof params.rawQuery === 'object' &&
+      !Array.isArray(params.rawQuery)
+        ? (params.rawQuery as Record<string, unknown>)
+        : {};
     const state = typeof query.state === 'string' ? query.state : '';
 
     if (params.binding === null || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
@@ -140,19 +151,27 @@ export class GoogleFlowService {
       return {
         outcome: 'retry',
         location: failureLocation(params.purpose, 'retry'),
-        ...(claimed.outcome === 'session_invalid' ? { clearStaleSession: true } : {}),
+        ...(claimed.outcome === 'session_invalid'
+          ? { clearStaleSession: true }
+          : {}),
       };
     }
 
     const rawError = query.error;
     const rawCode = query.code;
     const hasValidCode =
-      typeof rawCode === 'string' && rawCode.length >= 1 && rawCode.length <= 2048;
+      typeof rawCode === 'string' &&
+      rawCode.length >= 1 &&
+      rawCode.length <= 2048;
 
     if (rawError !== undefined || !hasValidCode) {
-      await this.attempts.abandonAttempt(claimed.stateDigest).catch(() => undefined);
+      await this.attempts
+        .abandonAttempt(claimed.stateDigest)
+        .catch(() => undefined);
       const notice: GoogleCallbackNotice =
-        rawError === 'access_denied' && rawCode === undefined ? 'canceled' : 'retry';
+        rawError === 'access_denied' && rawCode === undefined
+          ? 'canceled'
+          : 'retry';
       this.logger.info('auth.google_callback_aborted', {
         purpose: params.purpose,
         outcome: notice,
@@ -176,7 +195,9 @@ export class GoogleFlowService {
         observeLink: params.binding.kind === 'sign_in',
       });
       if (published === null) {
-        await this.attempts.abandonAttempt(claimed.stateDigest).catch(() => undefined);
+        await this.attempts
+          .abandonAttempt(claimed.stateDigest)
+          .catch(() => undefined);
         return {
           outcome: 'retry',
           location: failureLocation(params.purpose, 'retry'),
@@ -186,7 +207,10 @@ export class GoogleFlowService {
       this.logger.info('auth.google_callback_completed', {
         purpose: params.purpose,
         ...(params.binding.kind === 'link'
-          ? { userId: params.binding.userId, sessionId: params.binding.sessionId }
+          ? {
+              userId: params.binding.userId,
+              sessionId: params.binding.sessionId,
+            }
           : {}),
       });
       return {
@@ -194,7 +218,9 @@ export class GoogleFlowService {
         location: successLocation(params.purpose, published.completionId),
       };
     } catch (error) {
-      await this.attempts.abandonAttempt(claimed.stateDigest).catch(() => undefined);
+      await this.attempts
+        .abandonAttempt(claimed.stateDigest)
+        .catch(() => undefined);
       const notice = isServerError(error) ? 'unavailable' : 'retry';
       this.logger.info('auth.google_callback_failed', {
         purpose: params.purpose,
@@ -216,7 +242,7 @@ export class GoogleFlowService {
       throw new HttpError(
         400,
         'GOOGLE_FLOW_INVALID',
-        'Google sign-in expired or changed.'
+        'Google sign-in expired or changed.',
       );
     }
 
@@ -240,21 +266,21 @@ export class GoogleFlowService {
       throw new HttpError(
         400,
         'GOOGLE_FLOW_INVALID',
-        'Google sign-in expired or changed.'
+        'Google sign-in expired or changed.',
       );
     }
     if (result.outcome === 'email_required') {
       throw new HttpError(
         400,
         'GOOGLE_EMAIL_REQUIRED',
-        'Google did not provide a verified email. Create an account with a password.'
+        'Google did not provide a verified email. Create an account with a password.',
       );
     }
     if (result.outcome === 'email_in_use') {
       throw new HttpError(
         409,
         'GOOGLE_EMAIL_IN_USE',
-        'Sign in with your existing method, then link Google in Account.'
+        'Sign in with your existing method, then link Google in Account.',
       );
     }
 
@@ -283,7 +309,7 @@ export class GoogleFlowService {
       throw new HttpError(
         400,
         'GOOGLE_FLOW_INVALID',
-        'Google linking expired or your session changed.'
+        'Google linking expired or your session changed.',
       );
     }
 
@@ -302,14 +328,14 @@ export class GoogleFlowService {
       throw new HttpError(
         400,
         'GOOGLE_FLOW_INVALID',
-        'Google linking expired or your session changed.'
+        'Google linking expired or your session changed.',
       );
     }
     if (result.outcome === 'link_conflict') {
       throw new HttpError(
         409,
         'GOOGLE_LINK_CONFLICT',
-        'This Google account or user is already linked elsewhere.'
+        'This Google account or user is already linked elsewhere.',
       );
     }
 
@@ -340,7 +366,7 @@ export class GoogleFlowService {
       throw new HttpError(
         503,
         'SERVICE_UNAVAILABLE',
-        'Google sign-in is temporarily unavailable.'
+        'Google sign-in is temporarily unavailable.',
       );
     }
 
@@ -351,7 +377,7 @@ export class GoogleFlowService {
       throw new HttpError(
         409,
         'PASSWORD_REQUIRED',
-        'Add a password before unlinking Google.'
+        'Add a password before unlinking Google.',
       );
     }
 

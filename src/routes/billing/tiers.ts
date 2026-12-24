@@ -17,9 +17,15 @@ function toTierResponse(tier: Tier) {
   };
 }
 
-export function registerTiers(app: FastifyInstance, servicePool: pg.Pool, logger: Logger): void {
+export function registerTiers(
+  app: FastifyInstance,
+  servicePool: pg.Pool,
+  logger: Logger,
+): void {
   app.get('/v1/billing/tiers', async (_request, reply) => {
-    const service = createBillingService(createServiceStore(servicePool, logger));
+    const service = createBillingService(
+      createServiceStore(servicePool, logger),
+    );
     const tiers = await service.getTiers();
 
     return reply.send({ tiers: tiers.map(toTierResponse) });

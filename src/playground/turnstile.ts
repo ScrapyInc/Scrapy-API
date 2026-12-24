@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import type { AppConfig } from '../config.ts';
 
-export const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+export const TURNSTILE_SITEVERIFY_URL =
+  'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const TURNSTILE_TIMEOUT_MS = 5_000;
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type TurnstileConfig = Pick<AppConfig, 'logEnv' | 'auth' | 'playground'>;
 
@@ -30,7 +32,9 @@ export type TurnstileVerificationResult =
   | { status: 'unavailable'; reason: TurnstileUnavailableReason };
 
 export interface TurnstileVerifier {
-  verify(input: TurnstileVerificationInput): Promise<TurnstileVerificationResult>;
+  verify(
+    input: TurnstileVerificationInput,
+  ): Promise<TurnstileVerificationResult>;
 }
 
 export interface TurnstileVerifierOptions {
@@ -120,14 +124,19 @@ export function createTurnstileVerifier(
 ): TurnstileVerifier {
   const secretKey = config.playground.turnstileSecretKey?.trim() ?? '';
   const production = config.logEnv === 'production';
-  const expectedHostname = production ? readProductionHostname(config.auth.appOrigin) : undefined;
+  const expectedHostname = production
+    ? readProductionHostname(config.auth.appOrigin)
+    : undefined;
   const send = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? TURNSTILE_TIMEOUT_MS;
   const generateIdempotencyKey = options.generateIdempotencyKey ?? randomUUID;
 
   return {
-    async verify(input: TurnstileVerificationInput): Promise<TurnstileVerificationResult> {
-      if (secretKey === '') return { status: 'unavailable', reason: 'not_configured' };
+    async verify(
+      input: TurnstileVerificationInput,
+    ): Promise<TurnstileVerificationResult> {
+      if (secretKey === '')
+        return { status: 'unavailable', reason: 'not_configured' };
       const candidateKey = input.idempotencyKey;
       const idempotencyKey =
         candidateKey !== undefined && UUID_PATTERN.test(candidateKey)
@@ -154,7 +163,8 @@ export function createTurnstileVerifier(
       );
       try {
         const outcome = await Promise.race([attempt, timeout]);
-        if (outcome.kind === 'timeout') return { status: 'unavailable', reason: 'timeout' };
+        if (outcome.kind === 'timeout')
+          return { status: 'unavailable', reason: 'timeout' };
         if (outcome.kind === 'failure') {
           return {
             status: 'unavailable',

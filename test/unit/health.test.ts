@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
-import type { AppConfig } from '../../src/config.ts';
 import { buildApp } from '../../src/app.ts';
+import type { AppConfig } from '../../src/config.ts';
 import { BODY_LIMIT_BYTES } from '../../src/http/errors.ts';
-import { createTestConfig } from '../fixtures/config.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { createTestConfig } from '../fixtures/config.ts';
 
 function testConfig(): AppConfig {
   return createTestConfig({
@@ -36,7 +35,9 @@ test('GET /health/live reports process liveness only', async () => {
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), { status: 'ok' });
   assert.equal(typeof response.headers['x-request-id'], 'string');
-  const requestLog = memory.records.find((record) => record.message === 'request');
+  const requestLog = memory.records.find(
+    (record) => record.message === 'request',
+  );
   assert.equal(requestLog?.meta.endpoint, 'GET /health/live');
   assert.equal(requestLog?.meta.status, 200);
   assert.equal(requestLog?.meta.queryType, null);
@@ -50,7 +51,10 @@ test('unknown routes use the stable error body', async () => {
   const { app } = appWithLog();
   const response = await app.inject({ method: 'GET', url: '/missing' });
   assert.equal(response.statusCode, 404);
-  const body = response.json<{ error: { code: string; message: string }; requestId: string }>();
+  const body = response.json<{
+    error: { code: string; message: string };
+    requestId: string;
+  }>();
   assert.equal(body.error.code, 'NOT_FOUND');
   assert.equal(body.error.message, 'Not found');
   assert.equal(body.requestId, response.headers['x-request-id']);
@@ -60,16 +64,20 @@ test('unknown routes use the stable error body', async () => {
 
 test('malformed JSON is a validation error and oversize bodies are 413', async () => {
   const { app } = appWithLog();
-  app.post('/__test/body', {
-    schema: {
-      body: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['ok'],
-        properties: { ok: { type: 'boolean' } },
+  app.post(
+    '/__test/body',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok'],
+          properties: { ok: { type: 'boolean' } },
+        },
       },
     },
-  }, async () => ({ ok: true }));
+    async () => ({ ok: true }),
+  );
 
   const malformed = await app.inject({
     method: 'POST',
@@ -78,8 +86,14 @@ test('malformed JSON is a validation error and oversize bodies are 413', async (
     payload: '{',
   });
   assert.equal(malformed.statusCode, 400);
-  assert.equal(malformed.json<{ error: { code: string; message: string } }>().error.code, 'VALIDATION_ERROR');
-  assert.equal(malformed.json<{ error: { message: string } }>().error.message, 'request body must be valid JSON');
+  assert.equal(
+    malformed.json<{ error: { code: string; message: string } }>().error.code,
+    'VALIDATION_ERROR',
+  );
+  assert.equal(
+    malformed.json<{ error: { message: string } }>().error.message,
+    'request body must be valid JSON',
+  );
 
   const unknownField = await app.inject({
     method: 'POST',
@@ -87,9 +101,11 @@ test('malformed JSON is a validation error and oversize bodies are 413', async (
     payload: { ok: true, extra: 1 },
   });
   assert.equal(unknownField.statusCode, 400);
-  assert.deepEqual(unknownField.json<{ error: { details: Array<{ path: string }> } }>().error.details, [
-    { path: 'extra' },
-  ]);
+  assert.deepEqual(
+    unknownField.json<{ error: { details: Array<{ path: string }> } }>().error
+      .details,
+    [{ path: 'extra' }],
+  );
 
   const oversized = await app.inject({
     method: 'POST',
@@ -98,9 +114,12 @@ test('malformed JSON is a validation error and oversize bodies are 413', async (
     payload: `{"ok":true,"blob":"${'x'.repeat(BODY_LIMIT_BYTES)}"}`,
   });
   assert.equal(oversized.statusCode, 413);
-  assert.deepEqual(oversized.json<{ error: { code: string; message: string } }>().error, {
-    code: 'PAYLOAD_TOO_LARGE',
-    message: 'Request body too large',
-  });
+  assert.deepEqual(
+    oversized.json<{ error: { code: string; message: string } }>().error,
+    {
+      code: 'PAYLOAD_TOO_LARGE',
+      message: 'Request body too large',
+    },
+  );
   await app.close();
 });

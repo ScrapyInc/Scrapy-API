@@ -69,8 +69,8 @@ rules:
           - focus-metavariable: $CMD
       - patterns:
           - pattern-either:
-              - pattern: 'spawn($BIN, $ARGS, { ..., shell: true, ... })'
-              - pattern: 'spawnSync($BIN, $ARGS, { ..., shell: true, ... })'
+              - pattern: "spawn($BIN, $ARGS, { ..., shell: true, ... })"
+              - pattern: "spawnSync($BIN, $ARGS, { ..., shell: true, ... })"
           - focus-metavariable: $ARGS
 
   - id: scrapy-api-tainted-outbound-http

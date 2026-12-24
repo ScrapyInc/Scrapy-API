@@ -5,7 +5,7 @@ import { SessionService } from '../../auth/session.ts';
 import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from '../../billing/subscription-checkout.ts';
-import { isConsoleMockTopUpAvailable, type AppConfig } from '../../config.ts';
+import { type AppConfig, isConsoleMockTopUpAvailable } from '../../config.ts';
 import type { RedisInstance } from '../../db/redis.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
@@ -15,8 +15,8 @@ import type { Logger } from '../../logger/types.ts';
 import { registerBalance } from './balance.ts';
 import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
-import { registerPaddleWebhook } from './paddle-webhook.ts';
 import { registerPacks } from './packs.ts';
+import { registerPaddleWebhook } from './paddle-webhook.ts';
 import { registerSubscriptionRoutes } from './subscription.ts';
 import { registerSummary } from './summary.ts';
 import { registerTiers } from './tiers.ts';
@@ -37,13 +37,21 @@ interface BillingRouteDeps {
   now?: () => Date;
 }
 
-export function registerBillingRoutes(app: FastifyInstance, deps: BillingRouteDeps): void {
-  const { servicePool, logger, config, paddleStore, serviceStore, redis, now } = deps;
+export function registerBillingRoutes(
+  app: FastifyInstance,
+  deps: BillingRouteDeps,
+): void {
+  const { servicePool, logger, config, paddleStore, serviceStore, redis, now } =
+    deps;
   const mockTopUpEnabled = isConsoleMockTopUpAvailable(config);
   registerPacks(app, mockTopUpEnabled);
   registerTiers(app, servicePool, logger);
   registerTopUp(app, servicePool, logger);
-  registerPaddleWebhook(app, { config: config.paddle, store: paddleStore, now });
+  registerPaddleWebhook(app, {
+    config: config.paddle,
+    store: paddleStore,
+    now,
+  });
 
   if (serviceStore) {
     const sessions = new SessionService(serviceStore, now);

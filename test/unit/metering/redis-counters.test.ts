@@ -21,14 +21,30 @@ import {
 function createRedis(): RedisInstance & { ttls: Map<string, number> } {
   const values = new Map<string, string>();
   const ttls = new Map<string, number>();
-  type Command = { cmd: 'incr' | 'decr' | 'get' | 'expire'; key: string; value?: number };
+  type Command = {
+    cmd: 'incr' | 'decr' | 'get' | 'expire';
+    key: string;
+    value?: number;
+  };
   let commands: Command[] = [];
 
   const pipeline = {
-    incr(key: string) { commands.push({ cmd: 'incr', key }); return pipeline; },
-    decr(key: string) { commands.push({ cmd: 'decr', key }); return pipeline; },
-    get(key: string) { commands.push({ cmd: 'get', key }); return pipeline; },
-    expire(key: string, value: number) { commands.push({ cmd: 'expire', key, value }); return pipeline; },
+    incr(key: string) {
+      commands.push({ cmd: 'incr', key });
+      return pipeline;
+    },
+    decr(key: string) {
+      commands.push({ cmd: 'decr', key });
+      return pipeline;
+    },
+    get(key: string) {
+      commands.push({ cmd: 'get', key });
+      return pipeline;
+    },
+    expire(key: string, value: number) {
+      commands.push({ cmd: 'expire', key, value });
+      return pipeline;
+    },
     async exec() {
       const results: Array<[null, number | string | null]> = [];
       for (const command of commands) {
@@ -55,12 +71,26 @@ function createRedis(): RedisInstance & { ttls: Map<string, number> } {
   return {
     ttls,
     pipeline: () => pipeline,
-    async incr(key: string) { return Number(values.get(key) ?? '0') + 1; },
-    async get(key: string) { return values.get(key) ?? null; },
-    async expire(key: string, value: number) { ttls.set(key, value); return 1; },
-    async set(key: string, value: string) { values.set(key, value); return 'OK'; },
-    async quit() {},
-    on() {},
+    async incr(key: string) {
+      return Number(values.get(key) ?? '0') + 1;
+    },
+    async get(key: string) {
+      return values.get(key) ?? null;
+    },
+    async expire(key: string, value: number) {
+      ttls.set(key, value);
+      return 1;
+    },
+    async set(key: string, value: string) {
+      values.set(key, value);
+      return 'OK';
+    },
+    quit() {
+      return Promise.resolve();
+    },
+    on() {
+      return undefined;
+    },
     options: { lazyConnect: true, retryStrategy: () => null },
   } as unknown as RedisInstance & { ttls: Map<string, number> };
 }
@@ -81,37 +111,83 @@ function createTier(overrides: Partial<Tier> = {}): Tier {
 const NOW = new Date('2026-11-07T12:00:00.000Z');
 
 test('counter keys use UTC calendar boundaries', () => {
-  assert.equal(getDailyCounterKey('key1', NOW), 'metering:daily:user:key1:2026-11-07');
-  assert.equal(getMonthlyCounterKey('key1', NOW), 'metering:monthly:user:key1:2026-11');
+  assert.equal(
+    getDailyCounterKey('key1', NOW),
+    'metering:daily:user:key1:2026-11-07',
+  );
+  assert.equal(
+    getMonthlyCounterKey('key1', NOW),
+    'metering:monthly:user:key1:2026-11',
+  );
 });
 
 test('reset boundaries and TTLs align to midnight UTC and the first of the month', () => {
-  assert.equal(getNextDailyReset(NOW).toISOString(), '2026-11-08T00:00:00.000Z');
-  assert.equal(getNextMonthlyReset(NOW).toISOString(), '2026-12-01T00:00:00.000Z');
+  assert.equal(
+    getNextDailyReset(NOW).toISOString(),
+    '2026-11-08T00:00:00.000Z',
+  );
+  assert.equal(
+    getNextMonthlyReset(NOW).toISOString(),
+    '2026-12-01T00:00:00.000Z',
+  );
   assert.equal(getDailyTtl(NOW), 12 * 60 * 60);
-  assert.equal(getMonthlyTtl(NOW), Math.ceil((Date.parse('2026-12-01T00:00:00.000Z') - NOW.getTime()) / 1000));
+  assert.equal(
+    getMonthlyTtl(NOW),
+    Math.ceil((Date.parse('2026-12-01T00:00:00.000Z') - NOW.getTime()) / 1000),
+  );
   assert.match(getEndOfDay(NOW), /^2026-11-07T23:59:59/);
   assert.match(getEndOfMonth(NOW), /^2026-11-30T23:59:59/);
 });
 
 test('getSecondsUntilReset uses the earliest active cap boundary', () => {
-  assert.equal(getSecondsUntilReset(createTier({ monthlySearchCap: null }), NOW), 12 * 60 * 60);
   assert.equal(
-    getSecondsUntilReset(createTier({ dailySearchCap: null, monthlySearchCap: 1000 }), NOW),
-    Math.ceil((Date.parse('2026-12-01T00:00:00.000Z') - NOW.getTime()) / 1000)
+    getSecondsUntilReset(createTier({ monthlySearchCap: null }), NOW),
+    12 * 60 * 60,
   );
-  assert.equal(getSecondsUntilReset(createTier({ dailySearchCap: null, monthlySearchCap: null }), NOW), 1);
+  assert.equal(
+    getSecondsUntilReset(
+      createTier({ dailySearchCap: null, monthlySearchCap: 1000 }),
+      NOW,
+    ),
+    Math.ceil((Date.parse('2026-12-01T00:00:00.000Z') - NOW.getTime()) / 1000),
+  );
+  assert.equal(
+    getSecondsUntilReset(
+      createTier({ dailySearchCap: null, monthlySearchCap: null }),
+      NOW,
+    ),
+    1,
+  );
 });
 
 test('incrementCounters increments only active windows and sets their TTLs', async () => {
   const dailyRedis = createRedis();
-  await incrementCounters(dailyRedis, 'key1', createTier({ monthlySearchCap: null }), NOW);
-  assert.equal(await dailyRedis.get('metering:daily:user:key1:2026-11-07'), '1');
-  assert.equal(dailyRedis.ttls.get('metering:daily:user:key1:2026-11-07'), 12 * 60 * 60);
+  await incrementCounters(
+    dailyRedis,
+    'key1',
+    createTier({ monthlySearchCap: null }),
+    NOW,
+  );
+  assert.equal(
+    await dailyRedis.get('metering:daily:user:key1:2026-11-07'),
+    '1',
+  );
+  assert.equal(
+    dailyRedis.ttls.get('metering:daily:user:key1:2026-11-07'),
+    12 * 60 * 60,
+  );
 
   const monthlyRedis = createRedis();
-  await incrementCounters(monthlyRedis, 'key1', createTier({ dailySearchCap: null, monthlySearchCap: 10 }), NOW);
-  assert.equal(await monthlyRedis.get('metering:monthly:user:key1:2026-11'), '1');
+  await incrementCounters(
+    monthlyRedis,
+    'key1',
+    createTier({ dailySearchCap: null, monthlySearchCap: 10 }),
+    NOW,
+  );
+  assert.equal(
+    await monthlyRedis.get('metering:monthly:user:key1:2026-11'),
+    '1',
+  );
   assert.ok(monthlyRedis.ttls.has('metering:monthly:user:key1:2026-11'));
 });
 
@@ -129,10 +205,16 @@ test('decrementCounters releases the active windows that were reserved', async (
   assert.equal(await redis.get('metering:monthly:user:key1:2026-11'), '1');
 
   const monthlyOnly = createRedis();
-  const monthlyTier = createTier({ dailySearchCap: null, monthlySearchCap: 10 });
+  const monthlyTier = createTier({
+    dailySearchCap: null,
+    monthlySearchCap: 10,
+  });
   await incrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
   await decrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
-  assert.equal(await monthlyOnly.get('metering:monthly:user:key2:2026-11'), '0');
+  assert.equal(
+    await monthlyOnly.get('metering:monthly:user:key2:2026-11'),
+    '0',
+  );
 });
 
 test('decrementCounters leaves unlimited windows untouched', async () => {

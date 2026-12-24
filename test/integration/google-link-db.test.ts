@@ -27,7 +27,8 @@ const __dirname = path.dirname(__filename);
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const FLOW_KEY = Buffer.alloc(32, 14);
-const HASH = '$argon2id$v=19$m=19456,t=3,p=1$c29tZXNhbHRzb21lc2FsdA$ZmFrZS1oYXNoLWZvci1kYXRhYmFzZS10ZXN0cw';
+const HASH =
+  '$argon2id$v=19$m=19456,t=3,p=1$c29tZXNhbHRzb21lc2FsdA$ZmFrZS1oYXNoLWZvci1kYXRhYmFzZS10ZXN0cw';
 
 const logger = createLoggerFactory({
   level: 'error',
@@ -48,7 +49,9 @@ function uniqueName(prefix: string): string {
   return `${prefix}-${process.pid}-${counter}`;
 }
 
-function storeWithQueryHook(beforeQuery: (sql: string) => void | Promise<void>): PgServiceStore {
+function storeWithQueryHook(
+  beforeQuery: (sql: string) => void | Promise<void>,
+): PgServiceStore {
   const pool = {
     async connect() {
       const client = await servicePool.connect();
@@ -69,7 +72,7 @@ function storeWithQueryHook(beforeQuery: (sql: string) => void | Promise<void>):
 async function createLinkCompletion(
   user: { id: string; securityVersion: number; googleLinkRevision: number },
   sessionId: string,
-  identity: GoogleIdentity
+  identity: GoogleIdentity,
 ): Promise<string> {
   const started = await attempts.startAttempt({
     kind: 'link',
@@ -97,7 +100,7 @@ before(async () => {
   const catalogUrl = await localTestDatabase();
   const serviceUrl = catalogUrl.replace(
     '/supermarket_api_test',
-    '/supermarket_api_test_service'
+    '/supermarket_api_test_service',
   );
 
   const adminPool = new pg.Pool({
@@ -115,8 +118,8 @@ before(async () => {
     await schemaPool.query(
       readFileSync(
         path.join(__dirname, '..', '..', 'src', 'db', 'service', 'schema.sql'),
-        'utf-8'
-      )
+        'utf-8',
+      ),
     );
   } finally {
     await schemaPool.end();
@@ -135,7 +138,10 @@ after(async () => {
 });
 
 test('B22: concurrent competing link completions for one user or one subject have one winner', async () => {
-  const user = await store.createUser(`${uniqueName('link-race')}@example.com`, HASH);
+  const user = await store.createUser(
+    `${uniqueName('link-race')}@example.com`,
+    HASH,
+  );
   const s1 = await sessions.issue({
     userId: user.id,
     securityVersion: user.securityVersion,
@@ -172,12 +178,12 @@ test('B22: concurrent competing link completions for one user or one subject hav
   });
   await assert.rejects(
     () => failingStore.completeGoogleLink(firstLink),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 503
+    (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
   assert.equal(await store.hasGoogleIdentity(user.id), false);
   const preservedCompletion = await servicePool.query(
     'SELECT 1 FROM google_attempts WHERE completion_digest = $1',
-    [c1]
+    [c1],
   );
   assert.equal(preservedCompletion.rowCount, 1);
 
@@ -191,14 +197,20 @@ test('B22: concurrent competing link completions for one user or one subject hav
       now: NOW,
     }),
   ]);
-  assert.deepEqual(
-    sameUserOutcomes.map((result) => result.outcome).sort(),
-    ['flow_invalid', 'linked']
-  );
+  assert.deepEqual(sameUserOutcomes.map((result) => result.outcome).sort(), [
+    'flow_invalid',
+    'linked',
+  ]);
 
   // Two distinct users racing to claim the same Google subject -> one linked, one link_conflict.
-  const userA = await store.createUser(`${uniqueName('user-a')}@example.com`, HASH);
-  const userB = await store.createUser(`${uniqueName('user-b')}@example.com`, HASH);
+  const userA = await store.createUser(
+    `${uniqueName('user-a')}@example.com`,
+    HASH,
+  );
+  const userB = await store.createUser(
+    `${uniqueName('user-b')}@example.com`,
+    HASH,
+  );
   const sessA = await sessions.issue({
     userId: userA.id,
     securityVersion: userA.securityVersion,
@@ -237,14 +249,17 @@ test('B22: concurrent competing link completions for one user or one subject hav
       now: NOW,
     }),
   ]);
-  assert.deepEqual(
-    crossUserOutcomes.map((result) => result.outcome).sort(),
-    ['link_conflict', 'linked']
-  );
+  assert.deepEqual(crossUserOutcomes.map((result) => result.outcome).sort(), [
+    'link_conflict',
+    'linked',
+  ]);
 });
 
 test('B23: unlink rolls back atomically on injected DB error, and races cleanly with sign-in completion', async () => {
-  const user = await store.createUser(`${uniqueName('unlink-race')}@example.com`, HASH);
+  const user = await store.createUser(
+    `${uniqueName('unlink-race')}@example.com`,
+    HASH,
+  );
   const current = await sessions.issue({
     userId: user.id,
     securityVersion: user.securityVersion,
@@ -291,7 +306,7 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
         securityVersion: user.securityVersion,
         now: NOW,
       }),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 503
+    (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
 
   // Verify zero partial state change after rollback.
@@ -301,14 +316,17 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
   assert.ok(await sessions.resolve(passwordSess.secret));
   const revRow = await servicePool.query<{ google_link_revision: number }>(
     'SELECT google_link_revision FROM users WHERE id = $1',
-    [user.id]
+    [user.id],
   );
   assert.equal(Number(revRow.rows[0]!.google_link_revision), 1);
 
   // Prepare a sign_in completion observing the active link, then race unlink vs sign_in completion.
   const ctx = await contexts.create();
   const contextDigest = digestSessionSecret(ctx.secret);
-  const started = await attempts.startAttempt({ kind: 'sign_in', contextDigest });
+  const started = await attempts.startAttempt({
+    kind: 'sign_in',
+    contextDigest,
+  });
   const claimed = await attempts.claimAttempt(started.state, {
     kind: 'sign_in',
     contextDigest,
@@ -344,21 +362,25 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
 
   // Both transactions reach the user lock with unlink holding it first.
   const [unlinkOutcome, signInOutcome] = await Promise.all([
-    unlinkStore.unlinkGoogle({
-      userId: user.id,
-      sessionId: current.session.id,
-      securityVersion: user.securityVersion,
-      now: NOW,
-    }).finally(unlinkHasUserLock.resolve),
-    signInStore.completeGoogleSignIn({
-      completionDigest: digestSessionSecret(published.completionId),
-      contextDigest,
-      secretDigest: digestSessionSecret(signInSecret),
-      deviceLabel: 'Windows',
-      now: NOW,
-      idleExpiresAt: times.idleExpiresAt,
-      absoluteExpiresAt: times.absoluteExpiresAt,
-    }).finally(signInReachesUserLock.resolve),
+    unlinkStore
+      .unlinkGoogle({
+        userId: user.id,
+        sessionId: current.session.id,
+        securityVersion: user.securityVersion,
+        now: NOW,
+      })
+      .finally(unlinkHasUserLock.resolve),
+    signInStore
+      .completeGoogleSignIn({
+        completionDigest: digestSessionSecret(published.completionId),
+        contextDigest,
+        secretDigest: digestSessionSecret(signInSecret),
+        deviceLabel: 'Windows',
+        now: NOW,
+        idleExpiresAt: times.idleExpiresAt,
+        absoluteExpiresAt: times.absoluteExpiresAt,
+      })
+      .finally(signInReachesUserLock.resolve),
   ]);
   assert.equal(unlinkOutcome.outcome, 'unlinked');
   assert.equal(signInOutcome.outcome, 'flow_invalid');

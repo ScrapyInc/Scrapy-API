@@ -27,8 +27,14 @@ test('accepts message-first, meta-first, and error-first calls', () => {
   assert.equal(memory.records[1]?.message, 'again');
   assert.equal(memory.records[1]?.meta.requestId, '2');
   assert.equal(memory.records[2]?.message, 'boom');
-  assert.deepEqual(memory.records[2]?.meta.err, { name: 'Error', message: 'boom' });
-  assert.equal(JSON.stringify(memory.records[2]?.meta).includes('stack'), false);
+  assert.deepEqual(memory.records[2]?.meta.err, {
+    name: 'Error',
+    message: 'boom',
+  });
+  assert.equal(
+    JSON.stringify(memory.records[2]?.meta).includes('stack'),
+    false,
+  );
 });
 
 test('serializes error code and cause recursively while scrubbing credentials', () => {
@@ -49,7 +55,10 @@ test('serializes error code and cause recursively while scrubbing credentials', 
       code: 'ECONNREFUSED',
     },
   });
-  assert.equal(JSON.stringify(memory.records[0]?.meta).includes('stack'), false);
+  assert.equal(
+    JSON.stringify(memory.records[0]?.meta).includes('stack'),
+    false,
+  );
 });
 
 test('stamps service identity and merges child context', () => {
@@ -67,7 +76,12 @@ test('drops query text and redacts credentials before the transport', () => {
   logger.info('search', {
     q: 'milk',
     query: 'milk',
-    nested: { authorization: 'Bearer secret', cookie: 'sid', password: 'pw', token: 't' },
+    nested: {
+      authorization: 'Bearer secret',
+      cookie: 'sid',
+      password: 'pw',
+      token: 't',
+    },
     note: 'postgresql://user:secret@db.example/postgres',
   });
   const meta = memory.records[0]?.meta;
@@ -86,7 +100,10 @@ test('filters records below the configured level', () => {
   const { memory, logger } = factory('info');
   logger.debug('hidden');
   logger.info('visible');
-  assert.deepEqual(memory.records.map((record) => record.message), ['visible']);
+  assert.deepEqual(
+    memory.records.map((record) => record.message),
+    ['visible'],
+  );
 });
 
 test('fatal uses console.error and console flush is a no-op', async () => {
@@ -108,7 +125,10 @@ test('fatal uses console.error and console flush is a no-op', async () => {
     await loggers.shutdown();
     await loggers.shutdown();
     assert.equal(lines.length, 1);
-    const parsed = JSON.parse(lines[0] ?? '{}') as { level: string; token: string };
+    const parsed = JSON.parse(lines[0] ?? '{}') as {
+      level: string;
+      token: string;
+    };
     assert.equal(parsed.level, 'fatal');
     assert.equal(parsed.token, '[redacted]');
   } finally {

@@ -98,13 +98,15 @@ function createUser(overrides: Partial<User> = {}): User {
   };
 }
 
-function createInMemoryState(initial: {
-  user?: User;
-  subscription?: UserSubscription | null;
-  intent?: PaddleCheckoutIntent | null;
-  downgrade?: PaddleDowngrade | null;
-  upgrade?: PaddleUpgrade | null;
-} = {}) {
+function createInMemoryState(
+  initial: {
+    user?: User;
+    subscription?: UserSubscription | null;
+    intent?: PaddleCheckoutIntent | null;
+    downgrade?: PaddleDowngrade | null;
+    upgrade?: PaddleUpgrade | null;
+  } = {},
+) {
   const user = initial.user ?? createUser();
   let subscription: UserSubscription | null = initial.subscription ?? null;
   let openIntent: PaddleCheckoutIntent | null = initial.intent ?? null;
@@ -141,13 +143,21 @@ function createInMemoryState(initial: {
       return subscription;
     },
     async findSubscriptionByCustomerId(environment, customerId) {
-      if (subscription && subscription.environment === environment && subscription.customerId === customerId) {
+      if (
+        subscription &&
+        subscription.environment === environment &&
+        subscription.customerId === customerId
+      ) {
         return subscription;
       }
       return null;
     },
     async findSubscriptionBySubscriptionId(environment, subscriptionId) {
-      if (subscription && subscription.environment === environment && subscription.subscriptionId === subscriptionId) {
+      if (
+        subscription &&
+        subscription.environment === environment &&
+        subscription.subscriptionId === subscriptionId
+      ) {
         return subscription;
       }
       return null;
@@ -156,8 +166,16 @@ function createInMemoryState(initial: {
       const current = await paddleStore.ensureSubscriptionRow(userId);
       return fn(current, paddleStore);
     },
-    async applyProjectedSubscription(userId, expectedVersion, projection: SubscriptionProjection) {
-      if (!subscription || subscription.userId !== userId || subscription.projectionVersion !== expectedVersion) {
+    async applyProjectedSubscription(
+      userId,
+      expectedVersion,
+      projection: SubscriptionProjection,
+    ) {
+      if (
+        !subscription ||
+        subscription.userId !== userId ||
+        subscription.projectionVersion !== expectedVersion
+      ) {
         return null;
       }
       subscription = {
@@ -179,10 +197,18 @@ function createInMemoryState(initial: {
       assert.fail('Unexpected subscription change');
     },
     async getOpenCheckoutIntent(userId) {
-      return openIntent && openIntent.userId === userId && openIntent.closedAt === null ? openIntent : null;
+      return openIntent &&
+        openIntent.userId === userId &&
+        openIntent.closedAt === null
+        ? openIntent
+        : null;
     },
     async createCheckoutIntent(input: NewCheckoutIntent) {
-      if (openIntent && openIntent.userId === input.userId && openIntent.closedAt === null) {
+      if (
+        openIntent &&
+        openIntent.userId === input.userId &&
+        openIntent.closedAt === null
+      ) {
         return null;
       }
       openIntent = {
@@ -203,25 +229,50 @@ function createInMemoryState(initial: {
       return openIntent;
     },
     async updateCheckoutIntent(userId, id, patch: CheckoutIntentPatch) {
-      if (!openIntent || openIntent.userId !== userId || openIntent.id !== id || openIntent.closedAt !== null) {
+      if (
+        !openIntent ||
+        openIntent.userId !== userId ||
+        openIntent.id !== id ||
+        openIntent.closedAt !== null
+      ) {
         return null;
       }
       openIntent = {
         ...openIntent,
-        ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
-        ...(patch.transactionId !== undefined ? { transactionId: patch.transactionId } : {}),
-        ...(patch.createAttemptedAt !== undefined ? { createAttemptedAt: patch.createAttemptedAt } : {}),
-        ...(patch.confirmationPending !== undefined ? { confirmationPending: patch.confirmationPending } : {}),
-        ...(patch.reconcileAt !== undefined ? { reconcileAt: patch.reconcileAt } : {}),
+        ...(patch.customerId !== undefined
+          ? { customerId: patch.customerId }
+          : {}),
+        ...(patch.transactionId !== undefined
+          ? { transactionId: patch.transactionId }
+          : {}),
+        ...(patch.createAttemptedAt !== undefined
+          ? { createAttemptedAt: patch.createAttemptedAt }
+          : {}),
+        ...(patch.confirmationPending !== undefined
+          ? { confirmationPending: patch.confirmationPending }
+          : {}),
+        ...(patch.reconcileAt !== undefined
+          ? { reconcileAt: patch.reconcileAt }
+          : {}),
         updatedAt: NOW,
       };
       return openIntent;
     },
     async closeCheckoutIntent(userId, id, closedAt) {
-      if (!openIntent || openIntent.userId !== userId || openIntent.id !== id || openIntent.closedAt !== null) {
+      if (
+        !openIntent ||
+        openIntent.userId !== userId ||
+        openIntent.id !== id ||
+        openIntent.closedAt !== null
+      ) {
         return null;
       }
-      const closed = { ...openIntent, closedAt, reconcileAt: null, updatedAt: closedAt };
+      const closed = {
+        ...openIntent,
+        closedAt,
+        reconcileAt: null,
+        updatedAt: closedAt,
+      };
       closedIntents.push(closed);
       openIntent = null;
       return closed;
@@ -240,7 +291,8 @@ function createInMemoryState(initial: {
       return upgrade;
     },
     async updateUpgradeStatus(userId, id, status) {
-      if (!upgrade || upgrade.userId !== userId || upgrade.id !== id) return null;
+      if (!upgrade || upgrade.userId !== userId || upgrade.id !== id)
+        return null;
       upgrade = { ...upgrade, status, updatedAt: NOW };
       return upgrade;
     },
@@ -248,11 +300,16 @@ function createInMemoryState(initial: {
       return downgrade?.userId === userId ? downgrade : null;
     },
     async upsertDowngrade(input) {
-      downgrade = { ...input, requestedAt: input.requestedAt ?? NOW, updatedAt: NOW };
+      downgrade = {
+        ...input,
+        requestedAt: input.requestedAt ?? NOW,
+        updatedAt: NOW,
+      };
       return downgrade;
     },
     async updateDowngradeStatus(userId, id, status) {
-      if (!downgrade || downgrade.userId !== userId || downgrade.id !== id) return null;
+      if (!downgrade || downgrade.userId !== userId || downgrade.id !== id)
+        return null;
       downgrade = { ...downgrade, status, updatedAt: NOW };
       return downgrade;
     },
@@ -289,21 +346,30 @@ function createInMemoryState(initial: {
   };
 }
 
-function createFakePaddleHttp(options: {
-  environment?: PaddleEnvironment;
-  transactions?: Map<string, PaddleTransaction>;
-  subscriptions?: Map<string, PaddleSubscription>;
-  onCreateCustomer?: SubscriptionPaddleHttpClient['createCustomer'];
-  onCreateTransaction?: SubscriptionPaddleHttpClient['createTransaction'];
-  onGetTransaction?: SubscriptionPaddleHttpClient['getTransaction'];
-} = {}) {
+function createFakePaddleHttp(
+  options: {
+    environment?: PaddleEnvironment;
+    transactions?: Map<string, PaddleTransaction>;
+    subscriptions?: Map<string, PaddleSubscription>;
+    onCreateCustomer?: SubscriptionPaddleHttpClient['createCustomer'];
+    onCreateTransaction?: SubscriptionPaddleHttpClient['createTransaction'];
+    onGetTransaction?: SubscriptionPaddleHttpClient['getTransaction'];
+  } = {},
+) {
   const environment = options.environment ?? 'sandbox';
-  const transactions = options.transactions ?? new Map<string, PaddleTransaction>();
-  const subscriptions = options.subscriptions ?? new Map<string, PaddleSubscription>();
+  const transactions =
+    options.transactions ?? new Map<string, PaddleTransaction>();
+  const subscriptions =
+    options.subscriptions ?? new Map<string, PaddleSubscription>();
   let customerSeq = 0;
   let txnSeq = 0;
-  const createdCustomers: { email: string; custom_data?: Record<string, unknown> }[] = [];
-  const createdTransactions: Parameters<SubscriptionPaddleHttpClient['createTransaction']>[0][] = [];
+  const createdCustomers: {
+    email: string;
+    custom_data?: Record<string, unknown>;
+  }[] = [];
+  const createdTransactions: Parameters<
+    SubscriptionPaddleHttpClient['createTransaction']
+  >[0][] = [];
 
   const client: SubscriptionPaddleHttpClient = {
     environment,
@@ -328,7 +394,10 @@ function createFakePaddleHttp(options: {
         subscription_id: null,
         status: 'ready',
         origin: 'api',
-        items: body.items.map((item) => ({ price: { id: item.price_id }, quantity: item.quantity })),
+        items: body.items.map((item) => ({
+          price: { id: item.price_id },
+          quantity: item.quantity,
+        })),
         billing_period: null,
         payments: [],
         custom_data: body.custom_data ?? null,
@@ -346,8 +415,13 @@ function createFakePaddleHttp(options: {
     },
     async listTransactions(filters) {
       return [...transactions.values()].filter((row) => {
-        if (filters.customer_id && row.customer_id !== filters.customer_id) return false;
-        if (filters.subscription_id && row.subscription_id !== filters.subscription_id) return false;
+        if (filters.customer_id && row.customer_id !== filters.customer_id)
+          return false;
+        if (
+          filters.subscription_id &&
+          row.subscription_id !== filters.subscription_id
+        )
+          return false;
         if (filters.status && row.status !== filters.status) return false;
         if (filters.origin && row.origin !== filters.origin) return false;
         return true;
@@ -359,11 +433,19 @@ function createFakePaddleHttp(options: {
       return sub;
     },
     async listSubscriptionsByCustomer(customerId) {
-      return [...subscriptions.values()].filter((sub) => sub.customer_id === customerId);
+      return [...subscriptions.values()].filter(
+        (sub) => sub.customer_id === customerId,
+      );
     },
   };
 
-  return { client, transactions, subscriptions, createdCustomers, createdTransactions };
+  return {
+    client,
+    transactions,
+    subscriptions,
+    createdCustomers,
+    createdTransactions,
+  };
 }
 
 test('buildSubscriptionView returns canonical free-tier shape when enabled and disabled', async () => {
@@ -463,7 +545,11 @@ test('buildSubscriptionView maps active subscription, pending downgrade, upgrade
     updatedAt: NOW,
   };
 
-  const state = createInMemoryState({ subscription: activeSub, downgrade, upgrade });
+  const state = createInMemoryState({
+    subscription: activeSub,
+    downgrade,
+    upgrade,
+  });
   const view = await buildSubscriptionView(USER_ID, {
     config: SANDBOX_CONFIG,
     paddleStore: state.paddleStore,
@@ -493,7 +579,11 @@ test('buildSubscriptionView maps active subscription, pending downgrade, upgrade
     expires_at: MAY.toISOString(),
   });
 
-  await state.paddleStore.updateDowngradeStatus(USER_ID, downgrade.id, 'closed');
+  await state.paddleStore.updateDowngradeStatus(
+    USER_ID,
+    downgrade.id,
+    'closed',
+  );
   const afterClose = await buildSubscriptionView(USER_ID, {
     config: SANDBOX_CONFIG,
     paddleStore: state.paddleStore,
@@ -508,7 +598,10 @@ test('startCheckout creates customer, single intent, and bound transaction, then
   const fakeHttp = createFakePaddleHttp();
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
-    level: 'warn', environment: 'test', version: 'test', transports: [transport],
+    level: 'warn',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
   }).create();
 
   const service = createSubscriptionCheckoutService({
@@ -548,7 +641,10 @@ test('startCheckout creates customer, single intent, and bound transaction, then
 test('startCheckout rejects active subscriptions, environment mismatches, and disabled subscriptions', async () => {
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
-    level: 'warn', environment: 'test', version: 'test', transports: [transport],
+    level: 'warn',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
   }).create();
 
   for (const status of ['active', 'trialing', 'past_due'] as const) {
@@ -616,10 +712,13 @@ test('startCheckout rejects active subscriptions, environment mismatches, and di
     paddleHttp: createFakePaddleHttp().client,
     now: () => NOW,
   });
-  await assert.rejects(mismatchService.startCheckout(mismatchState.user, 'paid_starter'), {
-    statusCode: 409,
-    code: 'BILLING_ENVIRONMENT_MISMATCH',
-  });
+  await assert.rejects(
+    mismatchService.startCheckout(mismatchState.user, 'paid_starter'),
+    {
+      statusCode: 409,
+      code: 'BILLING_ENVIRONMENT_MISMATCH',
+    },
+  );
 
   const disabledService = createSubscriptionCheckoutService({
     config: { checkoutEnvironment: undefined, subscriptionsEnabled: false },
@@ -628,10 +727,13 @@ test('startCheckout rejects active subscriptions, environment mismatches, and di
     logger,
     now: () => NOW,
   });
-  await assert.rejects(disabledService.startCheckout(createUser(), 'paid_starter'), {
-    statusCode: 503,
-    code: 'BILLING_SUBSCRIPTIONS_DISABLED',
-  });
+  await assert.rejects(
+    disabledService.startCheckout(createUser(), 'paid_starter'),
+    {
+      statusCode: 503,
+      code: 'BILLING_SUBSCRIPTIONS_DISABLED',
+    },
+  );
 });
 
 test('startCheckout sanitizes Paddle provider failures and resets createAttemptedAt on definitive rejection', async () => {
@@ -643,7 +745,10 @@ test('startCheckout sanitizes Paddle provider failures and resets createAttempte
   });
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
-    level: 'warn', environment: 'test', version: 'test', transports: [transport],
+    level: 'warn',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
   }).create();
 
   const service = createSubscriptionCheckoutService({
@@ -668,7 +773,10 @@ test('verifyCheckout marks confirmation_pending, reconciles user tier, and handl
   const fakeHttp = createFakePaddleHttp();
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
-    level: 'warn', environment: 'test', version: 'test', transports: [transport],
+    level: 'warn',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
   }).create();
 
   const service = createSubscriptionCheckoutService({
@@ -703,9 +811,15 @@ test('verifyCheckout marks confirmation_pending, reconciles user tier, and handl
     transactionId: checkout.transaction_id,
   });
   assert.equal(pendingView.tier_id, 'free');
-  assert.equal(pendingView.checkout_options.open_intent?.confirmation_pending, true);
+  assert.equal(
+    pendingView.checkout_options.open_intent?.confirmation_pending,
+    true,
+  );
   assert.equal(state.getOpenIntent()?.confirmationPending, true);
-  assert.ok(state.getOpenIntent()?.reconcileAt && state.getOpenIntent()!.reconcileAt! > NOW);
+  assert.ok(
+    state.getOpenIntent()?.reconcileAt &&
+      state.getOpenIntent()!.reconcileAt! > NOW,
+  );
 
   // Now simulate Paddle reporting the checkout completed with an active subscription.
   fakeHttp.transactions.set(checkout.transaction_id, {
@@ -715,7 +829,10 @@ test('verifyCheckout marks confirmation_pending, reconciles user tier, and handl
     status: 'completed',
     origin: 'api',
     items: [{ price: { id: 'pri_sandbox_starter' }, quantity: 1 }],
-    billing_period: { starts_at: JAN.toISOString(), ends_at: MAY.toISOString() },
+    billing_period: {
+      starts_at: JAN.toISOString(),
+      ends_at: MAY.toISOString(),
+    },
     payments: [],
     custom_data: {
       user_id: USER_ID,
@@ -730,7 +847,10 @@ test('verifyCheckout marks confirmation_pending, reconciles user tier, and handl
     customer_id: intent.customerId!,
     status: 'active',
     items: [{ price: { id: 'pri_sandbox_starter' }, quantity: 1 }],
-    current_billing_period: { starts_at: JAN.toISOString(), ends_at: MAY.toISOString() },
+    current_billing_period: {
+      starts_at: JAN.toISOString(),
+      ends_at: MAY.toISOString(),
+    },
     scheduled_change: null,
     canceled_at: null,
     next_billed_at: MAY.toISOString(),

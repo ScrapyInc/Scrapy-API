@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { INTERNAL_COLUMNS, toSearchResult } from '../../src/search/row-result.ts';
+import {
+  INTERNAL_COLUMNS,
+  toSearchResult,
+} from '../../src/search/row-result.ts';
 
 const ROW = {
   chainId: 'shufersal',

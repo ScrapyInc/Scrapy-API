@@ -8,15 +8,32 @@ export function openApiDocument(): Record<string, unknown> {
         'Sampled retail price estimates for ten Israeli chains. Public health and billing catalog endpoints need no HTTP credential. The developer console uses a session cookie and X-CSRF-Token, not a JWT. Search, chain status, and refresh routes require a developer API key and are metered against the caller tier quota and credit balance. Calls within the tier quota are free; calls beyond it are paid from credits, and 429 INSUFFICIENT_CREDITS is returned when credits cannot cover the request.',
     },
     paths: {
-      '/health/live': { get: { operationId: 'live', responses: { '200': { description: 'Process is up' } } } },
-      '/health/ready': { get: { operationId: 'ready', responses: { '200': { description: 'Database accepts a check' }, '503': { description: 'Database unavailable' } } } },
+      '/health/live': {
+        get: {
+          operationId: 'live',
+          responses: { '200': { description: 'Process is up' } },
+        },
+      },
+      '/health/ready': {
+        get: {
+          operationId: 'ready',
+          responses: {
+            '200': { description: 'Database accepts a check' },
+            '503': { description: 'Database unavailable' },
+          },
+        },
+      },
       '/v1/search': {
         get: {
           operationId: 'search',
           security: [{ apiKeyAuth: [] }],
-          parameters: [...searchParameters, countryParameter, alternativeQueryParameter],
+          parameters: [
+            ...searchParameters,
+            countryParameter,
+            alternativeQueryParameter,
+          ],
           responses: meteredResponses(
-            'Scored product rows include the selected countryCode. Zero matches is an empty array.'
+            'Scored product rows include the selected countryCode. Zero matches is an empty array.',
           ),
         },
       },
@@ -25,7 +42,12 @@ export function openApiDocument(): Record<string, unknown> {
           operationId: 'playgroundSearch',
           description:
             'Public, unauthenticated search playground. Cookies and Authorization headers are ignored, and the call never touches API keys, credits, or customer metering. A single-use X-Turnstile-Token header is required. Checks run in order: cross-site Sec-Fetch-Site or a disallowed Origin fails with 403 FORBIDDEN, a missing token fails with 403 TURNSTILE_REQUIRED, and invalid input fails with 400 before any Redis, Cloudflare, or catalog work. Responses carry Cache-Control: no-store and are live and uncached. The default allowance is 20 successful searches per UTC day per IP, with 10 requests per minute per IP and 30 requests per minute globally, configurable through PLAYGROUND_IP_RPD, PLAYGROUND_IP_RPM, and PLAYGROUND_GLOBAL_RPM.',
-          parameters: [...searchParameters, countryParameter, alternativeQueryParameter, turnstileTokenParameter],
+          parameters: [
+            ...searchParameters,
+            countryParameter,
+            alternativeQueryParameter,
+            turnstileTokenParameter,
+          ],
           responses: playgroundSearchResponses(),
         },
       },
@@ -37,7 +59,7 @@ export function openApiDocument(): Record<string, unknown> {
           responses: meteredResponses(
             'Run admitted. dispatchState is ACKNOWLEDGED or UNCERTAIN',
             '202',
-            { '409': { $ref: '#/components/responses/Error' } }
+            { '409': { $ref: '#/components/responses/Error' } },
           ),
         },
       },
@@ -45,7 +67,14 @@ export function openApiDocument(): Record<string, unknown> {
         get: {
           operationId: 'getRefresh',
           security: [{ apiKeyAuth: [] }],
-          parameters: [{ name: 'runId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          parameters: [
+            {
+              name: 'runId',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
           responses: meteredResponses('Run status', '200', {
             '404': { $ref: '#/components/responses/Error' },
           }),
@@ -71,7 +100,10 @@ export function openApiDocument(): Record<string, unknown> {
                     type: 'object',
                     required: ['tiers'],
                     properties: {
-                      tiers: { type: 'array', items: { $ref: '#/components/schemas/Tier' } },
+                      tiers: {
+                        type: 'array',
+                        items: { $ref: '#/components/schemas/Tier' },
+                      },
                     },
                   },
                 },
@@ -146,7 +178,8 @@ export function openApiDocument(): Record<string, unknown> {
                       type: 'string',
                       minLength: 1,
                       maxLength: 200,
-                      description: 'Synthetic idempotency key scoped to the API key owner.',
+                      description:
+                        'Synthetic idempotency key scoped to the API key owner.',
                     },
                   },
                 },
@@ -186,7 +219,10 @@ export function openApiDocument(): Record<string, unknown> {
                     additionalProperties: false,
                     required: ['packs', 'mock_topup_enabled'],
                     properties: {
-                      packs: { type: 'array', items: { $ref: '#/components/schemas/BillingPack' } },
+                      packs: {
+                        type: 'array',
+                        items: { $ref: '#/components/schemas/BillingPack' },
+                      },
                       mock_topup_enabled: { type: 'boolean' },
                     },
                   },
@@ -226,7 +262,11 @@ export function openApiDocument(): Record<string, unknown> {
             {
               name: 'period',
               in: 'query',
-              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+              schema: {
+                type: 'string',
+                enum: ['30d', '60d', '90d', 'ytd'],
+                default: '30d',
+              },
             },
           ],
           responses: {
@@ -254,23 +294,44 @@ export function openApiDocument(): Record<string, unknown> {
             {
               name: 'period',
               in: 'query',
-              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+              schema: {
+                type: 'string',
+                enum: ['30d', '60d', '90d', 'ytd'],
+                default: '30d',
+              },
             },
             {
               name: 'as_of',
               in: 'query',
-              description: 'ISO UTC cutoff at or before server time. Defaults to server time.',
+              description:
+                'ISO UTC cutoff at or before server time. Defaults to server time.',
               schema: { type: 'string', format: 'date-time' },
             },
-            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
-            { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+            {
+              name: 'limit',
+              in: 'query',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 100,
+                default: 20,
+              },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
           ],
           responses: {
             '200': {
-              description: 'One page of credit transactions with the exact window count',
+              description:
+                'One page of credit transactions with the exact window count',
               content: {
                 'application/json': {
-                  schema: { $ref: '#/components/schemas/BillingTransactionsResponse' },
+                  schema: {
+                    $ref: '#/components/schemas/BillingTransactionsResponse',
+                  },
                 },
               },
             },
@@ -290,12 +351,17 @@ export function openApiDocument(): Record<string, unknown> {
             {
               name: 'period',
               in: 'query',
-              schema: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'], default: '30d' },
+              schema: {
+                type: 'string',
+                enum: ['30d', '60d', '90d', 'ytd'],
+                default: '30d',
+              },
             },
             {
               name: 'as_of',
               in: 'query',
-              description: 'ISO UTC cutoff at or before server time. Defaults to server time.',
+              description:
+                'ISO UTC cutoff at or before server time. Defaults to server time.',
               schema: { type: 'string', format: 'date-time' },
             },
           ],
@@ -350,7 +416,10 @@ export function openApiDocument(): Record<string, unknown> {
                   additionalProperties: false,
                   required: ['tier_id'],
                   properties: {
-                    tier_id: { type: 'string', enum: ['paid_starter', 'paid_pro'] },
+                    tier_id: {
+                      type: 'string',
+                      enum: ['paid_starter', 'paid_pro'],
+                    },
                   },
                 },
               },
@@ -578,7 +647,10 @@ export function openApiDocument(): Record<string, unknown> {
                   additionalProperties: false,
                   required: ['destination'],
                   properties: {
-                    destination: { type: 'string', enum: ['overview', 'payment'] },
+                    destination: {
+                      type: 'string',
+                      enum: ['overview', 'payment'],
+                    },
                   },
                 },
               },
@@ -629,7 +701,8 @@ export function openApiDocument(): Record<string, unknown> {
               in: 'header',
               required: true,
               schema: { type: 'string' },
-              description: 'Paddle webhook signature verified against the environment webhook secret',
+              description:
+                'Paddle webhook signature verified against the environment webhook secret',
             },
           ],
           responses: {
@@ -710,7 +783,8 @@ export function openApiDocument(): Record<string, unknown> {
           },
           responses: {
             '200': {
-              description: 'Mock top-up succeeded; real credits granted and nothing charged',
+              description:
+                'Mock top-up succeeded; real credits granted and nothing charged',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/TopUpResult' },
@@ -739,7 +813,8 @@ export function openApiDocument(): Record<string, unknown> {
                 code: { type: 'string' },
                 supportedCountries: {
                   type: 'array',
-                  description: 'Enabled markets returned with UNSUPPORTED_COUNTRY.',
+                  description:
+                    'Enabled markets returned with UNSUPPORTED_COUNTRY.',
                   items: { type: 'string', pattern: '^[A-Z]{2}$' },
                 },
                 message: { type: 'string' },
@@ -755,7 +830,10 @@ export function openApiDocument(): Record<string, unknown> {
           properties: {
             id: { type: 'string', format: 'uuid' },
             email: { type: 'string', format: 'email' },
-            tier: { type: 'string', enum: ['free', 'paid_starter', 'paid_pro'] },
+            tier: {
+              type: 'string',
+              enum: ['free', 'paid_starter', 'paid_pro'],
+            },
           },
         },
         ApiKeyMetadata: {
@@ -814,7 +892,10 @@ export function openApiDocument(): Record<string, unknown> {
           additionalProperties: false,
           required: ['keys', 'total', 'limit', 'offset'],
           properties: {
-            keys: { type: 'array', items: { $ref: '#/components/schemas/ApiKeyMetadata' } },
+            keys: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/ApiKeyMetadata' },
+            },
             total: { type: 'integer', minimum: 0 },
             limit: { type: 'integer', minimum: 0 },
             offset: { type: 'integer', minimum: 0 },
@@ -905,7 +986,10 @@ export function openApiDocument(): Record<string, unknown> {
           additionalProperties: false,
           required: ['id', 'amount_usd', 'credits'],
           properties: {
-            id: { type: 'string', enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'] },
+            id: {
+              type: 'string',
+              enum: ['pack_10usd', 'pack_50usd', 'pack_100usd'],
+            },
             amount_usd: { type: 'integer', enum: [10, 50, 100] },
             credits: { type: 'integer', enum: [10000, 55000, 115000] },
           },
@@ -934,12 +1018,14 @@ export function openApiDocument(): Record<string, unknown> {
             as_of: {
               type: 'string',
               format: 'date-time',
-              description: 'Server-issued UTC cutoff (exclusive) for the window.',
+              description:
+                'Server-issued UTC cutoff (exclusive) for the window.',
             },
             credits_used: {
               type: 'integer',
               minimum: 0,
-              description: 'Positive magnitude of credits deducted by api_call rows in the window.',
+              description:
+                'Positive magnitude of credits deducted by api_call rows in the window.',
             },
             money_spent_cents: {
               type: 'integer',
@@ -957,14 +1043,22 @@ export function openApiDocument(): Record<string, unknown> {
         BillingTransaction: {
           type: 'object',
           additionalProperties: false,
-          required: ['id', 'amount', 'amount_cents', 'reason', 'reference_id', 'created_at'],
+          required: [
+            'id',
+            'amount',
+            'amount_cents',
+            'reason',
+            'reference_id',
+            'created_at',
+          ],
           properties: {
             id: { type: 'string', format: 'uuid' },
             amount: { type: 'integer' },
             amount_cents: {
               type: 'integer',
               nullable: true,
-              description: 'Recorded USD cents for purchases; null when the row has no price.',
+              description:
+                'Recorded USD cents for purchases; null when the row has no price.',
             },
             reason: { type: 'string' },
             reference_id: { type: 'string', nullable: true },
@@ -974,23 +1068,39 @@ export function openApiDocument(): Record<string, unknown> {
         BillingTransactionsResponse: {
           type: 'object',
           additionalProperties: false,
-          required: ['period', 'as_of', 'transactions', 'limit', 'offset', 'total', 'has_more'],
+          required: [
+            'period',
+            'as_of',
+            'transactions',
+            'limit',
+            'offset',
+            'total',
+            'has_more',
+          ],
           properties: {
             period: { type: 'string', enum: ['30d', '60d', '90d', 'ytd'] },
             as_of: {
               type: 'string',
               format: 'date-time',
-              description: 'UTC cutoff (exclusive) shared with the summary window.',
+              description:
+                'UTC cutoff (exclusive) shared with the summary window.',
             },
-            transactions: { type: 'array', items: { $ref: '#/components/schemas/BillingTransaction' } },
+            transactions: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/BillingTransaction' },
+            },
             limit: { type: 'integer', minimum: 1, maximum: 100 },
             offset: { type: 'integer', minimum: 0 },
             total: {
               type: 'integer',
               minimum: 0,
-              description: 'Exact number of transactions in the window, independent of the page.',
+              description:
+                'Exact number of transactions in the window, independent of the page.',
             },
-            has_more: { type: 'boolean', description: 'True when offset + transactions.length < total.' },
+            has_more: {
+              type: 'boolean',
+              description: 'True when offset + transactions.length < total.',
+            },
           },
         },
         UsageTier: {
@@ -1007,7 +1117,13 @@ export function openApiDocument(): Record<string, unknown> {
         UsageResponse: {
           type: 'object',
           additionalProperties: false,
-          required: ['tier', 'daily_count', 'monthly_count', 'daily_reset_at', 'monthly_reset_at'],
+          required: [
+            'tier',
+            'daily_count',
+            'monthly_count',
+            'daily_reset_at',
+            'monthly_reset_at',
+          ],
           properties: {
             tier: { $ref: '#/components/schemas/UsageTier' },
             daily_count: { type: 'integer', minimum: 0 },
@@ -1036,9 +1152,19 @@ export function openApiDocument(): Record<string, unknown> {
             tier_id: { type: 'string' },
             status: {
               type: 'string',
-              enum: ['none', 'active', 'past_due', 'canceled', 'paused', 'trialing'],
+              enum: [
+                'none',
+                'active',
+                'past_due',
+                'canceled',
+                'paused',
+                'trialing',
+              ],
             },
-            environment: { type: ['string', 'null'], enum: ['sandbox', 'live', null] },
+            environment: {
+              type: ['string', 'null'],
+              enum: ['sandbox', 'live', null],
+            },
             paid_from: { type: ['string', 'null'], format: 'date-time' },
             paid_through: { type: ['string', 'null'], format: 'date-time' },
             access_until: { type: ['string', 'null'], format: 'date-time' },
@@ -1073,10 +1199,18 @@ export function openApiDocument(): Record<string, unknown> {
             },
             checkout_options: {
               type: 'object',
-              required: ['enabled', 'environment', 'available_tiers', 'open_intent'],
+              required: [
+                'enabled',
+                'environment',
+                'available_tiers',
+                'open_intent',
+              ],
               properties: {
                 enabled: { type: 'boolean' },
-                environment: { type: ['string', 'null'], enum: ['sandbox', 'live', null] },
+                environment: {
+                  type: ['string', 'null'],
+                  enum: ['sandbox', 'live', null],
+                },
                 available_tiers: {
                   type: 'array',
                   items: {
@@ -1091,7 +1225,12 @@ export function openApiDocument(): Record<string, unknown> {
                 },
                 open_intent: {
                   type: ['object', 'null'],
-                  required: ['intent_id', 'tier_id', 'transaction_id', 'confirmation_pending'],
+                  required: [
+                    'intent_id',
+                    'tier_id',
+                    'transaction_id',
+                    'confirmation_pending',
+                  ],
                   properties: {
                     intent_id: { type: 'string', format: 'uuid' },
                     tier_id: { type: 'string' },
@@ -1107,7 +1246,12 @@ export function openApiDocument(): Record<string, unknown> {
         CheckoutStartResult: {
           type: 'object',
           additionalProperties: false,
-          required: ['environment', 'client_token', 'transaction_id', 'intent_id'],
+          required: [
+            'environment',
+            'client_token',
+            'transaction_id',
+            'intent_id',
+          ],
           properties: {
             environment: { type: 'string', enum: ['sandbox', 'live'] },
             client_token: { type: 'string' },
@@ -1176,7 +1320,10 @@ export function openApiDocument(): Record<string, unknown> {
                   is_active: { type: 'boolean' },
                   revoked_at: { type: ['string', 'null'], format: 'date-time' },
                   created_at: { type: 'string', format: 'date-time' },
-                  last_used_at: { type: ['string', 'null'], format: 'date-time' },
+                  last_used_at: {
+                    type: ['string', 'null'],
+                    format: 'date-time',
+                  },
                   calls_count: { type: 'integer', minimum: 0 },
                   credits_used: { type: 'integer', minimum: 0 },
                 },
@@ -1215,13 +1362,15 @@ export function openApiDocument(): Record<string, unknown> {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'API key',
-          description: 'Developer API key in the form sk_live_<keyId>_<secret> or sk_test_<keyId>_<secret>. This credential cannot call console routes.',
+          description:
+            'Developer API key in the form sk_live_<keyId>_<secret> or sk_test_<keyId>_<secret>. This credential cannot call console routes.',
         },
         cookieAuth: {
           type: 'apiKey',
           in: 'cookie',
           name: 'scrapy-session-local',
-          description: 'Opaque session cookie. The production name is __Host-scrapy-session. It is not a JWT and cannot call the data plane.',
+          description:
+            'Opaque session cookie. The production name is __Host-scrapy-session. It is not a JWT and cannot call the data plane.',
         },
       },
       parameters: {
@@ -1230,7 +1379,8 @@ export function openApiDocument(): Record<string, unknown> {
           in: 'header',
           required: true,
           schema: { type: 'string', minLength: 43, maxLength: 43 },
-          description: 'HMAC proof bound to the session or pre-auth context cookie.',
+          description:
+            'HMAC proof bound to the session or pre-auth context cookie.',
         },
       },
       responses: {
@@ -1243,7 +1393,8 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
         MeteringLimitExceeded: {
-          description: 'Tier quota exhausted and credits insufficient to cover the request (INSUFFICIENT_CREDITS)',
+          description:
+            'Tier quota exhausted and credits insufficient to cover the request (INSUFFICIENT_CREDITS)',
           headers: {
             ...meteringHeaders,
             'x-payment-mode': { $ref: '#/components/headers/x-payment-mode' },
@@ -1260,39 +1411,63 @@ export function openApiDocument(): Record<string, unknown> {
 }
 
 const searchParameters = [
-  { name: 'queryType', in: 'query', required: true, schema: { enum: ['name', 'sku'] } },
-  { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 200 } },
+  {
+    name: 'queryType',
+    in: 'query',
+    required: true,
+    schema: { enum: ['name', 'sku'] },
+  },
+  {
+    name: 'q',
+    in: 'query',
+    required: true,
+    schema: { type: 'string', minLength: 1, maxLength: 200 },
+  },
 ];
 
 const countryParameter = {
-  name: 'country', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Za-z]{2}$' },
+  name: 'country',
+  in: 'query',
+  required: true,
+  schema: { type: 'string', pattern: '^[A-Za-z]{2}$' },
 };
 const alternativeQuerySchema = {
-  type: 'string', minLength: 1, maxLength: 200, description: 'Alternate wording for a name search.',
+  type: 'string',
+  minLength: 1,
+  maxLength: 200,
+  description: 'Alternate wording for a name search.',
 };
-const alternativeQueryParameter = { name: 'alternativeQuery', in: 'query', schema: alternativeQuerySchema };
+const alternativeQueryParameter = {
+  name: 'alternativeQuery',
+  in: 'query',
+  schema: alternativeQuerySchema,
+};
 
 const turnstileTokenParameter = {
   name: 'X-Turnstile-Token',
   in: 'header',
   required: true,
   schema: { type: 'string', minLength: 1, maxLength: 2048 },
-  description: 'Single-use Cloudflare Turnstile token. Kept out of the URL, browser history, and query logs.',
+  description:
+    'Single-use Cloudflare Turnstile token. Kept out of the URL, browser history, and query logs.',
 };
 
 type OpenApiFragment = Record<string, unknown>;
 
 const playgroundQuotaHeaders: Record<string, OpenApiFragment> = {
   'x-playground-limit': {
-    description: 'Daily playground allowance for the caller IP. Defaults to 20 successful searches per UTC day.',
+    description:
+      'Daily playground allowance for the caller IP. Defaults to 20 successful searches per UTC day.',
     schema: { type: 'integer', minimum: 0 },
   },
   'x-playground-remaining': {
-    description: 'Successful playground searches remaining today for the caller IP after this request.',
+    description:
+      'Successful playground searches remaining today for the caller IP after this request.',
     schema: { type: 'integer', minimum: 0 },
   },
   'x-playground-reset-at': {
-    description: 'UTC timestamp when the daily playground allowance resets at 00:00 UTC.',
+    description:
+      'UTC timestamp when the daily playground allowance resets at 00:00 UTC.',
     schema: { type: 'string', format: 'date-time' },
   },
 };
@@ -1317,7 +1492,8 @@ function playgroundSearchResponses(): Record<string, OpenApiFragment> {
         'application/json': {
           schema: {
             type: 'array',
-            description: 'Scored product rows with public catalog fields plus a numeric score.',
+            description:
+              'Scored product rows with public catalog fields plus a numeric score.',
             items: {
               type: 'object',
               additionalProperties: true,
@@ -1341,7 +1517,10 @@ function playgroundSearchResponses(): Record<string, OpenApiFragment> {
     '429': {
       description:
         'PLAYGROUND_RATE_LIMITED when the per-IP daily allowance, per-IP minute budget, or global minute ceiling is exhausted. The daily slot is not consumed.',
-      headers: { ...playgroundQuotaHeaders, 'retry-after': playgroundRetryAfterHeader },
+      headers: {
+        ...playgroundQuotaHeaders,
+        'retry-after': playgroundRetryAfterHeader,
+      },
       content: errorBody,
     },
     '503': {
@@ -1355,11 +1534,13 @@ function playgroundSearchResponses(): Record<string, OpenApiFragment> {
 
 const meteringHeaders: Record<string, OpenApiFragment> = {
   'x-credits-remaining': {
-    description: 'Credits remaining after the request is settled. Quota-covered calls leave the balance unchanged; failed requests are not charged. Zero when denied for insufficient credits.',
+    description:
+      'Credits remaining after the request is settled. Quota-covered calls leave the balance unchanged; failed requests are not charged. Zero when denied for insufficient credits.',
     schema: { type: 'integer', minimum: 0 },
   },
   'x-tier-cap-remaining': {
-    description: 'Requests remaining in the active daily or monthly tier cap. Quota-covered successful calls consume the cap; over-quota calls are billed to credits and leave it at zero. -1 when unlimited.',
+    description:
+      'Requests remaining in the active daily or monthly tier cap. Quota-covered successful calls consume the cap; over-quota calls are billed to credits and leave it at zero. -1 when unlimited.',
     schema: { type: 'integer' },
   },
   'x-tier-reset-at': {
@@ -1367,7 +1548,8 @@ const meteringHeaders: Record<string, OpenApiFragment> = {
     schema: { type: 'string', format: 'date-time' },
   },
   'retry-after': {
-    description: 'Seconds until the client may retry. Sent on 429 INSUFFICIENT_CREDITS as 0 because a top-up unblocks the request immediately.',
+    description:
+      'Seconds until the client may retry. Sent on 429 INSUFFICIENT_CREDITS as 0 because a top-up unblocks the request immediately.',
     schema: { type: 'integer', minimum: 0 },
   },
 };
@@ -1381,7 +1563,7 @@ const meteredSuccessHeaders: Record<string, OpenApiFragment> = {
 function meteredResponses(
   description: string,
   successStatus: '200' | '202' = '200',
-  extraResponses: Record<string, OpenApiFragment> = {}
+  extraResponses: Record<string, OpenApiFragment> = {},
 ): Record<string, OpenApiFragment> {
   return {
     [successStatus]: { description, headers: meteredSuccessHeaders },
@@ -1401,7 +1583,11 @@ const consoleErrors = {
   '503': { $ref: '#/components/responses/Error' },
 };
 
-function consoleMutation(operationId: string, description: string, success: string): OpenApiFragment {
+function consoleMutation(
+  operationId: string,
+  description: string,
+  success: string,
+): OpenApiFragment {
   return {
     post: {
       operationId,
@@ -1418,21 +1604,48 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
     '/v1/auth/csrf': {
       post: {
         operationId: 'authCsrf',
-        description: 'Bootstrap a CSRF proof. Sets a context cookie only when no live session exists.',
-        responses: { '200': { description: 'CSRF token' }, '403': consoleErrors['403'] },
+        description:
+          'Bootstrap a CSRF proof. Sets a context cookie only when no live session exists.',
+        responses: {
+          '200': { description: 'CSRF token' },
+          '403': consoleErrors['403'],
+        },
       },
     },
-    '/v1/auth/signup': consoleMutation('authSignup', 'Create a password account and session cookie.', '201'),
-    '/v1/auth/signin': consoleMutation('authSignin', 'Password sign-in. Sets a session cookie.', '200'),
-    '/v1/auth/password/add': consoleMutation('authPasswordAdd', 'Add the first password to a Google-only account.', '204'),
-    '/v1/auth/password/change': consoleMutation('authPasswordChange', 'Change the password and replace the session cookie.', '200'),
-    '/v1/auth/session/renew': consoleMutation('authSessionRenew', 'Extend the idle deadline, throttled to five minutes.', '200'),
+    '/v1/auth/signup': consoleMutation(
+      'authSignup',
+      'Create a password account and session cookie.',
+      '201',
+    ),
+    '/v1/auth/signin': consoleMutation(
+      'authSignin',
+      'Password sign-in. Sets a session cookie.',
+      '200',
+    ),
+    '/v1/auth/password/add': consoleMutation(
+      'authPasswordAdd',
+      'Add the first password to a Google-only account.',
+      '204',
+    ),
+    '/v1/auth/password/change': consoleMutation(
+      'authPasswordChange',
+      'Change the password and replace the session cookie.',
+      '200',
+    ),
+    '/v1/auth/session/renew': consoleMutation(
+      'authSessionRenew',
+      'Extend the idle deadline, throttled to five minutes.',
+      '200',
+    ),
     '/v1/auth/sessions': {
       get: {
         operationId: 'authListSessions',
         description: 'List live sessions for the signed-in user.',
         security: [{ cookieAuth: [] }],
-        responses: { '200': { description: 'Live sessions' }, '401': consoleErrors['401'] },
+        responses: {
+          '200': { description: 'Live sessions' },
+          '401': consoleErrors['401'],
+        },
       },
     },
     '/v1/auth/sessions/{id}': {
@@ -1442,13 +1655,26 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         security: [{ cookieAuth: [] }],
         parameters: [
           { $ref: '#/components/parameters/CsrfToken' },
-          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
         ],
         responses: { '204': { description: 'Revoked' }, ...consoleErrors },
       },
     },
-    '/v1/auth/logout': consoleMutation('authLogout', 'Revoke the current session.', '204'),
-    '/v1/auth/logout-all': consoleMutation('authLogoutAll', 'Revoke every session by bumping the security version.', '204'),
+    '/v1/auth/logout': consoleMutation(
+      'authLogout',
+      'Revoke the current session.',
+      '204',
+    ),
+    '/v1/auth/logout-all': consoleMutation(
+      'authLogoutAll',
+      'Revoke every session by bumping the security version.',
+      '204',
+    ),
     '/v1/auth/google/status': {
       get: {
         operationId: 'authGoogleStatus',
@@ -1456,15 +1682,27 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         responses: { '200': { description: 'Google is enabled' } },
       },
     },
-    '/v1/auth/google/start': consoleMutation('authGoogleStart', 'Begin a Google sign-in or link attempt.', '200'),
+    '/v1/auth/google/start': consoleMutation(
+      'authGoogleStart',
+      'Begin a Google sign-in or link attempt.',
+      '200',
+    ),
     '/v1/auth/google/callback': {
       get: {
         operationId: 'authGoogleCallback',
-        description: 'Google redirect target. Responds with 303 to a fixed console path.',
-        responses: { '303': { description: 'Redirect to the console' }, '400': consoleErrors['400'] },
+        description:
+          'Google redirect target. Responds with 303 to a fixed console path.',
+        responses: {
+          '303': { description: 'Redirect to the console' },
+          '400': consoleErrors['400'],
+        },
       },
     },
-    '/v1/auth/google/complete': consoleMutation('authGoogleComplete', 'Consume a one-time Google completion.', '200'),
+    '/v1/auth/google/complete': consoleMutation(
+      'authGoogleComplete',
+      'Consume a one-time Google completion.',
+      '200',
+    ),
     '/v1/auth/google/link': {
       delete: {
         operationId: 'authGoogleUnlink',
@@ -1479,7 +1717,10 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         operationId: 'sessionEnvelope',
         description: 'Current session envelope. Requires the session cookie.',
         security: [{ cookieAuth: [] }],
-        responses: { '200': { description: 'Session envelope' }, '401': consoleErrors['401'] },
+        responses: {
+          '200': { description: 'Session envelope' },
+          '401': consoleErrors['401'],
+        },
       },
     },
     '/v1/auth/keys': {
@@ -1490,8 +1731,16 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
           'List API keys for the signed-in user. Each item returns public key metadata (including nullable label and description) without plaintext secrets or hashes.',
         security: [{ cookieAuth: [] }],
         parameters: [
-          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 0, default: 50 } },
-          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+          {
+            name: 'limit',
+            in: 'query',
+            schema: { type: 'integer', minimum: 0, default: 50 },
+          },
+          {
+            name: 'offset',
+            in: 'query',
+            schema: { type: 'integer', minimum: 0, default: 0 },
+          },
         ],
         responses: {
           '200': {
@@ -1556,8 +1805,13 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         },
         responses: {
           '201': {
-            description: 'Created key with one-time plaintext secret and public metadata',
-            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
+            description:
+              'Created key with one-time plaintext secret and public metadata',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyResponse' },
+              },
+            },
           },
           ...consoleErrors,
         },
@@ -1572,7 +1826,12 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         security: [{ cookieAuth: [] }],
         parameters: [
           { $ref: '#/components/parameters/CsrfToken' },
-          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
         ],
         requestBody: {
           required: true,
@@ -1608,7 +1867,8 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         },
         responses: {
           '200': {
-            description: 'Updated public key metadata (neither plaintext secret nor hash)',
+            description:
+              'Updated public key metadata (neither plaintext secret nor hash)',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ApiKeyMetadata' },
@@ -1624,7 +1884,11 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         },
       },
     },
-    '/v1/auth/keys/{id}/revoke': consoleMutation('revokeApiKey', 'Revoke one owned API key.', '204'),
+    '/v1/auth/keys/{id}/revoke': consoleMutation(
+      'revokeApiKey',
+      'Revoke one owned API key.',
+      '204',
+    ),
     '/v1/auth/keys/{id}/rotate': {
       post: {
         operationId: 'rotateApiKey',
@@ -1634,7 +1898,12 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         security: [{ cookieAuth: [] }],
         parameters: [
           { $ref: '#/components/parameters/CsrfToken' },
-          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
         ],
         requestBody: {
           required: false,
@@ -1657,13 +1926,19 @@ function consoleAuthPaths(): Record<string, OpenApiFragment> {
         },
         responses: {
           '201': {
-            description: 'Replacement key with one-time plaintext secret and public metadata',
-            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyResponse' } } },
+            description:
+              'Replacement key with one-time plaintext secret and public metadata',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ApiKeyResponse' },
+              },
+            },
           },
           ...consoleErrors,
           '404': {
             $ref: '#/components/responses/Error',
-            description: 'Key is missing, owned by another user, or already revoked',
+            description:
+              'Key is missing, owned by another user, or already revoked',
           },
           '413': { $ref: '#/components/responses/Error' },
           '415': { $ref: '#/components/responses/Error' },

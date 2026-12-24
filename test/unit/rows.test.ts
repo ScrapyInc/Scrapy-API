@@ -7,7 +7,10 @@ test('column names become camelCase', () => {
   assert.equal(toCamelCase('item_code'), 'itemCode');
   assert.equal(toCamelCase('unit_of_measure_price'), 'unitOfMeasurePrice');
   assert.equal(toCamelCase('b_is_weighted'), 'bIsWeighted');
-  assert.equal(toCamelCase('manufacture_item_description'), 'manufactureItemDescription');
+  assert.equal(
+    toCamelCase('manufacture_item_description'),
+    'manufactureItemDescription',
+  );
   assert.equal(toCamelCase('quantity'), 'quantity');
   assert.equal(toCamelCase('item__code'), 'itemCode');
 });

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createRedisClient, validateRedisConnection } from '../../src/db/redis.ts';
+import {
+  createRedisClient,
+  validateRedisConnection,
+} from '../../src/db/redis.ts';
 
 test('createRedisClient returns a Redis instance', () => {
   const client = createRedisClient('redis://localhost:6379');
