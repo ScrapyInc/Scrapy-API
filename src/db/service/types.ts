@@ -32,13 +32,11 @@ export interface ApiKey {
   lastUsedAt: Date | null;
 }
 
-/** Optional user-entered key metadata. Values are already trimmed; blank is null. */
 export interface ApiKeyMetadata {
   label: string | null;
   description: string | null;
 }
 
-/** Partial metadata update; omitted properties preserve stored values. */
 export interface ApiKeyMetadataPatch {
   label?: string | null;
   description?: string | null;
@@ -48,7 +46,6 @@ export type UpdateOwnedApiKeyMetadataResult =
   | { outcome: 'updated'; key: ApiKey }
   | { outcome: 'not_found' };
 
-/** Material for a newly issued key. The plaintext never enters the store. */
 export interface IssuedApiKeyMaterial {
   keyId: string;
   keyLast4: string;
@@ -95,9 +92,7 @@ export interface CreditTransaction {
 }
 
 export interface BillingPeriodTotals {
-  /** Positive magnitude of credits deducted by `api_call` rows. */
   creditsUsed: number;
-  /** Sum of recorded cents on purchase rows; unpriced purchases add nothing. */
   moneySpentCents: number;
   hasUnpricedPurchases: boolean;
 }
@@ -111,9 +106,7 @@ export interface BillingKeyUsage extends Pick<
 }
 
 export interface BillingTransactionPage {
-  /** Exact number of window rows, even when the requested offset has no rows. */
   total: number;
-  /** One page of window rows ordered by `created_at DESC, id DESC`. */
   transactions: CreditTransaction[];
 }
 
@@ -375,7 +368,6 @@ export type UnlinkGoogleOutcome =
   | { outcome: 'session_invalid' }
   | { outcome: 'password_required' };
 
-/** Local simulator outcome; no wallet or chain is involved in Stage 4. */
 export type MockPaymentOutcome = 'approved' | 'declined' | 'failed';
 
 export interface MockPaymentRequest {
@@ -419,14 +411,8 @@ export interface ServiceReader {
     limit: number,
     offset: number
   ): Promise<CreditTransaction[]>;
-  /** Totals for one user's ledger rows with `start <= created_at < end`. */
   summarizeBillingPeriod(userId: string, start: Date, end: Date): Promise<BillingPeriodTotals>;
-  /** All of the user's keys with attributed usage for `start <= created_at < end`. */
   readBillingKeyUsage(userId: string, start: Date, end: Date): Promise<BillingKeyUsage[]>;
-  /**
-   * One user's ledger page plus its exact total count for `start <= created_at < end`.
-   * Both numbers come from one database snapshot.
-   */
   readBillingTransactionPage(
     userId: string,
     start: Date,

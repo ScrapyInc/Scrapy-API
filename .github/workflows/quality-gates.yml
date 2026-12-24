@@ -35,7 +35,7 @@ jobs:
         run: npx biome check .
       - name: ESLint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npx eslint --max-warnings 0 .
+        run: npm run lint:eslint
       - name: Typecheck
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run typecheck
@@ -185,24 +185,6 @@ jobs:
           rm --force Temp/actionlint.tar.gz
       - name: Lint GitHub Actions workflows
         run: Temp/bin/actionlint -color
-
-  quality-source-comments:
-    name: quality-source-comments
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install locked npm dependencies
-        run: npm ci
-      - name: Check tracked source files for comments
-        run: node scripts/no-src-comments.mjs --all
 
   quality-diff-integrity:
     name: quality-diff-integrity

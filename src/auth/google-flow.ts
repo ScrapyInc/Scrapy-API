@@ -64,11 +64,6 @@ export interface GoogleFlowDeps {
   logger: Logger;
 }
 
-/**
- * Coordinates Google OAuth start, callback, and completion state transitions
- * without letting sensitive OAuth codes, states, nonces, verifiers, or
- * completion tokens reach logs or query parameters.
- */
 export class GoogleFlowService {
   private readonly attempts: GoogleAttemptService;
   private readonly oidc: GoogleOidcClient;

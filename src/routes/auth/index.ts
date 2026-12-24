@@ -37,10 +37,6 @@ export interface AuthRouteDeps {
   googleOidc?: GoogleOidcClientOptions;
 }
 
-/**
- * Console authentication. Every route lives under cookie sessions; there is
- * no JWT, Bearer, or legacy alias surface.
- */
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
   const sessions = new SessionService(deps.store, deps.now);
   const contexts = new PreAuthContextService(deps.store, deps.now);

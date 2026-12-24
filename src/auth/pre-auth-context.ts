@@ -17,10 +17,6 @@ export interface CreatedPreAuthContext {
 
 export type PreAuthContextStatus = 'live' | 'expired' | 'missing';
 
-/**
- * A pre-auth context binds unauthenticated credential flows (signup, Google
- * start) to one browser for 30 minutes. Only the digest is persisted.
- */
 export class PreAuthContextService {
   private readonly store: PreAuthContextStore;
   private readonly now: () => Date;
@@ -47,12 +43,6 @@ export class PreAuthContextService {
     return context !== null;
   }
 
-  /**
-   * Distinguishes a context that expired (`403`) from one that was already
-   * consumed by another request (`409 AUTH_CONTEXT_CHANGED`). The row is kept
-   * until cleanup, so a consumed context is absent while an expired one is
-   * still present.
-   */
   async status(secret: string): Promise<PreAuthContextStatus> {
     if (!isSessionSecret(secret)) return 'missing';
     const context = await this.store.findPreAuthContextRecord(
@@ -62,7 +52,6 @@ export class PreAuthContextService {
     return context.expiresAt > this.now() ? 'live' : 'expired';
   }
 
-  /** A single conditional delete; the signup transaction reuses it under a lock. */
   async consume(secret: string | null): Promise<boolean> {
     if (secret === null || !isSessionSecret(secret)) return false;
     return this.store.consumePreAuthContext(digestSessionSecret(secret), this.now());

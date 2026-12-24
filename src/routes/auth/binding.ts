@@ -25,10 +25,6 @@ export interface CredentialBindingDeps {
   contexts: PreAuthContextService;
 }
 
-/**
- * Resolve the browser binding, then enforce the mutation order:
- * session/context -> origin -> proof -> JSON -> session id.
- */
 export async function requireCredentialBinding(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -56,8 +52,6 @@ export async function requireCredentialBinding(
   assertCsrfProof(contextSecret, 'context', readCsrfProof(request));
   assertCredentialRequest(request);
 
-  // A consumed context is absent; an expired one is still present until
-  // cleanup. They have distinct contract errors.
   const status = await deps.contexts.status(contextSecret);
   if (status === 'missing') {
     throw new HttpError(

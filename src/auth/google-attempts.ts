@@ -71,10 +71,6 @@ function googleDecryptionFailed(): HttpError {
   );
 }
 
-/**
- * Encrypt the PKCE verifier with AES-256-GCM bound to the attempt state digest
- * via AAD so a ciphertext cannot be transplanted across attempt rows.
- */
 export function encryptPkceVerifier(
   verifier: string,
   stateDigest: string,

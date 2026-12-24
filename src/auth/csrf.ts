@@ -9,10 +9,6 @@ export const CSRF_PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 export type CsrfKind = 'session' | 'context';
 
-/**
- * Proof = base64url(HMAC-SHA256(key = raw cookie secret, message =
- * "scrapy-csrf:" + kind)). The key never leaves the cookie.
- */
 export function csrfProof(secret: string, kind: CsrfKind): string {
   return createHmac('sha256', secret)
     .update(`scrapy-csrf:${kind}`, 'utf8')
@@ -34,7 +30,6 @@ export function readCsrfProof(request: FastifyRequest): string | null {
   return typeof header === 'string' ? header : null;
 }
 
-/** Missing, malformed, and wrong-kind proofs all share one opaque error. */
 export function assertCsrfProof(secret: string, kind: CsrfKind, proof: string | null): void {
   if (!verifyCsrfProof(secret, kind, proof)) {
     throw new HttpError(403, 'FORBIDDEN', 'Invalid CSRF proof');

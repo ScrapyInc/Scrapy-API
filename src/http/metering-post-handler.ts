@@ -14,12 +14,6 @@ export function createMeteringPostHandler(deps: MeteringDeps) {
   };
 }
 
-/**
- * onSend hook that settles a metered call before headers are sent. Quota-covered
- * calls keep their tier-cap reservation and never touch credits. Over-quota
- * calls are charged to credits on success; failed responses restore the
- * pre-charge credit header and release a quota reservation if one is held.
- */
 export async function finalizeMetering(
   deps: MeteringDeps,
   request: FastifyRequest,
@@ -34,7 +28,6 @@ export async function finalizeMetering(
     return payload;
   }
 
-  // Quota-covered calls and zero-cost tiers do not touch the credit ledger.
   if (metering.quotaCovered || metering.cost === 0) return payload;
 
   const store = createServiceStore(deps.servicePool, deps.logger);
@@ -62,7 +55,6 @@ export async function finalizeMetering(
   return payload;
 }
 
-/** Gives back the cap unit reserved for a quota-covered request that errored. */
 async function releaseReservation(
   deps: MeteringDeps,
   request: FastifyRequest,
@@ -76,7 +68,6 @@ async function releaseReservation(
         reply.header('x-tier-cap-remaining', String(metering.tierCapRemaining + 1));
       }
     }
-    // Not charged: show the balance the caller still has.
     reply.header('x-credits-remaining', String(metering.creditsRemaining + metering.cost));
     deps.logger.info('metering released', {
       requestId: request.id,

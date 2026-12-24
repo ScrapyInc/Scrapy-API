@@ -2,17 +2,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { HttpError } from './errors.ts';
 
-/** Credential routes are deliberately smaller than the global body limit. */
 export const CREDENTIAL_BODY_LIMIT_BYTES = 32 * 1024;
 
 export const CREDENTIAL_ROUTE_OPTIONS = {
   bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES,
 } as const;
 
-/**
- * Credential bodies are uncompressed UTF-8 JSON. Anything else is rejected
- * before validation, with the shared error envelope.
- */
 export function assertCredentialRequest(request: FastifyRequest): void {
   const encoding = request.headers['content-encoding'];
   if (encoding !== undefined && encoding.toLowerCase() !== 'identity') {

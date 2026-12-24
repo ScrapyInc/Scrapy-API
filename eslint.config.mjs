@@ -17,8 +17,11 @@ export default defineConfig(
   ]),
   js.configs.recommended,
   {
-    files: ['**/*.{js,mjs,cjs}'],
+    files: ['**/*.{tsx,js,jsx,mjs,cjs}'],
     extends: [tseslint.configs.recommended],
+    languageOptions: {
+      parserOptions: { ecmaFeatures: { jsx: true } },
+    },
     rules: {
       'no-empty-function': 'error',
     },
@@ -40,7 +43,20 @@ export default defineConfig(
     },
   },
   {
-    files: ['**/*.{ts,js,mjs,cjs}'],
+    files: ['**/src/**/*.{ts,tsx,js,jsx,mjs,cjs}'],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Program[comments.length>0]',
+          message: 'Comments are forbidden in src/.',
+        },
+      ],
+    },
+  },
+  {
+    files: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
     linterOptions: { reportUnusedDisableDirectives: 'error' },
     plugins: {
       '@eslint-community/eslint-comments': comments,

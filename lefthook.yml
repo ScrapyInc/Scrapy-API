@@ -5,13 +5,7 @@ pre-commit:
       run: npx biome check --write {staged_files}
       stage_fixed: true
       fail_text: "Fix all lint, type, and comment violations. Never bypass the hook with --no-verify or suppression comments."
-    - group:
-        parallel: true
-        jobs:
-          - name: eslint
-            glob: "*.{ts,tsx,js,jsx}"
-            run: npx eslint --max-warnings 0 {staged_files}
-            fail_text: "Fix all lint, type, and comment violations. Never bypass the hook with --no-verify or suppression comments."
-          - name: no-src-comments
-            run: node scripts/no-src-comments.mjs --staged
-            fail_text: "Fix all lint, type, and comment violations. Never bypass the hook with --no-verify or suppression comments."
+    - name: eslint
+      glob: "*.{ts,tsx,js,jsx,mjs,cjs}"
+      run: npm run lint:eslint -- --no-warn-ignored {staged_files}
+      fail_text: "Fix all lint, type, and comment violations. Never bypass the hook with --no-verify or suppression comments."

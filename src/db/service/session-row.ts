@@ -7,7 +7,6 @@ export const SESSION_COLUMNS_QUALIFIED = SESSION_COLUMNS.split(', ')
   .map((column) => `s.${column}`)
   .join(', ');
 
-/** The resolved-session query prefixes user columns so both rows fit one result. */
 export const RESOLVED_SESSION_USER_COLUMNS = [
   'u.id AS user_row_id',
   'u.email AS user_email',

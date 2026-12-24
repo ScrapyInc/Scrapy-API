@@ -79,7 +79,6 @@ export function createApiKeyMiddleware(
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    // Throttled last_used_at update
     const currentNow = now();
     const shouldUpdate =
       apiKey.lastUsedAt === null ||

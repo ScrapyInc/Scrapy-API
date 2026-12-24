@@ -1,4 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const Redis: any = await import('ioredis');
 
 export type RedisInstance = InstanceType<typeof Redis.default>;

@@ -32,12 +32,10 @@ export interface PaddleStore {
   ensureSubscriptionRow(userId: string): Promise<UserSubscription>;
   findSubscriptionByCustomerId(environment: PaddleEnvironment, customerId: string): Promise<UserSubscription | null>;
   findSubscriptionBySubscriptionId(environment: PaddleEnvironment, subscriptionId: string): Promise<UserSubscription | null>;
-  /** Use the callback's store for operations that must share the lock and transaction. */
   withUserSubscriptionLock<T>(
     userId: string,
     fn: (subscription: UserSubscription, store: LockedPaddleStore) => Promise<T>,
   ): Promise<T>;
-  /** Returns null when the subscription is missing or its projection version has changed. */
   applyProjectedSubscription(
     userId: string, expectedVersion: number, projection: SubscriptionProjection,
   ): Promise<UserSubscription | null>;
@@ -46,7 +44,6 @@ export interface PaddleStore {
   scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void>;
 
   getOpenCheckoutIntent(userId: string): Promise<PaddleCheckoutIntent | null>;
-  /** Returns null if the user already has an open intent. */
   createCheckoutIntent(input: NewCheckoutIntent): Promise<PaddleCheckoutIntent | null>;
   updateCheckoutIntent(userId: string, id: string, patch: CheckoutIntentPatch): Promise<PaddleCheckoutIntent | null>;
   closeCheckoutIntent(userId: string, id: string, now: Date): Promise<PaddleCheckoutIntent | null>;
@@ -144,7 +141,6 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   private async insertSubscriptionIfMissing(userId: string): Promise<void> {
-    // Adopt the authoritative tier for users who already had a tier before Paddle was introduced.
     await this.db.query(
       `INSERT INTO user_subscriptions (user_id, tier_id)
        SELECT id, tier_id FROM users WHERE id = $1
@@ -235,7 +231,6 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async scheduleSubscriptionReconciliation(userId: string, at: Date): Promise<void> {
-    // Invalidate any provider snapshot read before the subscription change was claimed.
     await this.db.query(
       `UPDATE user_subscriptions SET reconcile_at = LEAST(reconcile_at, $2),
          projection_version = projection_version + 1, updated_at = now()

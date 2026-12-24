@@ -80,7 +80,6 @@ export class PlaygroundLimiter {
     const ipDigest = createHmac('sha256', this.secret).update(ip).digest('hex');
     const dailyKey = `${KEY_PREFIX}:ip:day:${ipDigest}:${date}`;
     const reservationId = randomUUID();
-    // Cloudflare issues the same dummy token for every test challenge.
     const tokenKey = this.options.useTurnstileTestKey && token === TURNSTILE_DUMMY_TOKEN
       ? `${KEY_PREFIX}:test-token:${reservationId}`
       : `${KEY_PREFIX}:token:${createHash('sha256').update(token).digest('hex')}`;

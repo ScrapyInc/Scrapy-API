@@ -5,18 +5,10 @@ import { HttpError } from '../http/errors.ts';
 import { getCreditPack } from './credit-packs.ts';
 
 export interface TopUpRequest {
-  /** Developer who owns the API key used for this request. */
   userId: string;
   packId: string;
-  /** Optional echo of the pack price; rejected when it disagrees with the pack. */
   amountUsd?: number;
-  /** Optional echo of the pack credits; rejected when it disagrees with the pack. */
   credits?: number;
-  /**
-   * Client-supplied idempotency key (for example an external payment id).
-   * When omitted a unique reference is generated so repeated purchases still
-   * accumulate. Replaying the same reference is rejected with 409.
-   */
   referenceId?: string | null;
 }
 

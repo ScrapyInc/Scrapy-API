@@ -18,23 +18,10 @@ import { camelizeRow } from './rows.ts';
 export interface CatalogReader {
   findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
   findNameCandidates(query: string, scope: CatalogScope): Promise<StoredProduct[]>;
-  /**
-   * Optional batched name lookup for ordered, distinct phrases. Returns one
-   * entry per phrase in input order. Implementations may issue a single
-   * parameterized statement (for example UNION ALL with a phrase index) instead
-   * of one statement per phrase. Readers without this method fall back to
-   * per-phrase `findNameCandidates` calls.
-   */
   findNameCandidatesBatch?(
     phrases: readonly string[],
     scope: CatalogScope,
   ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
-  /**
-   * Optional repeatable-read snapshot proof as `pg_current_snapshot()::text`,
-   * read on the same client as the catalog queries. Readers without this method
-   * (such as simple test doubles) yield unavailable proof, so cross-transaction
-   * keyword reuse conservatively falls back to a same-transaction reread.
-   */
   readSnapshotIdentity?(): Promise<string | null>;
 }
 
@@ -45,13 +32,6 @@ export interface VectorDocumentRequest {
 
 export interface VectorCatalogReader extends CatalogReader {
   findByDocumentIds(documentIds: readonly string[], scope: CatalogScope): Promise<StoredProduct[]>;
-  /**
-   * Optional batched hydration for ordered phrase hit lists. Receives one
-   * request per phrase (document IDs may be empty, repeated, shared between
-   * phrases or unresolved) and returns one entry per request in input order
-   * with products in that phrase's hit order. Readers without this method fall
-   * back to one `findByDocumentIds` call per nonempty phrase.
-   */
   findByDocumentIdsBatch?(
     requests: readonly VectorDocumentRequest[],
     scope: CatalogScope,
@@ -77,28 +57,20 @@ export interface RankedKeywordList {
 }
 
 export interface LocalKeywordPhase {
-  /** Ranked keyword lists in query phrase order. */
   readonly lists: RankedKeywordList[];
-  /** Snapshot proof captured in the keyword transaction; null when unavailable. */
   readonly snapshot: string | null;
 }
 
 export interface VectorProductList {
   readonly phrase: string;
-  /** Ready products in hit order; unresolved hits are omitted and repeated IDs repeat. */
   readonly products: StoredProduct[];
 }
 
 export interface LocalVectorResolution {
-  /** Authoritative keyword lists from the resolution snapshot. */
   readonly keywordLists: RankedKeywordList[];
-  /** Resolved vector products aligned with the keyword phase phrase order. */
   readonly vectorLists: VectorProductList[];
-  /** True when keywords were reread once inside the resolution transaction. */
   readonly reread: boolean;
-  /** True when the second short transaction for vector hydration was opened. */
   readonly hydrated: boolean;
-  /** Resolution transaction snapshot proof; null when unavailable or skipped. */
   readonly snapshot: string | null;
 }
 
@@ -230,12 +202,6 @@ class PgReader implements VectorCatalogReader {
   }
 }
 
-/**
- * First local catalog phase: read ranked keyword candidates and capture the
- * repeatable-read snapshot identity in one short transaction. The transaction
- * commits and its client is released before this resolves, so callers can do
- * remote semantic work before calling resolveLocalVectorPhase.
- */
 export async function readLocalKeywordPhase(
   catalog: CatalogSnapshotStore,
   queryOrPhrases: Pick<SearchQuery, 'q' | 'alternativeQuery'> | readonly string[],
@@ -250,14 +216,6 @@ export async function readLocalKeywordPhase(
   });
 }
 
-/**
- * Second local catalog phase: hydrate ready vector hits for every phrase in
- * one batched statement inside one short repeatable-read transaction. The
- * phase-1 keyword lists are reused only when both transactions expose the same
- * snapshot proof; a changed or unavailable proof conservatively rereads
- * keyword candidates once in this same transaction and returns only those
- * authoritative rows. Zero-hit input skips this transaction entirely.
- */
 export async function resolveLocalVectorPhase(
   catalog: CatalogSnapshotStore,
   keywordPhase: LocalKeywordPhase,

@@ -159,11 +159,6 @@ export class PgServiceStore implements ServiceStore {
     return asUser(result.rows[0]);
   }
 
-  /**
-   * Signup is one transaction: lock and consume the browser context, insert
-   * the user (or detect a duplicate), and insert the first session. A failure
-   * at any step leaves no user, session, or context change behind.
-   */
   async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -249,11 +244,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Sign-in completes in one transaction: re-lock the context and the user,
-   * require the credentials observed before hashing to be unchanged, insert
-   * the session, and consume the context.
-   */
   async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -330,12 +320,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Add the first password to a Google-only account. The user row is the
-   * serialization point: a concurrent add loses with `password_already_set`,
-   * while a session revoked or version-bumped while waiting loses with
-   * `session_changed`.
-   */
   async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -388,12 +372,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Change the password in one transaction. The observed hash is compared
-   * before the version so a concurrent change is a 409, while a revoked or
-   * version-bumped session is a 401. All sessions are revoked and a
-   * replacement password session is inserted at the new version.
-   */
   async changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -499,10 +477,6 @@ export class PgServiceStore implements ServiceStore {
     );
   }
 
-  /**
-   * Revokes one key only when the row belongs to the user. A missing or
-   * foreign id is the same result, so callers cannot learn that it exists.
-   */
   async revokeOwnedApiKey(userId: string, id: string): Promise<'revoked' | 'not_found'> {
     if (!isUuid(id)) return 'not_found';
     const result = await this.pool.query(
@@ -516,10 +490,6 @@ export class PgServiceStore implements ServiceStore {
     return 'revoked';
   }
 
-  /**
-   * Updates only the supplied metadata fields on an owned key. Missing or
-   * foreign ids return the same `not_found` result without revealing existence.
-   */
   async updateOwnedApiKeyMetadata(
     userId: string,
     id: string,
@@ -564,10 +534,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Replaces an owned key in one transaction. The old row stays active if
-   * issuing or inserting the replacement fails.
-   */
   async rotateOwnedApiKey(
     userId: string,
     id: string,
@@ -609,7 +575,6 @@ export class PgServiceStore implements ServiceStore {
         throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
       }
 
-      // Carry inherited database timestamps through with their original precision.
       const replacementExpiry = expiresAt === undefined ? row.expiry_to_inherit : expiresAt;
       const issued = issue(row.key_type);
       await client.query(
@@ -667,11 +632,6 @@ export class PgServiceStore implements ServiceStore {
     return asCreditBalance(result.rows[0]);
   }
 
-  /**
-   * Applies one balance change and its ledger entry in a single transaction.
-   * The balance row is locked first, so concurrent changes for the same user
-   * serialize and an idempotent replay cannot be recorded twice.
-   */
   async applyCreditTransaction(
     userId: string,
     amount: number,
@@ -686,7 +646,6 @@ export class PgServiceStore implements ServiceStore {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      // Ensure the row exists so SELECT ... FOR UPDATE has something to lock.
       await client.query(
         `INSERT INTO credit_balances (user_id, balance, updated_at)
          VALUES ($1, 0, now())
@@ -754,10 +713,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Settles a metered API call. The balance row is locked before the balance
-   * check, and the request id makes replays a no-op instead of a second charge.
-   */
   async deductCreditsWithLedger(
     userId: string,
     amount: number,
@@ -827,10 +782,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Applies one sandbox payment attempt in a single transaction. The balance row
-   * is locked first, so a concurrent replay cannot grant the same reference twice.
-   */
   async applyMockPayment(request: MockPaymentRequest): Promise<MockPaymentResult> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();
@@ -1125,7 +1076,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /** Expiry-agnostic read, used to tell an expired context from a consumed one. */
   async findPreAuthContextRecord(secretDigest: string): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
@@ -1605,12 +1555,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Consume a sign_in Google completion and apply the account decision inside
-   * a savepoint. Expected 4xx decisions roll back only the savepoint and commit
-   * the deletion of the completion attempt so it cannot be replayed; unexpected
-   * failures roll back the entire transaction.
-   */
   async completeGoogleSignIn(
     input: CompleteGoogleSignInInput
   ): Promise<CompleteGoogleSignInOutcome> {
@@ -1778,11 +1722,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Consume a link-bound Google completion and attach the identity to the live
-   * user inside one transaction. Idempotent when the same identity is already
-   * linked; increments `google_link_revision` only when a new link is inserted.
-   */
   async completeGoogleLink(
     input: CompleteGoogleLinkInput
   ): Promise<CompleteGoogleLinkOutcome> {
@@ -1882,12 +1821,6 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
-  /**
-   * Unlink Google from an account that already has a password. Increments
-   * `google_link_revision` if an identity row was deleted and revokes all
-   * other Google-origin sessions while keeping the current session and all
-   * password sessions alive.
-   */
   async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
     let client: pg.PoolClient | undefined;
     const started = Date.now();

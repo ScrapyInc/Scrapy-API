@@ -76,7 +76,6 @@ export function registerSignupRoute(app: FastifyInstance, deps: SignupRouteDeps)
   );
 }
 
-/** Fail closed when Redis is not wired: credential writes are unavailable. */
 export const unavailableWriteLimiter: WriteLimiter = {
   async take(): Promise<void> {
     throw new HttpError(

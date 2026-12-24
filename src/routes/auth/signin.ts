@@ -42,8 +42,6 @@ export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps)
       const binding = await requireCredentialBinding(request, reply, deps);
       const input = parseSigninBody(request.body);
 
-      // The limiter is reserved before any account lookup so unknown and known
-      // emails cost the same. Denial or Redis failure never reaches the store.
       const reservation = await deps.admission.reserve(input.email, request.ip);
       const account = await deps.store.findUserByEmail(input.email);
       const valid = await verifyPassword(input.password, account?.passwordHash);
@@ -51,7 +49,6 @@ export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps)
         throw new HttpError(401, 'UNAUTHORIZED', 'Invalid email or password');
       }
 
-      // Successful authentication frees the account slot; the IP slot stays.
       await deps.admission.release(reservation);
 
       const now = deps.now();
@@ -87,13 +84,11 @@ export function registerSigninRoute(app: FastifyInstance, deps: SigninRouteDeps)
   );
 }
 
-/** Fail closed when Redis is not wired: sign-in is unavailable. */
 export const unavailableSignInAdmission: SignInAdmission = {
   async reserve(): Promise<never> {
     throw signInUnavailable();
   },
   async release(): Promise<void> {
-    // Nothing was reserved.
   },
 };
 

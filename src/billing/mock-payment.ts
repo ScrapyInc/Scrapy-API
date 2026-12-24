@@ -25,7 +25,6 @@ export interface MockPaymentService {
   pay(input: MockPaymentInput): Promise<MockPaymentResponse>;
 }
 
-/** Deterministic fixtures; a reference is never contacted outside this process. */
 export function simulateMockOutcome(referenceId: string): MockPaymentOutcome {
   if (referenceId.startsWith(MOCK_DECLINE_PREFIX)) return 'declined';
   if (referenceId.startsWith(MOCK_FAILURE_PREFIX)) return 'failed';

@@ -22,7 +22,6 @@ export function registerSummary(app: FastifyInstance, deps: SummaryRouteDeps): v
       const { user } = requireRequestAuth(request);
       const query = request.query as { period?: unknown };
       const now = deps.now ? deps.now() : new Date();
-      // Only `period` is accepted here: the summary always establishes a fresh window.
       const window = parseBillingWindow({ period: query.period }, now);
 
       const totals = await deps.store.withSnapshot((reader) =>

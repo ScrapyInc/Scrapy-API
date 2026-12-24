@@ -1,6 +1,5 @@
 import type { FastifyRequest } from 'fastify';
 
-/** 32 random bytes encoded as base64url. */
 export const COOKIE_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const CONTEXT_TTL_MS = 30 * 60 * 1000;
 
@@ -23,7 +22,6 @@ export function isSecureOrigin(appOrigin: string): boolean {
   return appOrigin.startsWith('https://');
 }
 
-/** `__Host-` names require HTTPS; local development uses plain names. */
 export function cookieNames(appOrigin: string): CookieNames {
   if (isSecureOrigin(appOrigin)) {
     return { session: '__Host-scrapy-session', context: '__Host-scrapy-context' };
@@ -31,10 +29,6 @@ export function cookieNames(appOrigin: string): CookieNames {
   return { session: 'scrapy-session-local', context: 'scrapy-context-local' };
 }
 
-/**
- * Strict RFC 6265 cookie parsing. Duplicate names and malformed values are
- * rejected rather than concatenated or ignored silently.
- */
 export function parseCookieHeader(header: string | undefined): Map<string, string> {
   const cookies = new Map<string, string>();
   if (!header) return cookies;
@@ -62,7 +56,6 @@ export function parseCookieHeader(header: string | undefined): Map<string, strin
   return cookies;
 }
 
-/** Returns the secret only when it is a single, well-formed 43-character value. */
 export function readCookieSecret(request: FastifyRequest, name: string): string | null {
   let cookies: Map<string, string>;
   try {
@@ -94,7 +87,6 @@ export function serializeCookie(
   return parts.join('; ');
 }
 
-/** Clear with the same attributes and an expiry in the past. */
 export function clearCookie(name: string, secure: boolean): string {
   return serializeCookie(name, '', {
     secure,

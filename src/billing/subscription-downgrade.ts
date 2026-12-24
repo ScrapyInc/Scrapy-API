@@ -61,7 +61,6 @@ export function createSubscriptionDowngradeService(deps: SubscriptionChangeDeps)
       });
 
       try {
-        // Paddle changes the item now and bills the lower price at the existing renewal boundary.
         await http.updateSubscription(scope.subscriptionId, {
           items: [{ price_id: starterPriceId, quantity: 1 }], proration_billing_mode: 'do_not_bill',
           custom_data: { ...source.custom_data, [PADDLE_DOWNGRADE_REFERENCE]: id },

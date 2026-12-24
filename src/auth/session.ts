@@ -48,7 +48,6 @@ export interface RenewedSession {
   extended: boolean;
 }
 
-/** The persistence subset the session core needs. */
 export interface SessionStore {
   createSession(input: NewSession): Promise<UserSession>;
   resolveSession(secretDigest: string, now: Date): Promise<ResolvedSession | null>;
@@ -71,7 +70,6 @@ export function isSessionSecret(value: string): boolean {
   return SESSION_SECRET_PATTERN.test(value);
 }
 
-/** Only the hex digest is persisted; the raw secret exists only in the cookie. */
 export function digestSessionSecret(secret: string): string {
   return createHash('sha256').update(secret, 'utf8').digest('hex');
 }
@@ -93,7 +91,6 @@ export function shouldRenew(lastActivityAt: Date, now: Date): boolean {
   return now.getTime() - lastActivityAt.getTime() >= SESSION_RENEWAL_THROTTLE_MS;
 }
 
-/** Renewal extends the idle window but never past the absolute deadline. */
 export function renewedIdleExpiry(now: Date, absoluteExpiresAt: Date): Date {
   return new Date(
     Math.min(now.getTime() + SESSION_IDLE_MS, absoluteExpiresAt.getTime())
@@ -115,10 +112,6 @@ export function deviceLabelForUserAgent(userAgent: string | null | undefined): D
   return 'Other';
 }
 
-/**
- * Session policy on top of the persistence store. Every method reads the
- * clock through `now` so throttling and expiry are testable.
- */
 export class SessionService {
   private readonly store: SessionStore;
   private readonly now: () => Date;

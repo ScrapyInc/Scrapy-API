@@ -59,8 +59,6 @@ export function createSemanticSearch(
         limit: config.topK,
         searchParams: { metricType: 'COSINE' },
       }, signal);
-      // Zilliz primary keys are Int64. Preserve the JSON token before Number
-      // rounding can turn a hit into a different catalog document ID.
       const result: unknown = JSON.parse(await search.text(), (key, value: unknown, context?: { source?: string }) => {
         if ((key === 'primary_key' || key === 'id') && typeof value === 'number') {
           return context?.source;
@@ -100,7 +98,6 @@ function recordTiming(onTiming: ((event: SemanticTimingEvent) => void) | undefin
   try {
     onTiming?.(event);
   } catch {
-    // Instrumentation must not change semantic search behavior.
   }
 }
 

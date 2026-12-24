@@ -9,10 +9,6 @@ export const SIGNIN_ACCOUNT_LIMIT = 10;
 export const SIGNIN_IP_LIMIT = 60;
 const COMMAND_TIMEOUT_MS = 1_000;
 
-/**
- * Reserve one account slot and one IP slot atomically. Entries older than the
- * window are pruned first, so both sorted sets are true sliding windows.
- */
 const RESERVE_SCRIPT = `
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
@@ -69,11 +65,6 @@ export function signInIpKey(ip: string): string {
   return `${SIGNIN_KEY_PREFIX}:ip:${ip}`;
 }
 
-/**
- * Sign-in admission. The reservation happens before any user lookup so
- * unknown and known emails cost the same. Every Redis failure is a 503; there
- * is no in-memory fallback.
- */
 export class SignInLimiter {
   private readonly redis: RedisInstance;
   private readonly keySecret: string;
@@ -125,7 +116,6 @@ export class SignInLimiter {
     return { accountKey, ipKey, attemptId };
   }
 
-  /** Successful sign-in frees the account slot; the IP slot always remains. */
   async release(reservation: SignInReservation): Promise<void> {
     try {
       await withTimeout(
@@ -133,7 +123,6 @@ export class SignInLimiter {
         this.options.timeoutMs
       );
     } catch {
-      // A failed release must never fail an otherwise successful sign-in.
     }
   }
 }

@@ -45,7 +45,6 @@ export function toSessionInfo(session: UserSession): SessionInfoView {
   };
 }
 
-/** The one session envelope shape; deliberately has no `memberships` field. */
 export async function buildSessionEnvelope(
   store: Pick<ServiceStore, 'hasGoogleIdentity'>,
   auth: RequestAuth

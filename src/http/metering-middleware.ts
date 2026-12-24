@@ -18,14 +18,11 @@ export interface MeteringDeps {
   redis: RedisInstance;
   logger: Logger;
   now?: () => Date;
-  /** Set only when sandbox payments are enabled outside production. */
   sandboxPaymentsEnabled?: boolean;
 }
 
 export interface MeteringRequestContext {
-  /** Credits deducted on success; 0 when the tier quota covers the call. */
   cost: number;
-  /** True when the tier quota covers the call and its counter reservation must settle. */
   quotaCovered: boolean;
   tier: Tier;
   userId: string;
@@ -34,7 +31,6 @@ export interface MeteringRequestContext {
   creditsRemaining: number;
   tierCapRemaining: number;
   tierResetAt: string;
-  /** Date used for the counter keys, so a later failure releases the same bucket. */
   counterDate: Date;
 }
 
@@ -44,19 +40,8 @@ declare module 'fastify' {
   }
 }
 
-/**
- * Per-route preHandler for authenticated, metered endpoints. Reserves one
- * tier-cap unit atomically (so concurrent callers cannot both pass a cap) and
- * serves calls within the tier quota for free. Over-quota calls release that
- * reservation and are admitted only when credits cover the cost; otherwise
- * they fail with INSUFFICIENT_CREDITS. Quota-covered requests that fail later
- * release their reservation in the onSend handler, so only successful calls
- * consume quota.
- */
 export function createMeteringMiddleware(deps: MeteringDeps) {
   return async function requireMetering(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    // Billing routes move credits directly and must never be blocked by the
-    // search/refresh caps or deduct credits for the top-up request itself.
     const routeUrl = request.routeOptions?.url ?? request.url;
     if (routeUrl.startsWith('/v1/billing/')) {
       return;
@@ -78,8 +63,6 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     const endpoint = request.routeOptions?.url ?? request.url;
     const cost = calculateCost(endpoint, tier);
 
-    // One timestamp for both the reservation and any release, so a failure that
-    // crosses a UTC window boundary cannot release the wrong bucket.
     const now = deps.now?.() ?? new Date();
     const release = async (): Promise<boolean> => {
       try {
@@ -114,7 +97,6 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     reply.header('x-tier-reset-at', counters.tierResetAt);
 
     if (counters.allowed) {
-      // Within the tier quota: serve for free without checking credits.
       reply.header('x-credits-remaining', String(currentBalance));
       request.metering = {
         cost: 0,
@@ -131,14 +113,11 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       return;
     }
 
-    // Over quota: the cap decision reserved a slot before rejecting it; give
-    // it back so credit-paid calls never inflate the free quota counter.
     await release();
 
     const credits = checkCredits(currentBalance, cost);
     if (!credits.allowed) {
       reply.header('x-credits-remaining', '0');
-      // Insufficient credits are retryable immediately after a top-up.
       reply.header('retry-after', '0');
       if (deps.sandboxPaymentsEnabled) {
         reply.header('x-payment-mode', 'mock');

@@ -3,7 +3,6 @@ import type { CandidateRow } from './fusion.ts';
 import type { SearchQuery } from './rank.ts';
 
 interface LiveOffer {
-  // The adapter supplies a country only when it can verify market membership.
   countryCode?: CountryCode;
   chainId: string;
   rowId: string;
@@ -13,7 +12,6 @@ interface LiveOffer {
 
 export interface LiveSearchAdapter {
   timeoutMs: number;
-  // Scope the provider query before its result limit and return offers in provider rank order.
   search(
     query: Pick<SearchQuery, 'queryType' | 'q'>,
     country: CountryCode,
