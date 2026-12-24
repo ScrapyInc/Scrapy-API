@@ -1,3 +1,282 @@
+# Implementation plan for Scrapy quality gates
+
+This rollout gives each of the four Scrapy repositories deterministic local and CI checks. GitHub reports the new CI checks as optional PR statuses in all four repos. The existing Antigravity hook stays in the local Windows workspace. [Approved capability map and module specs](../QUALITY-GATES-CAPABILITY-MAP.md) · [Scrapy-API #31](https://github.com/ScrapyInc/Scrapy-API/issues/31)
+
+## Repository inventory for planning
+
+Recheck and publish the implementation inventory before installing tools or editing configuration. These observations establish the working roots and known compatibility constraints.
+
+| Git repository | Tooling root and manager | Existing checks and entry points |
+| --- | --- | --- |
+| Scrapy-API | Git root, npm with Node 24 | ESLint flat config, TypeScript 6.0.3, separate build tsconfig, Node test runner, Fastify server, billing worker, migrations and docs scripts |
+| Scrapy-Dev | Git root, npm | Oxlint, Prettier, TypeScript 7.0.x solution config, Vite, Vitest, Astryx theme tooling, and serverless `functions/` routes |
+| Scrapy-Evals | Git root, pip and Python 3.12 | Hatchling, Ruff in `pyproject.toml`, pytest, and package console entry point |
+| Scrapy-Scraper | `services/ingestor`, uv and Python 3.12 | Hatchling, Ruff, pytest, `uv.lock`, existing CI and setup action, and a scheduled refresh workflow |
+
+All four repositories have `main` as the default branch and tracked language sources under `src/` or a nested `src/`. No Tailwind package appeared in the inspected frontend manifest and lockfile. Recheck workspace and generated assets during the full inventory. The local workspace already contains an Antigravity hook declaration and the target script exists.
+
+## Implementation decisions
+
+- Keep language configurations in their owning repos. Use npm in the JavaScript repos and uv in the Python repos. The Python repos get a small, locked Node tooling package only where needed for the checker, hooks, and CI.
+- Migrate Evals to a native `uv.lock` covering runtime, dev, and transitive packages for Python 3.12. Use a pinned uv version and `uv sync --locked --extra dev` locally and in CI, and update the Evals setup instructions. Scrapy-Scraper uses its existing uv lock.
+- Keep Scrapy-Dev's application compiler. If strict ESLint remains incompatible after testing supported toolchains, report it as blocked in #31 and continue with the supported checks and later phases. Keep the full ESLint rules and verification requirement open.
+- Make Biome the formatter in Scrapy-Dev. Remove Prettier and Oxlint, keep the `npm run format` entry point, and carry the explicit React checks into Biome.
+- Keep one stable scanner contract for both execution modes. Prove behavior with disposable fixtures and cross-platform Git paths before connecting the hook or workflow. Use the index in the hook path so partially staged files cannot mask violations.
+- Keep Lefthook parallel for independent groups and serialize commands that read or rewrite the same staged content. Preserve both the intended index and unstaged changes.
+- Aim for about five seconds for a representative small pre-commit run in each repo. Record total and per-job times, and review slow jobs while keeping checks active. [Lefthook spec](../SPEC-pre-commit.md)
+- Use the existing Scrapy-Dev build-mode typecheck so referenced projects actually run. Reuse Scrapy-Scraper's CI environment setup where applicable. Retain existing protections, checks, and existing Ruff `UP` rules.
+- Use reviewed pinned versions, fixed CI check names, and PR base/head validation. Verify that passing and failing CI results appear as optional PR checks in all four repos. Keep the Antigravity path local and preserve other hook entries.
+- Pin external Actions and reusable workflows used by the new CI workflows to reviewed, full 40-character commit SHAs. [CI spec](../SPEC-ci-enforcement.md)
+- Cancel superseded runs for the same PR in each new workflow. Give each push to `main` its own group so it can finish. [CI spec](../SPEC-ci-enforcement.md)
+- Cap each new CI job at 15 minutes and record any timeouts in the verification results. [CI spec](../SPEC-ci-enforcement.md)
+- Cache npm and uv downloads by the matching committed lockfile. Verify the locked install on cold and warm runs. [CI spec](../SPEC-ci-enforcement.md)
+- Run pinned `actionlint` in all four repos to catch GitHub Actions YAML and expression errors. Reuse Scrapy-Scraper's existing invocation. [CI spec](../SPEC-ci-enforcement.md)
+- Run dependency audits in CI from the committed dependency sets. Use `npm audit --audit-level=high` in Scrapy-API and Scrapy-Dev, and pinned `pip-audit` in Scrapy-Evals and Scrapy-Scraper. Report audit failures as optional checks and include existing findings in the baseline. [CI spec](../SPEC-ci-enforcement.md)
+- Run pinned Opengrep as an optional CI check in each repo. Scan the full first-party source with reviewed, committed rules so data flows through unchanged helper files remain visible. Verify cross-file detection for both stacks and record existing findings in the baseline. [CI spec](../SPEC-ci-enforcement.md)
+- Run the existing test suites and verify builds as optional PR checks in Scrapy-API, Scrapy-Dev, and Scrapy-Evals. Use Scrapy-Scraper's existing PR workflow for its test and build coverage. [CI spec](../SPEC-ci-enforcement.md)
+
+## Phase order and task index
+
+| Phase | Required work | Depends on |
+| --- | --- | --- |
+| 1 · Inventory | [01](todo.md#task-01--publish-the-inventory) | — |
+| 2 · JS/TS | [02](todo.md#task-02--resolve-supported-javascript-tooling), [03](todo.md#task-03--wire-scrapy-api-language-gates), [04](todo.md#task-04--wire-scrapy-dev-language-gates) | Phase 1 |
+| 3 · Python | [05](todo.md#task-05--wire-scrapy-evals-language-gates), [06](todo.md#task-06--wire-scrapy-scraper-language-gates) | Phase 2 supported checks and any Scrapy-Dev ESLint blocker recorded |
+| 4 · Source comments and Lefthook | [07](todo.md#task-07--prove-the-source-checker-contract), [08](todo.md#task-08--integrate-the-checker-into-each-repo), [09](todo.md#task-09--install-and-verify-lefthook) | Phase 3 |
+| 5 · CI and local hook | [10a](todo.md#task-10a--author-quality-check-workflows), [10b](todo.md#task-10b--verify-scrapy-api-and-scrapy-dev-ci), [10c](todo.md#task-10c--verify-scrapy-evals-and-scrapy-scraper-ci), [11](todo.md#task-11--verify-optional-pr-checks), [12](todo.md#task-12--verify-the-local-antigravity-hook) | Phase 4 |
+| 6 · Mandatory verification | [13](todo.md#task-13--run-the-verification-matrix) | Start after workflow and local-hook setup. Verify each repo's CI reporting before declaring completion. |
+
+Within a phase, equivalent per-repo tasks can run independently once shared choices are agreed. Keep changes across the four Git repositories separate. The local Antigravity verification can run independently of CI once Phase 5 begins.
+
+## Rollout risks and unresolved prerequisites
+
+| Finding | Impact | Resolution or escalation |
+| --- | --- | --- |
+| `eslint-plugin-import@2.32.0` excludes ESLint 10 from its declared peer range | Scrapy-API uses ESLint 10.14.0 | Use the approved `eslint-plugin-import-x@4.20.4` in Scrapy-API. Verify the circular-import and duplicate-import rules with real TypeScript resolution. |
+| `typescript-eslint@8.77.0` requires TypeScript below 6.1 | Scrapy-Dev uses TypeScript 7.0.x | Test a supported parser/tooling compiler separately from the app compiler. Confirm project-reference resolution and type-aware rule behavior. If no supported setup works, report attempted versions, commands, and diagnostics in #31, preserve the app compiler, and continue with the supported rollout. |
+| The first full scan exposes existing debt | Initial rollout can fail checks even with correct configuration | Publish exact outputs and per-tool counts. Keep gates strict. If remediation exceeds tooling scope, record the blocker and obtain direction before changing application code. |
+| Orin uses PR history and an external npm Git reference | Missing history or a moving revision can make the result unreliable | Review and pin a commit, use reproducible checkout inputs, and verify both positive and negative PR fixtures. |
+
+Record command, working directory, tool version, exact output, exit code, pre-existing violation count, and whether verification executed or was blocked. Keep raw output reproducible and summarize counts without losing diagnostics. Exercise the existing regression commands indicated in each module spec and report dependency-bound tests separately. Apply the workspace Definition of Done before handing off implementation.
+
+## Execution Waves & Worktree Plan
+
+Use one HQ worktree per Git repository on `feat/quality-gates`. Keep the four primary checkouts read-only on `main`. Create each task worktree from the preceding green gate commit in the owning repo. Completed tasks 02, 03, 04, and 07 ran on `gpt-6.2-sol`. Remaining tasks 10a and 13 use Antigravity `gemini-4-neon` at high effort (`thought_level=high`). Task 11 uses `gpt-6.2-sol` at high effort. Tasks 05, 08, 09, 10b, and 10c use `opencode/deepseek-v4.1-flash-free`. Tasks 05 and 08 use Antigravity `gemini-helium` with `thought_level=xhigh` as the fallback. Tasks 09, 10b, and 10c keep `google/gemini-3.1-pro-preview` at high effort as the fallback. Task 10 is split into 10a, 10b, and 10c.
+
+### Worktree assignments
+
+| Wave | Task ID | Model + Effort | Fallback Model + Effort | Dependencies | Touched Files | Parallel Worktree Notes |
+|---|---|---|---|---|---|---|
+| 1 | 01 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · high | — | None | None (read-only inventory) | `qg/t01-inventory` Inspect all four repos. Publish before any install. |
+| 2 | 02 | `gpt-6.2-sol` · high | — | 01 | Scrapy-API and Scrapy-Dev `package.json`, `package-lock.json`, optional lint-tool manifest and lockfile | `qg/t02-js-tooling` Resolve peers in both JS repos. Record any Scrapy-Dev ESLint block in #31. |
+| 3 | 03 | `gpt-6.2-sol` · high | — | 02 | Scrapy-API `biome.jsonc`, `eslint.config.js`, `eslint.config.mjs`, `knip.json`, `package.json`, `package-lock.json` | `qg/t03-api-gates` First JS end-to-end path. |
+| 4 | 04 | `gpt-6.2-sol` · high | — | 02, 03 | Scrapy-Dev `biome.jsonc`, `package.json`, `package-lock.json`, `.prettierrc.json`, `.oxlintrc.json`, `eslint.config.mjs`, `knip.json`, optional tooling tsconfig | `qg/t04-dev-gates` Roll the API pattern into Dev after Checkpoint A. |
+| 5 | 05 | `opencode/deepseek-v4.1-flash-free` · high | `gemini-helium` · xhigh (Antigravity) | 04 | Scrapy-Evals `pyproject.toml`, `uv.lock`, `pyrightconfig.json`, setup docs, pip install entry points | `qg/t05-evals` Parallel with 06. Different Git repo. |
+| 5 | 06 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · high | — | 04 | Scrapy-Scraper `services/ingestor/pyproject.toml`, `services/ingestor/uv.lock`, `services/ingestor/pyrightconfig.json` | `qg/t06-scraper` Parallel with 05. Different Git repo. |
+| 6 | 07 | `gpt-6.2-sol` · high | — | 05, 06 | `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, checker tests or disposable fixtures | `qg/t07-checker` Prove the shared scanner contract before copying it. |
+| 7 | 08 | `opencode/deepseek-v4.1-flash-free` · high | `gemini-helium` · xhigh (Antigravity) | 07 | Per-repo `scripts/no-src-comments.mjs`, optional `scripts/check_py_comments.py`, Node tooling manifest and lockfile | `qg/t08-checker-rollout` One worktree per Git repo after the contract is proven. Merge independently. |
+| 8 | 09 | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 08 | Per-repo `lefthook.yml` and a narrow staged helper if required | `qg/t09-lefthook` One worktree per Git repo. Same-repo overlap with 08 is sequential. |
+| 9 | 10a | `gemini-4-neon` · high (Antigravity) | — | 09 | Per-repo `.github/workflows/quality-gates.yml`, Opengrep rules, setup action if reused | `qg/t10a-ci-author` One worktree per Git repo. Parallel with 12. |
+| 9 | 12 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` · low | — | 09 | Workspace `.agents/hooks.json` only if a defect is found | `qg/t12-hook` Workspace-local. No Git repo files. Parallel with 10a. |
+| 10 | 10b | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 10a | None, except disposable JS CI fixtures | `qg/t10b-js-ci` Parallel with 10c. Scrapy-API and Scrapy-Dev only. |
+| 10 | 10c | `opencode/deepseek-v4.1-flash-free` · high | `google/gemini-3.1-pro-preview` · high | 10a | None, except disposable Python CI fixtures | `qg/t10c-py-ci` Parallel with 10b. Scrapy-Evals and Scrapy-Scraper only. |
+| 11 | 11 | `gpt-6.2-sol` · high | — | 10b, 10c | None | `qg/t11-pr-status` Live optional-status verification. Close disposable PRs. |
+| 12 | 13 | `gemini-4-neon` · high (Antigravity) | — | 10a, 10b, 10c, 11, 12 | Issue or PR verification record | `qg/t13-matrix` Compile exact outputs after CI and hook evidence exist. |
+
+### Dependencies and serialization rationale
+
+The critical path is **01 → 02 → 03 → 04 → 05/06 → 07 → 08 → 09 → 10a → 10b/10c → 11 → 13**. Task 12 joins after 09 and must finish before 13. Tasks 03 and 04 share no files, but 04 consumes the Scrapy-API gate pattern from 03. Tasks 05 and 06 both wait on 04 and then run in separate Python repos. Tasks 10b and 10c wait on 10a and then verify the JS and Python repos separately. Tasks 08, 09, and 10a are one checklist ID each, yet they edit independent Git repositories, so each repo can use its own worktree after the shared predecessor is green.
+
+**Hard shared-file serializations**
+
+- Scrapy-API `package.json` / `package-lock.json`: 02 then 03 then 08.
+- Scrapy-Dev `package.json` / `package-lock.json`: 02 then 04 then 08.
+- Python Node tooling manifests: 08 then 09.
+- Per-repo workflow and hook files stay inside 09 or 10a.
+
+**Soft overlaps** — Wave 5 has disjoint write sets. Wave 9 has disjoint write sets: Task 10a edits GitHub workflows in the four repos, Task 12 edits only the workspace hook file. Merge 10a's four repo branches independently, then record 12. Wave 10 has disjoint write sets: 10b covers the JS repos and 10c covers the Python repos. There is no same-wave `package.json` append across 10a and 12.
+
+### Wave gates
+
+Run each task's verification in its worktree before merging. At every gate, merge into `feat/quality-gates` in the owning HQ worktree, then run that repo's existing regression commands plus the gate checks below. Branch the next wave only from a passing integration commit. Do not suppress baseline findings.
+
+1. **Wave Gate 1** — Merge `qg/t01-inventory`. Confirm the published inventory covers all four scopes, existing CI, Tailwind, and generated paths.
+2. **Wave Gate 2** — Merge `qg/t02-js-tooling`. Confirm `npm ci` and peer listings. If Scrapy-Dev strict ESLint is blocked, record attempted versions and diagnostics in #31 before continuing.
+3. **Wave Gate 3 · Checkpoint A** — Merge `qg/t03-api-gates`. Run Scrapy-API `npm run lint`, typecheck, `npm run deadcode`, `npm run check:all`, `npm test`, and `npm run build`. Compare effective rules with the JS spec.
+4. **Wave Gate 4 · Checkpoint B start** — Merge `qg/t04-dev-gates`. Run Scrapy-Dev format idempotency, `tsc -b --noEmit`, Knip, tests, and build. If ESLint is blocked, verify the supported JS checks independently.
+5. **Wave Gate 5 · Checkpoint B** — Merge `qg/t05-evals` and `qg/t06-scraper`. Confirm locked installs and the Python spec commands in both repos. Review incompatible dependencies before Phase 4.
+6. **Wave Gate 6** — Merge `qg/t07-checker`. Confirm the inside-`src/` comment fixture exits 1 and the outside-`src/` fixture exits 0, then delete both fixtures.
+7. **Wave Gate 7** — Merge each repo's `qg/t08-checker-rollout`. Run `node scripts/no-src-comments.mjs --all` from all four Git roots.
+8. **Wave Gate 8 · Checkpoint C** — Merge each repo's `qg/t09-lefthook`. Confirm rejected and clean staged runs, unstaged-hunk preservation, and recorded timings.
+9. **Wave Gate 9** — Merge each repo's `qg/t10a-ci-author` and record `qg/t12-hook`. Confirm SHA pins, concurrency, timeouts, cache config, actionlint, Opengrep rules, and the local hook.
+10. **Wave Gate 10** — Record `qg/t10b-js-ci` and `qg/t10c-py-ci`. Confirm live cache reuse, audits, Orin diffs, concurrency cancellation, Opengrep fixtures, and PR test/build coverage in the matching repos.
+11. **Wave Gate 11 · Checkpoint D** — Merge `qg/t11-pr-status` evidence. Confirm passing and failing optional statuses in all four repos and closed disposable PRs.
+12. **Wave Gate 12** — Merge `qg/t13-matrix`. Re-run the module verification commands and confirm fixture cleanup before declaring the rollout complete.
+
+### Wave 3 verification
+
+Scrapy-API integrated Biome and Knip in `18fdec8` and strict ESLint in `3833052`. The locked TypeScript 6.0.3 and ESLint 10.14.0 toolchain ran on Node 24.14.0 and npm 11.9.0.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `CI=true npm ci --strict-peer-deps --no-audit` | 0 | Installed 237 packages from the existing lockfile |
+| `npx biome check . --reporter=summary --colors=off` | 1 | 272 files, 757 errors, 5 warnings, and 2 infos. Six formatting errors were in ignored workspace-local specs |
+| `npx eslint --max-warnings 0 . --format json` | 1 | 249 files, 3,331 errors, 25 warnings, zero fatal or project-service errors |
+| `npm run deadcode` | 1 | 2 unused dev dependencies, 32 unused exports, and 46 unused exported types |
+| `npm run lint` and `npm run check:all` | 1 | Both reached Biome and returned its failure. The individual gates were run separately |
+| `npm run typecheck` and `npm run build` | 0 | Both passed |
+| `npm run test:unit` | 0 | 507 passed, zero failures or skips |
+
+Effective ESLint configuration showed project-service linting on server, scripts, and tests and project-free linting on JavaScript tooling. Clean fixtures exited 0 and violating fixtures exited 1. The native unused-disable rule caught the directive that the comments plugin missed, and the approved import plugin caught cycles and duplicate imports. No application code was edited. Full `npm test` coverage still needs a tracked-only checkout and disposable PostgreSQL and Redis services. Carry that verification into Task 10b.
+
+### Wave 4 verification
+
+Scrapy-Dev integrated the Biome migration and Knip configuration in `aa2d213`. Application sources, tests, Vite and Vitest config, and retained dependency versions stayed unchanged.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `CI=true npm ci --strict-peer-deps` | 0 | Installed 316 packages. The existing audit baseline was 7 high and 1 critical findings |
+| `npm run format` twice in a tracked-only snapshot | 0 both | Biome formatted 78 files. The first pass fixed 43 files and the second pass applied zero fixes |
+| `npx biome check . --reporter=summary --colors=off` and `npm run lint` | 1 both | 78 files, 107 errors, 8 warnings, and 1 info |
+| `npm run typecheck` and `npx tsc -b --noEmit` | 0 both | The app and tooling references checked successfully. A fixture produced a type error in each reference |
+| `npm run deadcode` and `npx knip` | 1 both | 1 unused dev dependency, 8 unused exports, and 16 unused exported types. A temporary unused export raised the count to 9 |
+| `npm run check:all` | 1 | The first Biome failure ended the command. Each remaining check also ran independently |
+| `npm test` | 0 | All 170 tests passed across 17 files in the snapshot, including 15 loopback mock API tests |
+| `npm run build` | 0 | Production build passed with the existing Vite chunk-size warning. The delegate verified all 24 output hashes against the base |
+
+Biome flagged conditional Hooks and invalid React Refresh exports and accepted Vite constant exports. The Markdown fixture formatted tables and fenced code. The enabled HTML formatter handled `index.html`. The six generated Astryx files kept their hashes. The old Oxlint run also warned on `react(set-state-in-effect)` and a generated triple-slash reference. Those diagnostics were absent in the Biome run.
+
+Strict ESLint remains blocked for Scrapy-Dev. The fixture install with ESLint 10.14.0, TypeScript 7.0.2, and typescript-eslint 8.77.0 returned `ERESOLVE`. Both 8.77.0 and the tested alpha require TypeScript below 6.1. The earlier TypeScript 6 tooling probe left tests and serverless code outside project-service coverage. Carry the block into Tasks 09 and 10b.
+
+### Wave 5 verification
+
+Scrapy-Evals integrated its native Python 3.12 lock in `5ec033e`. Locked install, lint, typing, dead-code checks, and builds were verified using uv 0.13.6 on Windows and Linux. Scrapy-Scraper integrated its nested lock update in `ecc4067` and narrowed Vulture's generated-directory exclusions in `5e0f97c`. Scrapy-Scraper was verified on Windows with Python 3.12.15 and uv 0.13.6. Its verification included the existing `probe` extra.
+
+| Command in the locked environment | Scrapy-Evals | Scrapy-Scraper |
+| --- | --- | --- |
+| `uv lock --check`, `uv sync --locked --extra dev`, `uv pip check` | Exit 0. 39 resolved, 39 installed on Windows and 37 on Linux | Exit 0. 33 resolved and installed with `--extra probe` |
+| `ruff check .` | Exit 1. 46 errors | Exit 1. 129 errors |
+| `ruff format --check .` | Exit 0. 24 files already formatted | Exit 0. 102 files already formatted |
+| `pyright` bound to the project interpreter | Exit 1. 567 errors and no warnings | Exit 1. 5,528 errors, no warnings or unresolved imports |
+| `vulture . --min-confidence 80` | Exit 3. 5 findings | Exit 3. 4 findings, all in `tests/unit/test_cli.py` |
+| `python -m build --no-isolation` | Exit 0. Built wheel and source distribution on both operating systems | Exit 0. Built wheel and source distribution |
+| `python -m pytest -ra` | Windows exit 0 with all 137 passing against disposable PostgreSQL. Linux exit 0 with 134 passing and 3 database-dependent skips | Exit 1. 703 passed and 20 failed with disposable PostgreSQL |
+
+The installed `scrapy-evals --help` entry point exited 0 on both operating systems. The Ruff fixtures verified the assertion exception in `tests/**`. Pyright flagged a missing import, an unawaited coroutine, and an unnecessary type-ignore directive in disposable fixtures. Vulture flagged a 90%-confidence unused import and filtered a 60%-confidence unused function at the 80% threshold. All temporary rule fixtures were removed.
+
+The Scrapy-Scraper test comparison used fresh tracked-only snapshots, the locked `dev` and `probe` extras, Windows Python 3.12.15, and separate disposable PostgreSQL 18.3 clusters. Both the integration commit and base `6cb1af5` collected 723 tests and returned exit 1 with 703 passes and the same 20 failing test IDs. The comparison confirms those failures predate the quality-tool changes.
+
+### Wave 6 verification
+
+Task 07 integrated the checker and Python helper into Scrapy-API in `720a851`. Commit `2d94986` made the helper pass the Ruff rules it will run under in Scrapy-Evals. Verification used Node 24.14.0, TypeScript 6.0.3, and Python 3.12.15 via `--python`.
+
+| Check | Observed result |
+| --- | --- |
+| `node scripts/no-src-comments.mjs --all` | Exit 1. 232 existing comment diagnostics, zero input errors |
+| `node scripts/no-src-comments.mjs --staged` on a clean index | Exit 0 with empty output |
+| Explicit TS comment plus URL fixture | Exit 1 with only `src/with space.ts:1: // test` |
+| Explicit Python comment plus URL fixture | Exit 1 with only `pkg/src/example.py:1: # test` |
+| Equivalent outside-source fixtures | Both exit 0 with empty output |
+| `npm run typecheck`, `npm run build -- --noEmit`, and `npm run test:unit` | Exit 0. 507 unit tests passed |
+| Scoped Biome and ESLint on the JS scanner, Ruff lint and format on the Python helper | Exit 0 |
+
+The delegated run passed 41 CLI fixture checks. The integration rerun passed 16 exact checks covering JSX, regex, templates, Python docstrings and encoding, staged versus unstaged content, deletions, and syntax errors. Disposable fixtures were removed. The API contract suite remains scheduled for Task 10b. On Windows, the installed uv-managed Python 3.12 was not selected by `py -3.12`. Python repo verification and automation need to pass the provisioned interpreter through `--python`.
+
+### Wave 7 verification
+
+| Repo | Integration commit | Full scan exit | Existing violations | Parser or input errors |
+| --- | --- | ---: | ---: | ---: |
+| Scrapy-API | Existing checker from `720a851` and `2d94986` | 1 | 232 | 0 |
+| Scrapy-Dev | `bb5c78a`, then Knip entry in `de460b2` | 1 | 89 | 0 |
+| Scrapy-Evals | `d11be1d` | 1 | 65 | 0 |
+| Scrapy-Scraper | `8909a2d` | 1 | 157 | 0 |
+
+`npm ci` passed in the three updated worktrees. Evals and Scraper each resolved TypeScript 6.0.3 from their own Node tool lockfile. Dev resolved the 6.0.3 scanner alias while `tsc --version` still reported 7.0.2 on Windows. Dev typecheck and scoped Biome passed. Knip still reported the Wave 4 baseline of 1 unused dev dependency, 8 exports, and 16 types. The API, Evals, and Scraper checker and helper copies have matching Git blob IDs.
+
+The integration rerun used comment-plus-URL fixtures at `src/sample path.tsx` in both JS repos, `src/sample path.py` in Evals, and `services/ingestor/src/sample path.py` in Scraper. Each returned exit 1 with its path, line 1, and only `// test` or `# test`. The same fixtures under `tests/` returned exit 0 with empty output. In each repo `--staged` rejected a staged comment with a clean working-tree copy and passed when the comment was only unstaged. The Python scans used the uv provisioned 3.12 interpreter via `--python`. All temporary fixtures were removed.
+
+### Wave 8 verification
+
+| Repo | Integration commit | Lefthook time | Wall time | Per-job time |
+| --- | --- | ---: | ---: | --- |
+| Scrapy-API | `0ae06b8` | 6.22 s | 7.27 s | Biome 1.14 s, ESLint 5.03 s, source checker 0.61 s |
+| Scrapy-Dev | `83dd694` | 1.67 s | 2.70 s | Biome 1.12 s, source checker 0.50 s |
+| Scrapy-Evals | `061ff64` | 2.61 s | 3.67 s | Ruff check 0.17 s, Ruff format 0.16 s, Pyright 2.23 s, source checker 0.76 s |
+| Scrapy-Scraper | `a479540` | 8.53 s | 9.56 s | Ruff check 0.15 s, Ruff format 0.14 s, Pyright 8.19 s, source checker 0.71 s |
+
+Times are from one small staged source add per repo. ESLint and Pyright accounted for the API and Scraper runs above five seconds. Lefthook 2.3.3 was already locked in both JS repos. Evals and Scraper now lock it too, and their locked installs passed.
+
+In standalone fixtures for all four repos, `npx lefthook validate` printed `› all good`, `npx lefthook install` printed `› sync hooks: pre-commit`, and an empty staged run exited 0. Clean commits exited 0. Staged comment commits exited 1 with a single comment diagnostic at line 1 and the prescribed fail text. The delegated checks verified lint and type rejections, safe auto-fix staging, renames, deletions, spaces in paths, and preservation of unrelated edits. With overlapping edits on the same line, the integration rerun returned exit 1 with `conflict while merging unstaged changes` and restored the original index and working tree in all four repos. The fixtures were removed. Hook installs were exercised in standalone Git directories to preserve the primary repositories' shared hooks.
+
+Scrapy-Dev's strict ESLint compatibility block still applies. Scrapy-Scraper runs Ruff and Pyright inside `services/ingestor` and launches its index-based comment scan from the Git root.
+
+### Wave 9 verification
+
+Task 10a authored `.github/workflows/quality-gates.yml` and `.opengrep/rules.yml` in all four repos. Integration merges are Scrapy-API `3f4e64a`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Task 12 re-verified the workspace hook without changing it.
+
+| Check | Result |
+| --- | --- |
+| External `uses:` pins | `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1), `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` (v7.2.0), `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9` (v6.1.0). Each SHA resolved to the named tag upstream. |
+| Concurrency, permissions, timeouts | All four workflows use the spec concurrency group, `contents: read`, and `timeout-minutes: 15` on every new job. No `continue-on-error`. |
+| Caches | npm jobs use `cache: npm` with `package-lock.json`. uv jobs cache `UV_CACHE_DIR` with runner OS, uv 0.13.6, Python 3.12.16, and the matching lockfile hash. |
+| HQ `actionlint` v1.7.12 | Exit 0 in all four repos. A disposable invalid-expression workflow in Scrapy-API exited 1, then the corrected tree returned 0. |
+| Scrapy-Dev ESLint | Still omitted from `quality-js` because of the TypeScript 7 parser block. Biome, `tsc -b --noEmit`, and Knip remain wired. |
+| HQ regression | Scrapy-API typecheck, build, and 507 unit tests passed. Scrapy-Dev typecheck, 170 tests, and production build passed. Source-comment scans still report the Wave 7 baselines of 232 and 89. |
+| Local Antigravity hook | Matcher, command path, `--provider=antigravity`, script existence, five allow cases, and four synthetic deny cases passed. No repo tracks the workspace hook. |
+
+Live GitHub cache reuse, concurrency cancellation, optional PR statuses, and service-backed API contract tests were verified in Tasks 10b and 10c. Scrapy-API `quality-test` declares synthetic `DATABASE_URL`, `SERVICE_DATABASE_URL`, `REDIS_URL`, `AUTH_TEST_REDIS_URL`, and `API_KEY_PEPPER` values for disposable CI services.
+
+### Wave 10 verification
+
+Tasks 10b and 10c exercised the authored workflows on disposable PRs. HQ SHAs stayed Scrapy-API `45ff6f6`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Disposable PRs API #36/#37, Dev #10/#11, Evals #4/#5, and Scraper #13/#14 were closed without merge. Findings stayed visible. `gh pr checks --required` reported no required checks.
+
+| Check | Result |
+| --- | --- |
+| Concurrency | A second commit canceled the active PR run in all four repos. Distinct PRs ran concurrently. Main-push groups were not live-tested because pushing `main` is prohibited. |
+| Timeouts | Every new job kept `timeout-minutes: 15`. No observed job approached the cap. |
+| Cache | npm and uv cold installs saved lockfile keys. Warm runs restored those keys. Lockfile changes produced new primary keys and still completed locked installs. |
+| actionlint | Invalid-expression fixtures failed. Corrected workflows passed. Scraper's existing `ci.yml` Actionlint covers the new workflow. |
+| Orin | Suppression and weakened-config fixtures failed `quality-diff-integrity`. Baseline JS diffs fail on the `lefthook@2.3.3` install-script warning. Baseline Python diffs also fail because HQ added `ignore = ["TRY003"]`; Evals Orin additionally treats multiline `select` entries as newly ignored. |
+| Audits | API `npm audit --audit-level=high` passed at baseline and failed after a disposable high finding. Dev baseline failed with 7 high and 1 critical. Python HQ locks passed `pip-audit`; disposable `requests==2.31.0` fixtures failed the optional audit check. |
+| Opengrep | Synthetic cross-file flows outside `src/` failed the optional SAST check with a source-to-sink trace. Safe fixtures passed, except Scrapy-Dev's pre-existing `functions/api-proxy.ts` finding. |
+| Tests and builds | API 193 contract + 507 unit with disposable Postgres and Redis. Dev 170 tests. Evals 134 passed, 3 skipped without `EVALS_TEST_DATABASE_URL`. API, Dev, and Evals builds succeeded. Scraper `ci.yml` still contains Actionlint, Ruff, config validation, Postgres tests, and distribution build, and currently stops at baseline Ruff. |
+| Baseline language/comments | API and Dev `quality-js` and both JS/Python `quality-source-comments` jobs fail on existing debt. Evals `quality-python`: Ruff 46, Pyright 567, Vulture exit 3. Scraper `quality-python`: Ruff 129, Pyright 5528, Vulture exit 3. |
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Optional status reporting across all four repos was verified in Task 11.
+
+### Wave 11 verification
+
+Task 11 opened disposable draft PRs from the HQ SHAs: Scrapy-API `4af4b6d`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Each PR reported at least one passing quality check and at least one failing quality check. `gh pr checks --required` exited 1 with `no required checks reported`. The PRs were closed without merge and the disposable branches were deleted.
+
+| Repo | PR | Run | Passing quality checks | Failing quality checks |
+| --- | --- | --- | --- | --- |
+| Scrapy-API | [#38](https://github.com/ScrapyInc/Scrapy-API/pull/38) | [51471113147](https://github.com/ScrapyInc/Scrapy-API/actions/runs/51471113147) | `quality-build`, `quality-dependency-audit`, `quality-sast`, `quality-test`, `quality-workflow-lint` | `quality-diff-integrity`, `quality-js`, `quality-source-comments` |
+| Scrapy-Dev | [#12](https://github.com/ScrapyInc/Scrapy-Dev/pull/12) | [51471117682](https://github.com/ScrapyInc/Scrapy-Dev/actions/runs/51471117682) | `quality-build`, `quality-test`, `quality-workflow-lint` | `quality-dependency-audit`, `quality-diff-integrity`, `quality-js`, `quality-sast`, `quality-source-comments` |
+| Scrapy-Evals | [#6](https://github.com/ScrapyInc/Scrapy-Evals/pull/6) | [51471117997](https://github.com/ScrapyInc/Scrapy-Evals/actions/runs/51471117997) | `quality-build`, `quality-dependency-audit`, `quality-sast`, `quality-test`, `quality-workflow-lint` | `quality-diff-integrity`, `quality-python`, `quality-source-comments` |
+| Scrapy-Scraper | [#15](https://github.com/ScrapyInc/Scrapy-Scraper/pull/15) | [51471113499](https://github.com/ScrapyInc/Scrapy-Scraper/actions/runs/51471113499) | `quality-dependency-audit`, `quality-sast` | `quality-diff-integrity`, `quality-python`, `quality-source-comments` |
+
+Independent log samples matched the Wave 10 baselines: API Biome 753 errors and ESLint 3356 problems; Dev SAST still reports `functions/api-proxy.ts`; Evals tests 134 passed and 3 skipped; Evals Ruff 46 / Pyright 567 / Vulture exit 3; Scraper Ruff 129 / Pyright 5528 / Vulture exit 3; Scraper SAST `no findings`. Scraper's existing `verify` job still fails on both the branch push and the PR. Dev also showed the unrelated `Cloudflare Pages` check as pass.
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Task 13 still has to re-run the module verification commands and compile the final matrix.
+
+### Wave 12 verification
+
+Task 13 compiled the verification matrix and posted it to [Scrapy-API #31](https://github.com/ScrapyInc/Scrapy-API/issues/31#issuecomment-8014824166). There was no `qg/t13-matrix` code branch to merge. HQ SHAs stayed Scrapy-API `fc99c53`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Independent Wave Gate 12 re-runs matched the posted matrix. Temporary comment fixtures and isolated clones were removed. HQ worktrees stayed clean.
+
+| Check | Independent result |
+| --- | --- |
+| Scrapy-API JS | Biome 759 errors, 5 warnings, 2 infos, exit 1. ESLint 3356 problems, exit 1. Typecheck and build exit 0. Knip 2 unused devDependencies, 32 unused exports, 46 unused exported types, exit 1. `npm audit --audit-level=high` exit 0 with 8 moderate findings. Unit tests 507 passed. Contract tests remain covered by Wave 11 CI because local Docker is stopped. |
+| Scrapy-Dev JS | Biome 109 errors, 8 warnings, 1 info, exit 1. `tsc -b --noEmit` exit 0. Knip 1 unused devDependency, 8 unused exports, 16 unused exported types, exit 1. Audit exit 1 with 7 high and 1 critical. Tests 170 passed. Build succeeded with the existing >500 kB chunk warning. Strict ESLint remains blocked: `eslint` is not installed and TypeScript is 7.0.2. |
+| Scrapy-Evals Python | Locked sync of 39 packages succeeded. Ruff 46 errors, exit 1. Format exit 0. Pyright 567 errors, exit 1. Vulture 5 findings, exit 3. `pip-audit` found no known vulnerabilities. Tests 134 passed, 3 skipped. Wheel and sdist built. |
+| Scrapy-Scraper Python | Locked sync of 33 packages with `dev` and `probe` succeeded. Ruff 129 errors, exit 1. Format exit 0. Pyright 5528 errors with `--extra probe`, exit 1. Vulture 4 findings, exit 3. `pip-audit` found no known vulnerabilities. Local unit tests 525 passed, 13 failed. Wheel and sdist built. Existing CI `verify` still fails at baseline Ruff. |
+| Source comments | `--all` exit 1 in all four repos: API 232, Dev 89, Evals 65, Scraper 157. Inside-`src/` fixtures exited 1 with the expected diagnostic. Outside-`src/` fixtures exited 0. Fixtures were deleted. |
+| Lefthook | Isolated clones used Lefthook 2.3.3. Clean staged files passed. Comment fixtures failed with the prescribed `fail_text`. Independent clean times: API 10.63s, Dev 2.39s, Evals 3.17s, Scraper 2.31s. API remains above the ~5s target because of ESLint. |
+| CI and hook | Wave 11 closed PRs still show optional passing and failing quality checks, and `gh pr checks --required` still reports no required checks. The workspace hook still allows README, `.env.example`, and `git status`, and denies synthetic `.env` paths without reading a real environment file. |
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Evals still skips 3 Postgres tests without `EVALS_TEST_DATABASE_URL`. Baseline language, comment, audit, and SAST debt stays visible. HQ is not merged to `main`.
+
+---
+
 # Parallel hybrid name search
 
 GitHub tracking issue [Scrapy-API #29](https://github.com/ScrapyInc/Scrapy-API/issues/29) on the [Scrapy project board](https://github.com/orgs/ScrapyInc/projects/1).
