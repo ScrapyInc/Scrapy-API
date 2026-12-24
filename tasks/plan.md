@@ -224,7 +224,25 @@ Task 10a authored `.github/workflows/quality-gates.yml` and `.opengrep/rules.yml
 | HQ regression | Scrapy-API typecheck, build, and 507 unit tests passed. Scrapy-Dev typecheck, 170 tests, and production build passed. Source-comment scans still report the Wave 7 baselines of 232 and 89. |
 | Local Antigravity hook | Matcher, command path, `--provider=antigravity`, script existence, five allow cases, and four synthetic deny cases passed. No repo tracks the workspace hook. |
 
-Live GitHub cache reuse, concurrency cancellation, optional PR statuses, and service-backed API contract tests remain for Tasks 10b and 10c. Scrapy-API `quality-test` declares synthetic `DATABASE_URL`, `SERVICE_DATABASE_URL`, `REDIS_URL`, `AUTH_TEST_REDIS_URL`, and `API_KEY_PEPPER` values for disposable CI services.
+Live GitHub cache reuse, concurrency cancellation, optional PR statuses, and service-backed API contract tests were verified in Tasks 10b and 10c. Scrapy-API `quality-test` declares synthetic `DATABASE_URL`, `SERVICE_DATABASE_URL`, `REDIS_URL`, `AUTH_TEST_REDIS_URL`, and `API_KEY_PEPPER` values for disposable CI services.
+
+### Wave 10 verification
+
+Tasks 10b and 10c exercised the authored workflows on disposable PRs. HQ SHAs stayed Scrapy-API `45ff6f6`, Scrapy-Dev `e5af940`, Scrapy-Evals `0754195`, and Scrapy-Scraper `57b3f98`. Remote `main` stayed API `40d5df5`, Dev `7791665`, Evals `f1c6374`, and Scraper `6cb1af5`. Disposable PRs API #36/#37, Dev #10/#11, Evals #4/#5, and Scraper #13/#14 were closed without merge. Findings stayed visible. `gh pr checks --required` reported no required checks.
+
+| Check | Result |
+| --- | --- |
+| Concurrency | A second commit canceled the active PR run in all four repos. Distinct PRs ran concurrently. Main-push groups were not live-tested because pushing `main` is prohibited. |
+| Timeouts | Every new job kept `timeout-minutes: 15`. No observed job approached the cap. |
+| Cache | npm and uv cold installs saved lockfile keys. Warm runs restored those keys. Lockfile changes produced new primary keys and still completed locked installs. |
+| actionlint | Invalid-expression fixtures failed. Corrected workflows passed. Scraper's existing `ci.yml` Actionlint covers the new workflow. |
+| Orin | Suppression and weakened-config fixtures failed `quality-diff-integrity`. Baseline JS diffs fail on the `lefthook@2.3.3` install-script warning. Baseline Python diffs also fail because HQ added `ignore = ["TRY003"]`; Evals Orin additionally treats multiline `select` entries as newly ignored. |
+| Audits | API `npm audit --audit-level=high` passed at baseline and failed after a disposable high finding. Dev baseline failed with 7 high and 1 critical. Python HQ locks passed `pip-audit`; disposable `requests==2.31.0` fixtures failed the optional audit check. |
+| Opengrep | Synthetic cross-file flows outside `src/` failed the optional SAST check with a source-to-sink trace. Safe fixtures passed, except Scrapy-Dev's pre-existing `functions/api-proxy.ts` finding. |
+| Tests and builds | API 193 contract + 507 unit with disposable Postgres and Redis. Dev 170 tests. Evals 134 passed, 3 skipped without `EVALS_TEST_DATABASE_URL`. API, Dev, and Evals builds succeeded. Scraper `ci.yml` still contains Actionlint, Ruff, config validation, Postgres tests, and distribution build, and currently stops at baseline Ruff. |
+| Baseline language/comments | API and Dev `quality-js` and both JS/Python `quality-source-comments` jobs fail on existing debt. Evals `quality-python`: Ruff 46, Pyright 567, Vulture exit 3. Scraper `quality-python`: Ruff 129, Pyright 5528, Vulture exit 3. |
+
+Carry-forwards: Scrapy-Dev strict ESLint remains blocked on TypeScript 7. Optional status reporting across all four repos remains Task 11.
 
 ---
 

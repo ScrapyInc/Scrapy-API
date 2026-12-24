@@ -36,7 +36,7 @@ Wire all prescribed rules and scripts. Cover server, billing worker, documented 
 
 - [x] Wire Biome and Knip and verify that both detect violations. Integrated in `18fdec8`. HQ Biome reported 757 errors, 5 warnings, and 2 informational findings, including six formatting errors in workspace-local specs. Knip reported 6 unused dev dependencies, 32 unused exports, and 46 unused exported types.
 - [x] Integrate strict ESLint and the combined scripts in `3833052`. Verify clean and violating lint fixtures, the real TypeScript project, Knip, unit tests, and build. See the [Wave 3 verification record](plan.md#wave-3-verification).
-- [ ] Verify the service-backed API contract suite with disposable PostgreSQL and Redis fixtures in Task 10b.
+- [x] Verify the service-backed API contract suite with disposable PostgreSQL and Redis fixtures in Task 10b. Live run `51464405513` applied the disposable schema and passed 193/193 contract tests plus 507/507 unit tests.
 
 ### Checkpoint A — First JavaScript end-to-end run
 
@@ -151,14 +151,14 @@ Create the appropriate language, dependency-audit, SAST, comment, and PR-only di
 
 Exercise the authored workflows in Scrapy-API and Scrapy-Dev. Keep findings visible and optional for merging.
 
-- [ ] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`.
-- [ ] Record any run that reaches the 15-minute cap.
-- [ ] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs.
-- [ ] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes.
-- [ ] Inspect check results for a suppression diff and a weakened-configuration diff.
-- [ ] Verify `npm audit --audit-level=high` in both npm repos. Verify that findings fail the audit job and its result appears as an optional PR status.
-- [ ] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the JS/TS stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable.
-- [ ] Verify PR test and build jobs from clean locked environments. Record test totals and failures. Confirm successful builds produce the expected outputs.
+- [x] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`. API `51463319472` and Dev `51463323798` were canceled; distinct PRs ran concurrently. Main-push groups were not live-tested because pushing `main` is prohibited.
+- [x] Record any run that reaches the 15-minute cap. No observed job approached the cap. Max durations: API `quality-js` 102s; Dev `quality-test` 71s.
+- [x] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs. Cold keys `87abac5e…` (API) and `70ecca4f…` (Dev) restored on warm runs. Lockfile changes saved `c63bade0…` and `e9ac7568…`.
+- [x] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes. Invalid fixtures failed at line 15 col 38; corrected workflows passed.
+- [x] Inspect check results for a suppression diff and a weakened-configuration diff. `@ts-nocheck` reported `suppression-added`. API `strict: false` and Dev `noDebugger: off` reported `1 guardrail loosened`.
+- [x] Verify `npm audit --audit-level=high` in both npm repos. Verify that findings fail the audit job and its result appears as an optional PR status. API baseline passed with 8 moderate findings; the `domutils@4.0.2` fixture failed with 1 high. Dev baseline failed with 7 high and 1 critical.
+- [x] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the JS/TS stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable. API `tools/` and Dev `functions/` traces failed the optional check; safe fixtures added no synthetic finding.
+- [x] Verify PR test and build jobs from clean locked environments. Record test totals and failures. Confirm successful builds produce the expected outputs. API 193 contract + 507 unit; Dev 170 tests. API `tsc -p tsconfig.build.json` and Dev `tsc -b && vite build` succeeded. See the [Wave 10 verification record](plan.md#wave-10-verification).
 
 ## Task 10c — Verify Scrapy-Evals and Scrapy-Scraper CI
 
@@ -170,14 +170,14 @@ Exercise the authored workflows in Scrapy-API and Scrapy-Dev. Keep findings visi
 
 Exercise the authored workflows in Scrapy-Evals and Scrapy-Scraper. Keep findings visible and optional for merging. Use Scrapy-Scraper's existing PR workflow for its test and build coverage.
 
-- [ ] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`.
-- [ ] Record any run that reaches the 15-minute cap.
-- [ ] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs.
-- [ ] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes. Confirm Scrapy-Scraper's existing invocation covers the new workflow.
-- [ ] Inspect check results for a suppression diff and a weakened-configuration diff.
-- [ ] Verify `pip-audit` against each Python repo's locked dependency set as specified in the [CI spec](../SPEC-ci-enforcement.md). Verify that findings fail the audit job and its result appears as an optional PR status.
-- [ ] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the Python stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable.
-- [ ] Verify Scrapy-Evals PR test and build jobs from a clean locked environment. Record test totals, failures, and skips. Confirm successful builds produce the expected outputs and Scrapy-Scraper retains its existing PR test and build coverage.
+- [x] Push a second commit during an active run on a disposable PR and verify that the new run cancels the previous one. Confirm separate groups for distinct PRs and individual pushes to `main`. Evals `51463833346` and Scraper `51463829852` were canceled; distinct PRs ran concurrently. Main-push groups were not live-tested because pushing `main` is prohibited.
+- [x] Record any run that reaches the 15-minute cap. Final Evals and Scraper runs finished in 40s and 23s. Max observed Evals `quality-python` was 38s.
+- [x] Verify cache reuse with an unchanged lockfile, a different primary key after a lockfile change, and a locked install on both cold and warm runs. Cold keys `8fa85a9e…` (Evals) and `b01158a1…` (Scraper) restored on warm runs. Lockfile changes saved `6c590044…` and `b6435176…`. `uv sync --locked` succeeded cold and warm.
+- [x] Check that a disposable workflow with an invalid expression fails `actionlint` and the corrected workflow passes. Confirm Scrapy-Scraper's existing invocation covers the new workflow. Evals `quality-workflow-lint` failed at `verify-invalid-expression.yml:9:60`. Scraper `ci.yml` Actionlint failed on the same fixture, then passed after correction before baseline Ruff.
+- [x] Inspect check results for a suppression diff and a weakened-configuration diff. `# orin-ignore` reported `suppression-added`. Adding `S101` to ignore lists reported `lint-loosened`.
+- [x] Verify `pip-audit` against each Python repo's locked dependency set as specified in the [CI spec](../SPEC-ci-enforcement.md). Verify that findings fail the audit job and its result appears as an optional PR status. HQ locks reported `No known vulnerabilities found`. Disposable `requests==2.31.0` fixtures failed with 6 known vulnerabilities and a visible optional check.
+- [x] Verify Opengrep catches a synthetic cross-file flow and passes the safe version for the Python stack. Confirm findings show the data flow and fail the optional PR check. Verify the scan covers first-party files outside `src/` where applicable. Root `verify_fixtures/` traces failed the optional check; sanitized fixtures passed with `no findings`.
+- [x] Verify Scrapy-Evals PR test and build jobs from a clean locked environment. Record test totals, failures, and skips. Confirm successful builds produce the expected outputs and Scrapy-Scraper retains its existing PR test and build coverage. Evals: 134 passed, 3 skipped; wheel and sdist built. Scraper `ci.yml` still runs Actionlint, Ruff, config validation, Postgres tests, and distribution build, and currently stops at baseline Ruff `Found 129 errors.` See the [Wave 10 verification record](plan.md#wave-10-verification).
 
 ## Task 11 — Verify optional PR checks
 
