@@ -45,14 +45,12 @@ export function getSecondsUntilReset(
   return Math.max(1, Math.ceil((Math.min(...resets) - date.getTime()) / 1000));
 }
 
-/** Legacy header value for the end of the current UTC day. */
 export function getEndOfDay(date: Date = new Date()): string {
   const end = new Date(date);
   end.setUTCHours(23, 59, 59, 999);
   return end.toISOString();
 }
 
-/** Legacy header value for the end of the current UTC month. */
 export function getEndOfMonth(date: Date = new Date()): string {
   return new Date(Date.UTC(
     date.getUTCFullYear(),
@@ -65,11 +63,6 @@ export function getEndOfMonth(date: Date = new Date()): string {
   )).toISOString();
 }
 
-/**
- * Atomically increments the active window counters and refreshes their TTLs.
- * Runs before the cap decision so concurrent callers cannot both pass a cap.
- * A failed request releases its increment with `decrementCounters`.
- */
 export async function incrementCounters(
   redis: RedisInstance,
   userId: string,
@@ -98,12 +91,6 @@ export async function incrementCounters(
   return { dailyCount, monthlyCount };
 }
 
-/**
- * Releases an increment reserved by `incrementCounters` after the request has
- * settled unsuccessfully. Decrements the same windows the reservation touched,
- * using the same date so a failure that crosses a window boundary still lands
- * in the original bucket.
- */
 export async function decrementCounters(
   redis: RedisInstance,
   userId: string,
@@ -124,7 +111,6 @@ export async function decrementCounters(
   return { dailyCount, monthlyCount };
 }
 
-/** Reads counters without incrementing them. */
 export async function getCounters(
   redis: RedisInstance,
   userId: string,

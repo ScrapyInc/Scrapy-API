@@ -52,7 +52,6 @@ export function createPaddlePortalService(deps: {
       }
       url = typeof link === 'string' ? URL.parse(link) : null;
     } catch {
-      // Paddle errors and responses may contain bearer links. Discard upstream details.
       throw portalUnavailable();
     }
     if (url?.protocol !== 'https:' || url.origin !== portalOrigins[environment]

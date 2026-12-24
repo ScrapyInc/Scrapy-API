@@ -6,10 +6,6 @@ export const CREDENTIAL_WRITE_LIMIT = 12;
 export const CREDENTIAL_WRITE_WINDOW_MS = 60 * 1000;
 const COMMAND_TIMEOUT_MS = 1_000;
 
-/**
- * Fixed one-minute window per IP. The first request of the window starts the
- * TTL; every later request shares that window.
- */
 const TAKE_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then
@@ -44,7 +40,6 @@ export class CredentialWriteLimiter {
     };
   }
 
-  /** Throws before the route handler when the IP is over the write budget. */
   async take(ip: string): Promise<void> {
     let result: unknown;
     try {

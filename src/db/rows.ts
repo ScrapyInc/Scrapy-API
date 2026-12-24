@@ -1,7 +1,3 @@
-/**
- * Database rows are renamed once, at the boundary, so nothing downstream sees
- * `snake_case` product fields. SQL keeps the real column names.
- */
 export function toCamelCase(column: string): string {
   const parts = column.split('_').filter((part) => part.length > 0);
   const [first, ...rest] = parts;

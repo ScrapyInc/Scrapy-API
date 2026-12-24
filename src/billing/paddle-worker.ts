@@ -77,7 +77,6 @@ export async function runBillingWorkerTick({
   environment, store, projector, logger, now = () => new Date(),
 }: BillingWorkerDeps, signal?: AbortSignal): Promise<void> {
   for (let index = 0; index < INBOX_LIMIT && !signal?.aborted; index += 1) {
-    // Lease each row just before processing so earlier Paddle calls cannot consume its lease time.
     const leaseToken = randomUUID();
     const [event] = await store.leaseDuePaddleEvents(1, leaseToken, INBOX_LEASE_MS, now(), environment);
     if (!event) break;
@@ -97,7 +96,6 @@ export async function runBillingWorkerTick({
       try {
         await store.releasePaddleEventForRetry(environment, eventId, leaseToken, new Date(now().getTime() + delay));
       } catch {
-        // The event becomes eligible again when its lease expires.
         logger.warn('Paddle event retry could not be scheduled', { environment, attempts });
       }
     }
@@ -112,7 +110,6 @@ export async function runBillingWorkerTick({
   for (const row of subscriptions) {
     if (signal?.aborted) return;
     try {
-      // Advance the schedule before calling Paddle. Successful projections set the next transition themselves.
       const nextAt = new Date(now().getTime() + SUBSCRIPTION_RETRY_MS);
       if (await store.claimDueSubscriptionReconciliation(row, dueAt, nextAt)) {
         await projector.reconcileUserSubscription({ userId: row.userId, environment });

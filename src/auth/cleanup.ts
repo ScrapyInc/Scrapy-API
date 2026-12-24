@@ -35,10 +35,6 @@ WHERE state_digest IN (
   LIMIT ${SESSION_CLEANUP_BATCH}
 )`;
 
-/**
- * Deletes one batch of expired sessions, browser contexts, and Google
- * attempts. Sessions stay for 30 days after they stop being usable.
- */
 export async function cleanupExpiredAuthRows(pool: pg.Pool, now: Date = new Date()): Promise<void> {
   const client = await pool.connect();
   try {
@@ -55,7 +51,6 @@ export async function cleanupExpiredAuthRows(pool: pg.Pool, now: Date = new Date
   }
 }
 
-/** Runs cleanup every 60 seconds. A failure is logged and the process stays up. */
 export function startSessionCleanup(pool: pg.Pool, logger: Logger): () => void {
   const timer = setInterval(() => {
     void cleanupExpiredAuthRows(pool).catch((error: unknown) => {

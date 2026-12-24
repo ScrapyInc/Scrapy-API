@@ -12,13 +12,11 @@ import type { SearchTraceConfigSnapshot } from './search/trace-types.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
-/** Present only when the mock payment flow is explicitly enabled outside production. */
 export interface SandboxPaymentConfig {
   enabled: true;
   serviceDatabaseUrl: string;
 }
 
-/** Cookie-session auth settings; every runtime config has them. */
 export interface AuthConfig {
   appOrigin: string;
   trustProxy: boolean | number;
@@ -28,12 +26,10 @@ export interface AuthConfig {
   googleOAuthFlowKey: Buffer;
 }
 
-/** Billing settings; every runtime config has them. */
 export interface BillingConfig {
   mockTopUpEnabled: boolean;
 }
 
-/** Per-environment Paddle credentials and price IDs. */
 export interface PaddleEnvConfig {
   apiKey: string;
   clientToken: string;
@@ -42,29 +38,18 @@ export interface PaddleEnvConfig {
   proPriceId: string;
 }
 
-/** Paddle checkout and subscription configuration. */
 export interface PaddleConfig {
-  /** 'sandbox' | 'live' | undefined — when unset, Paddle checkout is disabled. */
   checkoutEnvironment: 'sandbox' | 'live' | undefined;
-  /** Kill switch for subscription features. Defaults to true when checkoutEnvironment is set. */
   subscriptionsEnabled: boolean;
-  /** Sandbox environment credentials (required when checkoutEnvironment === 'sandbox' and subscriptionsEnabled). */
   sandbox?: PaddleEnvConfig;
-  /** Live environment credentials (required when checkoutEnvironment === 'live' and subscriptionsEnabled). */
   live?: PaddleEnvConfig;
 }
 
-/** Public developer playground admission limits and Turnstile verification settings. */
 export interface PlaygroundConfig {
-  /** False unless a Turnstile secret is configured or PLAYGROUND_ENABLED explicitly enables it. */
   enabled: boolean;
-  /** Server-side Turnstile secret; absent when verification is not configured. */
   turnstileSecretKey?: string;
-  /** Global playground requests admitted per minute across all visitors. */
   globalRequestsPerMinute: number;
-  /** Playground requests admitted per minute for one client IP. */
   ipRequestsPerMinute: number;
-  /** Successful playground searches admitted per client IP per UTC day. */
   ipRequestsPerDay: number;
 }
 
@@ -124,7 +109,6 @@ const GITHUB_SETTINGS = [
 ] as const;
 
 const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error', 'fatal'];
-/** Cloudflare's documented always-pass, always-block, and forced-challenge dummy secrets. */
 const DUMMY_TURNSTILE_SECRET = /^[123]x0+AA$/;
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 10,
@@ -141,13 +125,9 @@ export const DEFAULT_RRF_K = 60;
 export const DEFAULT_EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
 
-/** Embedding + Zilliz settings carried by StartupConfig once vector search is active. */
 export interface SemanticSearchSettings {
-  /** Gemini embedding model slug, e.g. gemini-embedding-2. */
   embeddingModel: string;
-  /** Gemini API key dedicated to query embeddings. */
   embeddingApiKey: string;
-  /** Gemini REST base URL; trailing slashes stripped. */
   embeddingBaseUrl: string;
   dimensions: number;
   zillizUri: string;
@@ -432,8 +412,6 @@ function readSandboxPayments(
   }
   if (enabled === 'false') return undefined;
 
-  // A production deployment must never expose the mock route or discovery header,
-  // even if a test key and sandbox URL are present.
   if (production) {
     invalid.push('PAYMENT_SANDBOX_ENABLED');
     return undefined;
@@ -605,10 +583,6 @@ const CONSOLE_MOCK_TOPUP_ELIGIBLE_ENVS: ReadonlySet<string> = new Set([
   'sandbox',
 ]);
 
-/**
- * Returns whether the given deployment environment is eligible for console mock
- * top-ups. Live production is always blocked, even if an enable flag is set.
- */
 export function isConsoleMockTopUpEnvironmentEligible(
   logEnv: string,
   sandboxPaymentsEnabled = false,
@@ -623,11 +597,6 @@ export function isConsoleMockTopUpEnvironmentEligible(
   return CONSOLE_MOCK_TOPUP_ELIGIBLE_ENVS.has(normalized);
 }
 
-/**
- * Single source of truth for console mock top-up availability, shared by
- * GET /v1/billing/packs and POST /v1/billing/credits/mock-topup so advertised
- * availability always matches backend enforcement.
- */
 export function isConsoleMockTopUpAvailable(
   config: Pick<AppConfig, 'logEnv' | 'billing' | 'sandboxPayments'>,
 ): boolean {
@@ -653,11 +622,6 @@ function readBillingConfig(
   };
 }
 
-/**
- * Parses BILLING_MOCK_TOPUP_ENABLED. Explicit enablement is required: unset
- * defaults to false; 'true' and '1' enable it; 'false' and '0' disable it; any
- * other value records an invalid env key.
- */
 export function isMockTopUpEnabled(value: string | undefined, invalid?: string[]): boolean {
   if (value === undefined) return false;
   if (value === 'true' || value === '1') return true;
@@ -677,14 +641,12 @@ function readPaddleConfig(env: Env, missing: string[], invalid: string[]): Paddl
   let sandbox: PaddleEnvConfig | undefined;
   let live: PaddleEnvConfig | undefined;
 
-  // Read credentials for the active checkout environment only
   if (checkoutEnvironment === 'sandbox') {
     sandbox = readPaddleEnvConfig(env, 'sandbox', missing, invalid);
   } else if (checkoutEnvironment === 'live') {
     live = readPaddleEnvConfig(env, 'live', missing, invalid);
   }
 
-  // Validate active environment has full credentials when subscriptions are enabled
   if (subscriptionsEnabled && checkoutEnvironment !== undefined) {
     const activeConfig = checkoutEnvironment === 'sandbox' ? sandbox : live;
     if (!activeConfig) {
@@ -727,7 +689,6 @@ function readPaddleEnvConfig(
     if (!present(env[name])) missing.push(name);
   }
 
-  // If any are missing, don't validate values (missing will be reported)
   const varSet = new Set<string>(vars);
   if (missing.some((m) => varSet.has(m))) return undefined;
 
@@ -764,7 +725,6 @@ function readSubscriptionsEnabled(
   checkoutEnvironment: 'sandbox' | 'live' | undefined,
   invalid: string[],
 ): boolean {
-  // Default: enabled when checkout environment is set, disabled when unset
   const defaultValue = checkoutEnvironment !== undefined;
   if (value === undefined) return defaultValue;
   const trimmed = value.trim();
@@ -785,8 +745,6 @@ function readPlaygroundConfig(
   invalid: string[],
 ): PlaygroundConfig {
   const secret = readPlaygroundSecret(env.PLAYGROUND_TURNSTILE_SECRET_KEY);
-  // Cloudflare's dummy keys must never verify public traffic. They stay usable
-  // outside production so local and automated tests can exercise the flow.
   if (production && secret !== undefined && DUMMY_TURNSTILE_SECRET.test(secret)) {
     invalid.push('PLAYGROUND_TURNSTILE_SECRET_KEY');
   }

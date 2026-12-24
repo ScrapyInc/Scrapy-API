@@ -10,7 +10,6 @@ function toPackResponse(pack: CreditPack) {
   };
 }
 
-/** Registers the public credit-packs catalog endpoint. */
 export function registerPacks(app: FastifyInstance, mockTopUpEnabled: boolean): void {
   app.get('/v1/billing/packs', async (_request, reply) => {
     return reply.send({

@@ -82,7 +82,6 @@ export function projectPaddleEntitlement(
   } else if (snapshot.status === 'past_due' || snapshot.status === 'canceled') {
     paidTier = payment?.tierId ?? null;
     accessUntil = payment?.period.endsAt ?? null;
-    // The schema records paid periods only with a real payment ID. Retain earlier verified access as well.
     if ((prior?.tierId === 'paid_starter' || prior?.tierId === 'paid_pro') && prior.accessUntil
       && (!accessUntil || prior.accessUntil > accessUntil)) {
       paidTier = prior.tierId;

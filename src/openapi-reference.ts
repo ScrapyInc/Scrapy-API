@@ -1,10 +1,3 @@
-/**
- * Renders ENDPOINTS.md from the OpenAPI document returned by openApiDocument().
- *
- * The output is deterministic: operations and component sections are sorted,
- * schema objects use sorted keys, line endings are LF, and no timestamps are
- * emitted. Running the generator twice produces byte-for-byte identical text.
- */
 
 type JsonObject = Record<string, unknown>;
 
@@ -25,11 +18,6 @@ interface EnvironmentNote {
   requiredPhrases: string[];
 }
 
-/**
- * Operations whose availability depends on the deployment environment. The
- * phrases are asserted against the OpenAPI description so the rendered note
- * cannot drift from the contract it summarizes.
- */
 const environmentNotes: Record<string, EnvironmentNote> = {
   listBillingPacks: {
     note: 'All environments. `mock_topup_enabled` reports whether console mock top-up is allowed in the current environment.',
@@ -94,11 +82,6 @@ export function renderEndpointReference(document: JsonObject): string {
   return joinLines(lines);
 }
 
-/**
- * Lists every method and path pair published by the OpenAPI document. Both the
- * generator and the coverage test use this function so they agree on what an
- * operation is.
- */
 export function documentedOpenApiOperations(document: JsonObject): DocumentedOperation[] {
   const entries: DocumentedOperation[] = [];
   const paths = asJsonObject(document.paths);

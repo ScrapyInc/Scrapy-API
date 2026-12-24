@@ -6,12 +6,6 @@ import { HttpError } from './errors.ts';
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'] as const;
 const VITE_DEV_PORT = '5173';
 
-/**
- * The configured origin always matches exactly. A loopback development origin
- * additionally accepts the other loopback spellings on the same Vite port, so
- * `localhost`, `127.0.0.1`, and `[::1]` behave identically in development.
- * Production origins are HTTPS and never reach this branch.
- */
 export function allowedOrigins(appOrigin: string): string[] {
   const origins = new Set([appOrigin]);
   let url: URL;
@@ -32,10 +26,6 @@ export function allowedOrigins(appOrigin: string): string[] {
   return [...origins];
 }
 
-/**
- * `Origin` must be exactly scheme + host + port. Paths, trailing slashes,
- * credentials, queries, fragments, and `null` are rejected.
- */
 export function normalizeOrigin(value: string | undefined): string | null {
   if (typeof value !== 'string' || value.length === 0) return null;
   let url: URL;

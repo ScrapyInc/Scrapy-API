@@ -1,9 +1,3 @@
-/**
- * Adopted from Neuton-Back `src/lib/supermarket/prices.ts` on 2026-10-31.
- * `normalizeQuery`, `tokenize`, and `scoreMatch` follow that source, including `Math.round`.
- * Geresh U+05F3, gershayim U+05F4, and dagesh U+05BC are stripped as separate code points.
- * A match is usable only when its score is strictly greater than `SEARCH_MIN_SCORE`.
- */
 export const SEARCH_MIN_SCORE = 2500;
 
 export function normalizeQuery(q: string): string {

@@ -47,7 +47,6 @@ interface CommonAppOptions {
   readyCheck?: () => Promise<boolean>;
   serviceStore?: ServiceStore;
   servicePool?: pg.Pool;
-  /** Dedicated sandbox database; the mock route is only registered with this pool. */
   sandboxServicePool?: pg.Pool;
   redis?: RedisInstance;
   refresh?: Omit<RefreshDeps, 'config' | 'logger' | 'rateLimit' | 'now'> & {
@@ -83,8 +82,6 @@ declare module 'fastify' {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { logger } = options;
   const now = options.now ?? (() => new Date());
-  // The app config is the single source of truth for the sandbox boundary;
-  // callers can't advertise mock payments by supplying metering deps directly.
   const meteringDeps: MeteringDeps | undefined = options.metering
     ? {
         ...options.metering,
@@ -109,7 +106,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     : undefined;
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
-    // TRUST_PROXY is only false/0/1 today; Fastify wants a boolean, not a hop count.
     trustProxy: Boolean(options.config.auth.trustProxy),
     requestTimeout: options.config.requestTimeoutMs,
     logger: false,

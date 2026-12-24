@@ -9,16 +9,9 @@ import { assertAllowedOrigin } from './request-origin.ts';
 import { assertSessionId } from './session-middleware.ts';
 
 export interface CsrfGuard {
-  /** Exact Origin check for every cookie-authenticated mutation. */
   origin: (request: FastifyRequest) => void;
-  /** Session proof bound to the raw session cookie. */
   sessionProof: (request: FastifyRequest) => void;
-  /** Context proof bound to a pre-auth context cookie. */
   contextProof: (request: FastifyRequest, contextSecret: string) => void;
-  /**
-   * Full authenticated-mutation order: session has already been resolved by
-   * the session guard, then origin, proof, JSON/content-type, session id.
-   */
   sessionMutation: (request: FastifyRequest) => void;
 }
 

@@ -19,7 +19,6 @@ export function contextCookieName(config: AuthConfig): string {
   return cookieNames(config.appOrigin).context;
 }
 
-/** Session `Expires` is the nearest of the idle and absolute deadlines. */
 export function sessionCookieExpiry(session: UserSession): Date {
   return new Date(
     Math.min(session.idleExpiresAt.getTime(), session.absoluteExpiresAt.getTime())

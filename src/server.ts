@@ -49,9 +49,6 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<void>
     }
   }
 
-  // In sandbox mode all credit state — including auth, metering, and top-ups —
-  // lives in the dedicated sandbox database. The production pool is validated
-  // at startup but is never used for sandbox credits.
   const activeServicePool = sandboxPool ?? servicePool;
   const meteringDeps: MeteringDeps = {
     servicePool: activeServicePool,

@@ -45,7 +45,6 @@ export function registerSessionRenewRoute(
         if (secret === null) {
           throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
         }
-        // Re-set the cookie only when the row actually moved.
         appendSetCookie(reply, sessionCookie(deps.config, secret, renewed.session));
       }
 

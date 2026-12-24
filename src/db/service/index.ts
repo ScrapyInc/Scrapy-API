@@ -5,10 +5,7 @@ import type { ServiceReader, ServiceStore } from './types.ts';
 import { PgServiceStore } from './store.ts';
 
 export function createServiceReader(_pool: pg.Pool): ServiceReader {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const _ = _pool;
-  // The reader is created per-transaction in withSnapshot, so we don't create it here
-  // This function is kept for API consistency
   throw new Error('Use store.withSnapshot(reader => ...) instead');
 }
 

@@ -122,7 +122,6 @@ function normalizeDowngrade(
     || tierId !== 'paid_starter' || subscription.custom_data?.[PADDLE_DOWNGRADE_REFERENCE] !== downgrade.id) {
     return null;
   }
-  // Paddle changes the price immediately with do_not_bill. The local boundary preserves the paid Pro period.
   const nextBilledAt = subscription.next_billed_at == null ? null : parseTimestamp(subscription.next_billed_at);
   const periodEnd = subscription.current_billing_period?.ends_at;
   const boundary = nextBilledAt ?? (periodEnd == null ? null : parseTimestamp(periodEnd));

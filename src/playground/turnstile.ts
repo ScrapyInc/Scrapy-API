@@ -12,7 +12,6 @@ export type TurnstileConfig = Pick<AppConfig, 'logEnv' | 'auth' | 'playground'>;
 export interface TurnstileVerificationInput {
   token: string;
   remoteIp: string;
-  /** Server-generated UUID; a fresh UUID is generated when omitted or invalid. */
   idempotencyKey?: string;
 }
 
@@ -72,7 +71,6 @@ async function requestSiteverify(
     const body: unknown = await response.json();
     return { kind: 'body', body };
   } catch (error) {
-    // A body read rejected by our own deadline is a timeout, not malformed JSON.
     if (signal.aborted) throw error;
     return { kind: 'unusable' };
   }
@@ -116,11 +114,6 @@ function interpretSiteverifyBody(
   return { status: 'verified' };
 }
 
-/**
- * Creates a fail-closed Cloudflare Turnstile verifier. The server-side secret,
- * client IP, and token are sent only in the Siteverify POST body; results never
- * echo provider responses or request credentials, so callers can log them safely.
- */
 export function createTurnstileVerifier(
   config: TurnstileConfig,
   options: TurnstileVerifierOptions = {},

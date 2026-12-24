@@ -228,11 +228,6 @@ export class PgReader implements ServiceReader {
     return result.rows.map((row) => camelizeRow(row) as unknown as BillingKeyUsage);
   }
 
-  /**
-   * Counts and pages in one statement so both share a single snapshot. The
-   * left join keeps the exact total visible when the offset lands past the
-   * last row, in which case the page columns come back null.
-   */
   async readBillingTransactionPage(
     userId: string,
     start: Date,

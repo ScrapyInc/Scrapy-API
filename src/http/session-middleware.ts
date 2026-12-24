@@ -16,9 +16,7 @@ export interface SessionResolver {
 }
 
 export interface SessionGuard {
-  /** Resolves a valid cookie or leaves `request.auth` null; never throws 401. */
   optional: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
-  /** Resolves a valid cookie or rejects with 401, clearing a stale cookie. */
   required: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 }
 
@@ -28,7 +26,6 @@ declare module 'fastify' {
   }
 }
 
-/** True when the request carried a cookie with this exact name, valid or not. */
 export function hasRequestCookie(request: FastifyRequest, name: string): boolean {
   const header = request.headers.cookie;
   if (typeof header !== 'string') return false;
@@ -39,10 +36,6 @@ export function hasRequestCookie(request: FastifyRequest, name: string): boolean
   });
 }
 
-/**
- * Session resolution for console routes. Bearer tokens are never consulted:
- * only the session cookie can populate `request.auth`.
- */
 export function createSessionGuard(deps: {
   resolver: SessionResolver;
   config: AuthConfig;
@@ -75,10 +68,6 @@ export function createSessionGuard(deps: {
   };
 }
 
-/**
- * `X-Session-Id` is binding, not identification: when present it must match
- * the resolved session. A missing header is fine.
- */
 export function assertSessionId(request: FastifyRequest): void {
   const expected = request.headers['x-session-id'];
   if (expected === undefined) return;
@@ -89,7 +78,6 @@ export function assertSessionId(request: FastifyRequest): void {
   }
 }
 
-/** Handlers behind the required guard can unwrap the resolved session. */
 export function requireRequestAuth(request: FastifyRequest): RequestAuth {
   if (request.auth === null) {
     throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');

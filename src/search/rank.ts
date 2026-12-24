@@ -1,10 +1,6 @@
 import { toSearchResult, type SearchResult } from './row-result.ts';
 import { acceptsScore, scoreMatch } from './score.ts';
 
-/**
- * A camelCase `public.products` row. Scoring fields are explicit; every other
- * column is carried through untouched so schema additions need no API change.
- */
 export interface StoredProduct {
   chainId: string;
   itemCode: string;

@@ -41,7 +41,6 @@ export function registerTransactions(app: FastifyInstance, deps: TransactionsRou
       }
 
       const now = deps.now ? deps.now() : new Date();
-      // History reuses the summary's window so counts and rows agree.
       const window = parseBillingWindow({ period: query.period, as_of: query.as_of }, now);
 
       const page = await deps.store.withSnapshot((reader) =>

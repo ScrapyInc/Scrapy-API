@@ -19,22 +19,11 @@ export interface BillingWindowQuery {
 
 export interface BillingWindow {
   period: BillingPeriod;
-  /** Server time that established the window, echoed to clients as ISO UTC. */
   asOf: Date;
-  /** Inclusive lower bound for every aggregate, count, and page query. */
   start: Date;
-  /** Exclusive upper bound for every aggregate, count, and page query. */
   end: Date;
 }
 
-/**
- * Resolves the UTC window shared by billing summary and history reads.
- *
- * Rolling periods cover exactly 30, 60, or 90 elapsed UTC days ending at
- * `as_of`. Year to date begins at midnight UTC on January 1 of the UTC year
- * containing `as_of`. Every query uses the inclusive `start` and exclusive
- * `end` bounds.
- */
 export function parseBillingWindow(query: BillingWindowQuery, now: Date): BillingWindow {
   const period = parseBillingPeriod(query.period);
   const asOf = parseAsOf(query.as_of, now);

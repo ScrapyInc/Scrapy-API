@@ -31,7 +31,6 @@ export interface CounterCheckConfig {
   now?: () => Date;
 }
 
-/** Credits charged for one successful request. */
 export function calculateCost(endpoint: string, tier: Tier): number {
   if (endpoint === '/v1/search' || endpoint === '/v1/chains' || endpoint.startsWith('/v1/refreshes')) {
     return tier.creditPerSearch;
@@ -39,7 +38,6 @@ export function calculateCost(endpoint: string, tier: Tier): number {
   return 0;
 }
 
-/** Next boundary at which the applicable window resets. */
 export function getResetAt(tier: Tier, date: Date = new Date()): Date {
   return tier.dailySearchCap !== null
     ? getNextDailyReset(date)
@@ -56,11 +54,6 @@ export function getTierCapRemaining(counters: CounterValues, tier: Tier): number
   return -1;
 }
 
-/**
- * A counter holds successful calls plus in-flight reservations. Because the
- * counter is incremented before this check, the cap is exceeded only above the
- * limit; failed requests return their reservation with `decrementCounters`.
- */
 export function isTierCapExceeded(
   dailyCount: number,
   monthlyCount: number,
@@ -88,7 +81,6 @@ export function isCreditSufficient(balance: number, cost: number): boolean {
   return balance >= cost;
 }
 
-/** Increments the counters first, then decides whether the attempt is admitted. */
 export async function checkAndIncrementCounters(config: CounterCheckConfig): Promise<CounterCheckResult> {
   const now = config.now?.() ?? new Date();
   const counters = await incrementCounters(config.redis, config.userId, config.tier, now);

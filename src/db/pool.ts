@@ -18,8 +18,6 @@ export function assertLocalTestDatabase(connectionString: string): void {
 export function createPool(connectionString: string, statementTimeoutMs: number, sslRootCert?: string): pg.Pool {
   const url = new URL(connectionString);
   if (!isLocalDatabase(connectionString)) {
-    // pg's URL SSL options replace the ssl object, so configure the CA and
-    // verification together in the URL rather than losing the CA to sslmode.
     url.searchParams.set('sslmode', 'verify-full');
     if (sslRootCert) url.searchParams.set('sslrootcert', sslRootCert);
   }
@@ -40,7 +38,6 @@ export function createServicePool(
 ): pg.Pool {
   const url = new URL(connectionString);
   if (!isLocalDatabase(connectionString)) {
-    // For remote databases, check if sslmode is already set in the URL
     if (!url.searchParams.has('sslmode')) {
       url.searchParams.set('sslmode', 'verify-full');
     }

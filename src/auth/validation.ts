@@ -18,7 +18,6 @@ function invalid(path: string, message: string): HttpError {
   return new HttpError(400, 'VALIDATION_ERROR', message, [{ path }]);
 }
 
-/** Trim + lowercase + a pragmatic `.email()` equivalent. */
 export function tryParseEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
@@ -36,7 +35,6 @@ export function parseEmail(value: unknown): string {
   return email;
 }
 
-/** Length is checked on the exact string; bytes are hashed without trimming. */
 export function parsePassword(
   value: unknown,
   min: number = PASSWORD_MIN,
@@ -83,7 +81,6 @@ export function parseRotateKeyBody(body: unknown, now: Date): Date | null | unde
   if (typeof value !== 'string' || !KEY_EXPIRY_TIMESTAMP.test(value)) {
     throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
   }
-  // Date can normalize an impossible day into the following month.
   const calendarDate = value.slice(0, 10);
   if (new Date(calendarDate).getUTCDate() !== Number(calendarDate.slice(8))) {
     throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
@@ -102,20 +99,14 @@ function parseOptionalText(value: unknown, field: string, maxCodePoints: number)
   return text;
 }
 
-/** Optional API key label: trimmed, at most 80 code points, blank stores as null. */
 export function parseKeyLabel(value: unknown): string | null {
   return parseOptionalText(value, 'label', KEY_LABEL_MAX);
 }
 
-/** Optional API key description: trimmed, at most 500 code points, blank stores as null. */
 export function parseKeyDescription(value: unknown): string | null {
   return parseOptionalText(value, 'description', KEY_DESCRIPTION_MAX);
 }
 
-/**
- * Partial update body for PATCH /v1/auth/keys/:id.
- * Accepts either or both of `label` and `description`; rejects empty bodies and unknown fields.
- */
 export function parseUpdateKeyMetadataBody(body: unknown): ApiKeyMetadataPatch {
   const record = strictBody(body, ['label', 'description']);
   const patch: ApiKeyMetadataPatch = {};

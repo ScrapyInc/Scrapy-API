@@ -170,7 +170,6 @@ export function createHybridSearch(options: HybridOptions) {
             },
           );
         }) : [];
-        // All rejections are observed, including siblings that fail after the response.
         let semanticBranch: Promise<VectorHit[][]>;
         if (semantic.length > 0) {
           semanticBranch = Promise.all(semantic).finally(() => {
@@ -367,7 +366,6 @@ function recordTiming(
   try {
     onTiming?.(event);
   } catch {
-    // Instrumentation must not change search results or error attribution.
   }
 }
 
