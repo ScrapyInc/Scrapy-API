@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env --experimental-strip-types src/server.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ./node_modules/typescript-7/bin/tsc --noEmit -p tsconfig.json",
     "lint": "biome check . && eslint --max-warnings 0 .",
     "deadcode": "knip",
     "check:all": "npm run lint && npm run typecheck && npm run deadcode",
@@ -17,7 +17,7 @@
     "test:contract": "node --test --test-concurrency=1 --experimental-strip-types \"test/contract/**/*.test.ts\"",
     "test:integration": "node --test --test-concurrency=1 --experimental-strip-types \"test/integration/**/*.test.ts\"",
     "test:migrate": "node --env-file-if-exists=.env --experimental-strip-types test/scripts/migrate-test-db.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node ./node_modules/typescript-7/bin/tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "worker:billing": "node --env-file-if-exists=.env --experimental-strip-types src/billing/paddle-worker.ts",
     "docs:endpoints": "node --experimental-strip-types scripts/generate-endpoints.ts",
@@ -47,6 +47,7 @@
     "knip": "6.57.0",
     "lefthook": "2.3.3",
     "typescript": "6.0.3",
+    "typescript-7": "npm:typescript@7.0.2",
     "typescript-eslint": "8.72.1"
   }
 }
