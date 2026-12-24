@@ -19,6 +19,10 @@ npm run build
 npm start
 ```
 
+`npm run lint:eslint` runs strict ESLint and rejects comments in JavaScript and TypeScript files under any `src/` directory. Source files cannot use inline ESLint directives. Lefthook checks staged files, and the `quality-js` CI job checks the repository. Run `npx lefthook install` to enable the local hook.
+
+ESLint uses TypeScript 6. `npm run typecheck` and `npm run build` explicitly use the TypeScript 7 compiler installed as `typescript-7`.
+
 `npm run dev` and `npm start` listen on `0.0.0.0` and `PORT` (default 3000). Both load a root `.env` when that file exists. A variable already set in the environment wins over the file. Tests do not load `.env`.
 
 This service owns no schema and has no migration command. It reads the scraper-owned `public.products` tables and never issues DDL. Integration tests apply a read-only copy of the scraper's migrations 001–005 from `test/fixtures/scraper-schema/` to a disposable PostgreSQL cluster under `Temp/pg-api`, and delete it when they finish. They refuse any URL whose database name does not start with `supermarket_api_test`.

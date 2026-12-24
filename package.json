@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env --experimental-strip-types src/server.ts",
     "typecheck": "node ./node_modules/typescript-7/bin/tsc --noEmit -p tsconfig.json",
-    "lint": "biome check . && eslint --max-warnings 0 .",
+    "lint": "biome check . && npm run lint:eslint",
+    "lint:eslint": "eslint --max-warnings 0",
     "deadcode": "knip",
     "check:all": "npm run lint && npm run typecheck && npm run deadcode",
     "test": "node --test --test-concurrency=1 --experimental-strip-types \"test/contract/**/*.test.ts\" && node --test --test-concurrency=1 --experimental-strip-types \"test/unit/**/*.test.ts\"",
