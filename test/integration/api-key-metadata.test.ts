@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import { csrfProof } from '../../src/auth/csrf.ts';
@@ -16,7 +17,19 @@ import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import {
+  must,
+  readError,
+  readJson,
+  readJsonObject,
+} from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
+
+const ApiKeyResponseSchema = z.object({
+  id: z.string(),
+  plaintext: z.string(),
+  expires_at: z.string().nullable(),
+});
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const schema = readFileSync(
@@ -60,7 +73,11 @@ after(async () => {
 async function columnDefinitions(): Promise<
   Array<{ column_name: string; is_nullable: string; data_type: string }>
 > {
-  const result = await pool.query(
+  const result = await pool.query<{
+    column_name: string;
+    is_nullable: string;
+    data_type: string;
+  }>(
     `SELECT column_name, is_nullable, data_type
      FROM information_schema.columns
      WHERE table_name = 'api_keys' AND column_name IN ('label', 'description')
@@ -147,12 +164,15 @@ test('reapplying the schema to a retained database adds the columns and keeps ex
   assert.equal((await columnDefinitions()).length, 2);
 
   const store = new PgServiceStore(pool, logger);
-  const retained = await store.withSnapshot(async (reader) =>
-    reader.findApiKeyByKeyId(`old${suffix}`),
+  const retained = must(
+    await store.withSnapshot(async (reader) =>
+      reader.findApiKeyByKeyId(`old${suffix}`),
+    ),
+    'expected retained key',
   );
-  assert.equal(retained?.keyHash, 'hash-retained');
-  assert.equal(retained?.label, null);
-  assert.equal(retained?.description, null);
+  assert.equal(retained.keyHash, 'hash-retained');
+  assert.equal(retained.label, null);
+  assert.equal(retained.description, null);
 });
 
 test('a failed replacement insert rolls back revocation and leaves the original row intact', async () => {
@@ -233,7 +253,7 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
   assert.equal(omitted.statusCode, 400);
   const choices = [null, '2027-01-01T00:00:00.000Z'];
   const blocker = await pool.connect();
-  let responses;
+  let responses: Awaited<ReturnType<typeof app.inject>>[];
   try {
     await blocker.query('BEGIN');
     await blocker.query('SELECT id FROM api_keys WHERE id = $1 FOR UPDATE', [
@@ -253,7 +273,7 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
            WHERE datname = current_database() AND wait_event_type = 'Lock'
              AND query LIKE 'SELECT%FROM api_keys%FOR UPDATE%'`,
         );
-        waiting = result.rows[0]!.waiting;
+        waiting = must(result.rows[0], 'expected waiting count').waiting;
         if (waiting < 2) await delay(20);
       }
       assert.equal(
@@ -274,22 +294,32 @@ test('concurrent rotation of an expired key creates one replacement and reveals 
     [201, 404],
   );
   const winner = responses.findIndex(({ statusCode }) => statusCode === 201);
-  const replacement = responses[winner]!.json();
+  const winnerResponse = must(responses[winner], 'expected winning response');
+  const replacement = readJson(winnerResponse, ApiKeyResponseSchema);
   assert.match(replacement.plaintext, /^sk_test_[a-z0-9]{8}_[A-Za-z0-9_-]+$/);
   assert.equal(replacement.expires_at, choices[winner]);
-  const loser = responses.find(({ statusCode }) => statusCode === 404)!.json();
-  assert.equal(loser.error.code, 'KEY_NOT_FOUND');
-  assert.equal(loser.plaintext, undefined);
+  const loserResponse = must(
+    responses.find(({ statusCode }) => statusCode === 404),
+    'expected losing response',
+  );
+  assert.equal(readError(loserResponse).error.code, 'KEY_NOT_FOUND');
+  assert.equal(readJsonObject(loserResponse).plaintext, undefined);
 
   const keys = await store.withSnapshot((reader) =>
     reader.findApiKeysByUserId(owner.id),
   );
   assert.equal(keys.length, 2);
-  const retired = keys.find(({ id }) => id === original.id)!;
+  const retired = must(
+    keys.find(({ id }) => id === original.id),
+    'expected retired key',
+  );
   assert.equal(retired.isActive, false);
   assert.ok(retired.revokedAt);
   assert.deepEqual(retired.expiresAt, NOW);
-  const issued = keys.find(({ id }) => id === replacement.id)!;
+  const issued = must(
+    keys.find(({ id }) => id === replacement.id),
+    'expected issued key',
+  );
   assert.equal(issued.keyType, original.keyType);
   assert.equal(issued.label, original.label);
   assert.equal(issued.description, original.description);

@@ -8,6 +8,7 @@ import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -90,11 +91,13 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     const now = new Date('2026-12-14T12:00:00.000Z');
     await store.touchApiKeyLastUsed(apiKey.id, now, 60_000);
 
-    const found = await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('keynull'),
+    const found = must(
+      await store.withSnapshot(async (reader) =>
+        reader.findApiKeyByKeyId('keynull'),
+      ),
+      'expected api key',
     );
-    assert.ok(found);
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('updates last_used_at when older than spacer', async () => {
@@ -122,11 +125,13 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     const now = new Date('2026-12-14T12:00:00.000Z'); // 2 hours later
     await store.touchApiKeyLastUsed(apiKey.id, now, 60_000); // 60 second spacer
 
-    const found = await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('keyold'),
+    const found = must(
+      await store.withSnapshot(async (reader) =>
+        reader.findApiKeyByKeyId('keyold'),
+      ),
+      'expected api key',
     );
-    assert.ok(found);
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('does NOT update last_used_at when within spacer (SQL guard)', async () => {
@@ -153,12 +158,14 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     const now = new Date('2026-12-14T12:00:30.000Z'); // 30 seconds later
     await store.touchApiKeyLastUsed(apiKey.id, now, 60_000); // 60 second spacer
 
-    const found = await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('keywithin'),
+    const found = must(
+      await store.withSnapshot(async (reader) =>
+        reader.findApiKeyByKeyId('keywithin'),
+      ),
+      'expected api key',
     );
-    assert.ok(found);
     // Should still be the original recent timestamp, not updated
-    assert.equal(found?.lastUsedAt?.toISOString(), recent.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), recent.toISOString());
   });
 
   test('updates last_used_at when exactly at spacer boundary', async () => {
@@ -185,12 +192,14 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     const now = new Date('2026-12-14T12:01:00.000Z'); // Exactly 60 seconds later
     await store.touchApiKeyLastUsed(apiKey.id, now, 60_000); // 60 second spacer
 
-    const found = await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('keyboundary'),
+    const found = must(
+      await store.withSnapshot(async (reader) =>
+        reader.findApiKeyByKeyId('keyboundary'),
+      ),
+      'expected api key',
     );
-    assert.ok(found);
     // Should be updated because now - last_used_at >= spacerMs
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('spacerMs === 0 updates every call', async () => {
