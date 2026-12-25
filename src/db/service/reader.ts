@@ -1,5 +1,20 @@
 import type pg from 'pg';
-import { camelizeRow } from '../rows.ts';
+import { z } from 'zod';
+
+import {
+  PgIntSchema,
+  PgNullableTimestampSchema,
+  PgTimestampSchema,
+  type UnknownPgRow,
+} from '../rows.ts';
+import {
+  asApiKey,
+  asCreditBalance,
+  asCreditTransaction,
+  asTier,
+  asUser,
+  decodeServiceRow,
+} from './row-decoders.ts';
 import {
   asResolvedSession,
   asUserSession,
@@ -24,52 +39,42 @@ import type {
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
 
-function asUser(row: Record<string, unknown>): User {
+const BillingPeriodTotalsRowSchema = z.object({
+  credits_used: PgIntSchema,
+  money_spent_cents: PgIntSchema,
+  has_unpriced_purchases: z.boolean(),
+});
+
+const BillingKeyUsageRowSchema = z.object({
+  id: z.string(),
+  key_id: z.string(),
+  label: z.string().nullable().optional(),
+  key_type: z.enum(['live', 'test']),
+  is_active: z.boolean(),
+  revoked_at: PgNullableTimestampSchema,
+  created_at: PgTimestampSchema,
+  last_used_at: PgNullableTimestampSchema,
+  calls_count: PgIntSchema,
+  credits_used: PgIntSchema,
+});
+
+const BillingTransactionTotalRowSchema = z.object({
+  total: PgIntSchema,
+});
+
+function asBillingKeyUsage(row: unknown): BillingKeyUsage {
+  const data = decodeServiceRow(BillingKeyUsageRowSchema, row);
   return {
-    id: row.id as string,
-    email: row.email as string,
-    tierId: (row.tier_id as string | undefined) ?? 'free',
-    passwordHash: row.password_hash as string | null,
-    securityVersion: Number(row.security_version),
-    googleLinkRevision: Number(row.google_link_revision),
-    fullName: row.full_name as string | null,
-    avatarUrl: row.avatar_url as string | null,
-    createdAt: new Date(row.created_at as string),
-    updatedAt: new Date(row.updated_at as string),
-  };
-}
-
-function asApiKey(row: Record<string, unknown>): ApiKey {
-  return camelizeRow(row) as unknown as ApiKey;
-}
-
-function asTier(row: Record<string, unknown>): Tier {
-  return camelizeRow(row) as unknown as Tier;
-}
-
-function asCreditBalance(row: Record<string, unknown>): CreditBalance {
-  return camelizeRow(row) as unknown as CreditBalance;
-}
-
-function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  const rawAmountCents = row.amount_cents;
-  const amountCents =
-    rawAmountCents === null || rawAmountCents === undefined
-      ? null
-      : Number(rawAmountCents);
-  const createdAt =
-    row.created_at instanceof Date
-      ? row.created_at
-      : new Date(row.created_at as string);
-  return {
-    id: row.id as string,
-    userId: row.user_id as string,
-    amount: Number(row.amount),
-    amountCents,
-    reason: row.reason as CreditTransactionReason,
-    referenceId: (row.reference_id as string | null | undefined) ?? null,
-    apiKeyId: row.api_key_id as string | null,
-    createdAt,
+    id: data.id,
+    keyId: data.key_id,
+    label: data.label ?? null,
+    keyType: data.key_type,
+    isActive: data.is_active,
+    revokedAt: data.revoked_at,
+    createdAt: data.created_at,
+    lastUsedAt: data.last_used_at,
+    callsCount: data.calls_count,
+    creditsUsed: data.credits_used,
   };
 }
 
@@ -81,7 +86,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findUserById(id: string): Promise<User | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT ${USER_COLUMNS} FROM users WHERE id = $1`,
       [id],
     );
@@ -89,7 +94,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findUserByEmail(email: string): Promise<User | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
       [email],
     );
@@ -97,7 +102,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findApiKeyByKeyId(keyId: string): Promise<ApiKey | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE key_id = $1`,
       [keyId],
@@ -106,7 +111,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findApiKeysByUserId(userId: string): Promise<ApiKey[]> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at
        FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC`,
       [userId],
@@ -115,7 +120,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findAllTiers(): Promise<Tier[]> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, monthly_price_cents, created_at
        FROM tiers
        ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'paid_starter' THEN 2 WHEN 'paid_pro' THEN 3 ELSE 4 END, id`,
@@ -124,7 +129,7 @@ export class PgReader implements ServiceReader {
   }
 
   async findTierById(id: string): Promise<Tier | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT id, name, daily_search_cap, monthly_search_cap, credit_per_search, monthly_price_cents, created_at
        FROM tiers WHERE id = $1`,
       [id],
@@ -139,7 +144,7 @@ export class PgReader implements ServiceReader {
   }
 
   async getCreditBalance(userId: string): Promise<CreditBalance | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT user_id, balance, updated_at FROM credit_balances WHERE user_id = $1`,
       [userId],
     );
@@ -147,7 +152,7 @@ export class PgReader implements ServiceReader {
   }
 
   async createCreditBalance(userId: string): Promise<CreditBalance> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `INSERT INTO credit_balances (user_id, balance, updated_at)
        VALUES ($1, 0, now())
        ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id
@@ -164,7 +169,7 @@ export class PgReader implements ServiceReader {
     referenceId: string | null,
     amountCents: number | null = null,
   ): Promise<CreditTransaction> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
@@ -185,7 +190,7 @@ export class PgReader implements ServiceReader {
     limit: number,
     offset: number,
   ): Promise<CreditTransaction[]> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
        FROM credit_transactions WHERE user_id = $1
        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
@@ -199,7 +204,7 @@ export class PgReader implements ServiceReader {
     start: Date,
     end: Date,
   ): Promise<BillingPeriodTotals> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT
          COALESCE(SUM(ABS(amount)) FILTER (WHERE reason = 'api_call'), 0) AS credits_used,
          COALESCE(SUM(amount_cents) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), 0) AS money_spent_cents,
@@ -208,11 +213,11 @@ export class PgReader implements ServiceReader {
        WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
       [userId, start, end],
     );
-    const row = result.rows[0] as Record<string, unknown>;
+    const data = decodeServiceRow(BillingPeriodTotalsRowSchema, result.rows[0]);
     return {
-      creditsUsed: Number(row.credits_used),
-      moneySpentCents: Number(row.money_spent_cents),
-      hasUnpricedPurchases: row.has_unpriced_purchases === true,
+      creditsUsed: data.credits_used,
+      moneySpentCents: data.money_spent_cents,
+      hasUnpricedPurchases: data.has_unpriced_purchases,
     };
   }
 
@@ -221,7 +226,7 @@ export class PgReader implements ServiceReader {
     start: Date,
     end: Date,
   ): Promise<BillingKeyUsage[]> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT k.id, k.key_id, k.label, k.key_type, k.is_active, k.revoked_at, k.created_at,
               k.last_used_at, COALESCE(usage.calls_count, 0)::int AS calls_count,
               COALESCE(usage.credits_used, 0)::int AS credits_used
@@ -237,9 +242,7 @@ export class PgReader implements ServiceReader {
        ORDER BY k.created_at DESC, k.id DESC`,
       [userId, start, end],
     );
-    return result.rows.map(
-      (row) => camelizeRow(row) as unknown as BillingKeyUsage,
-    );
+    return result.rows.map(asBillingKeyUsage);
   }
 
   async readBillingTransactionPage(
@@ -249,7 +252,7 @@ export class PgReader implements ServiceReader {
     limit: number,
     offset: number,
   ): Promise<BillingTransactionPage> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `WITH filtered AS (
          SELECT id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at
          FROM credit_transactions
@@ -269,9 +272,12 @@ export class PgReader implements ServiceReader {
        ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST`,
       [userId, start, end, limit, offset],
     );
-    const rows = result.rows as Array<Record<string, unknown>>;
-    const total = Number(rows[0]?.total ?? 0);
-    const transactions = rows
+    const firstRow = result.rows[0];
+    const total =
+      firstRow === undefined
+        ? 0
+        : decodeServiceRow(BillingTransactionTotalRowSchema, firstRow).total;
+    const transactions = result.rows
       .filter((row) => row.id !== null && row.id !== undefined)
       .map(asCreditTransaction);
     return { total, transactions };
@@ -281,7 +287,7 @@ export class PgReader implements ServiceReader {
     secretDigest: string,
     now: Date,
   ): Promise<ResolvedSession | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}, ${RESOLVED_SESSION_USER_COLUMNS}
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
@@ -300,7 +306,7 @@ export class PgReader implements ServiceReader {
     id: string,
     userId: string,
   ): Promise<UserSession | null> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}
        FROM user_sessions s
        WHERE s.id = $1 AND s.user_id = $2`,
@@ -313,7 +319,7 @@ export class PgReader implements ServiceReader {
     userId: string,
     now: Date,
   ): Promise<UserSession[]> {
-    const result = await this.client.query(
+    const result = await this.client.query<UnknownPgRow>(
       `SELECT ${SESSION_COLUMNS_QUALIFIED}
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id

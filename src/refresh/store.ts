@@ -53,11 +53,7 @@ export interface RefreshStore {
     chains: readonly ChainId[],
   ): Promise<AdmittedRun | { conflicts: ActiveConflict[] }>;
   recordDispatch(runId: string, outcome: DispatchOutcome): Promise<void>;
-  getRun(
-    runId: string,
-    now: Date,
-    staleAfterHours: number,
-  ): Promise<RunStatus | null>;
+  getRun(runId: string): Promise<RunStatus | null>;
   listChains(now: Date, staleAfterHours: number): Promise<ChainStatusRow[]>;
 }
 
@@ -192,11 +188,7 @@ export class PgRefreshStore implements RefreshStore {
     }
   }
 
-  async getRun(
-    runId: string,
-    now: Date,
-    staleAfterHours: number,
-  ): Promise<RunStatus | null> {
+  async getRun(runId: string): Promise<RunStatus | null> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -231,8 +223,6 @@ export class PgRefreshStore implements RefreshStore {
         [runId],
       );
       await client.query('COMMIT');
-      void now;
-      void staleAfterHours;
       return {
         runId: row.id,
         origin: row.origin,
