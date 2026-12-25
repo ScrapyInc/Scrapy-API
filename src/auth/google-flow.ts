@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import type {
   GoogleAttemptBinding,
   GoogleClaimBinding,
@@ -6,7 +8,10 @@ import type {
 } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
-import type { GoogleAttemptService } from './google-attempts.ts';
+import type {
+  ClaimedGoogleAttemptResult,
+  GoogleAttemptService,
+} from './google-attempts.ts';
 import type { GoogleOidcClient } from './google-oidc.ts';
 import {
   deviceLabelForUserAgent,
@@ -17,7 +22,9 @@ import {
 } from './session.ts';
 import type { GoogleFlowPurpose } from './validation.ts';
 
-export type GoogleCallbackNotice = 'canceled' | 'retry' | 'unavailable';
+type GoogleCallbackNotice = 'canceled' | 'retry' | 'unavailable';
+
+const RawCallbackQuerySchema = z.looseObject({});
 
 export interface GoogleStartResult {
   authorizationUrl: string;
@@ -109,12 +116,10 @@ export class GoogleFlowService {
     purpose: GoogleFlowPurpose;
     rawQuery: unknown;
   }): Promise<GoogleCallbackResult> {
-    const query =
-      params.rawQuery !== null &&
-      typeof params.rawQuery === 'object' &&
-      !Array.isArray(params.rawQuery)
-        ? (params.rawQuery as Record<string, unknown>)
-        : {};
+    const parsedQuery = RawCallbackQuerySchema.safeParse(params.rawQuery);
+    const query: { [key: string]: unknown } = parsedQuery.success
+      ? parsedQuery.data
+      : {};
     const state = typeof query.state === 'string' ? query.state : '';
 
     if (params.binding === null || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
@@ -128,35 +133,69 @@ export class GoogleFlowService {
       };
     }
 
-    let claimed;
+    const claimOutcome = await this.claimCallbackAttempt(
+      state,
+      params.binding,
+      params.purpose,
+    );
+    if ('location' in claimOutcome) {
+      return claimOutcome;
+    }
+
+    return this.finishCallback(
+      params.binding,
+      params.purpose,
+      claimOutcome,
+      query,
+    );
+  }
+
+  private async claimCallbackAttempt(
+    state: string,
+    binding: GoogleClaimBinding,
+    purpose: GoogleFlowPurpose,
+  ): Promise<
+    | Extract<ClaimedGoogleAttemptResult, { outcome: 'claimed' }>
+    | GoogleCallbackResult
+  > {
+    let claimed: ClaimedGoogleAttemptResult;
     try {
-      claimed = await this.attempts.claimAttempt(state, params.binding);
+      claimed = await this.attempts.claimAttempt(state, binding);
     } catch (error) {
       const notice = isServerError(error) ? 'unavailable' : 'retry';
       this.logger.info('auth.google_callback_failed', {
-        purpose: params.purpose,
+        purpose,
         outcome: notice,
       });
       return {
         outcome: notice,
-        location: failureLocation(params.purpose, notice),
+        location: failureLocation(purpose, notice),
       };
     }
 
     if (claimed.outcome !== 'claimed') {
       this.logger.info('auth.google_callback_rejected', {
-        purpose: params.purpose,
+        purpose,
         outcome: 'retry',
       });
       return {
         outcome: 'retry',
-        location: failureLocation(params.purpose, 'retry'),
+        location: failureLocation(purpose, 'retry'),
         ...(claimed.outcome === 'session_invalid'
           ? { clearStaleSession: true }
           : {}),
       };
     }
 
+    return claimed;
+  }
+
+  private async finishCallback(
+    binding: GoogleClaimBinding,
+    purpose: GoogleFlowPurpose,
+    claimed: Extract<ClaimedGoogleAttemptResult, { outcome: 'claimed' }>,
+    query: { [key: string]: unknown },
+  ): Promise<GoogleCallbackResult> {
     const rawError = query.error;
     const rawCode = query.code;
     const hasValidCode =
@@ -173,12 +212,12 @@ export class GoogleFlowService {
           ? 'canceled'
           : 'retry';
       this.logger.info('auth.google_callback_aborted', {
-        purpose: params.purpose,
+        purpose,
         outcome: notice,
       });
       return {
         outcome: notice,
-        location: failureLocation(params.purpose, notice),
+        location: failureLocation(purpose, notice),
       };
     }
 
@@ -192,7 +231,7 @@ export class GoogleFlowService {
       const published = await this.attempts.publishCompletion({
         stateDigest: claimed.stateDigest,
         identity,
-        observeLink: params.binding.kind === 'sign_in',
+        observeLink: binding.kind === 'sign_in',
       });
       if (published === null) {
         await this.attempts
@@ -200,22 +239,22 @@ export class GoogleFlowService {
           .catch(() => undefined);
         return {
           outcome: 'retry',
-          location: failureLocation(params.purpose, 'retry'),
+          location: failureLocation(purpose, 'retry'),
         };
       }
 
       this.logger.info('auth.google_callback_completed', {
-        purpose: params.purpose,
-        ...(params.binding.kind === 'link'
+        purpose,
+        ...(binding.kind === 'link'
           ? {
-              userId: params.binding.userId,
-              sessionId: params.binding.sessionId,
+              userId: binding.userId,
+              sessionId: binding.sessionId,
             }
           : {}),
       });
       return {
         outcome: 'completed',
-        location: successLocation(params.purpose, published.completionId),
+        location: successLocation(purpose, published.completionId),
       };
     } catch (error) {
       await this.attempts
@@ -223,12 +262,12 @@ export class GoogleFlowService {
         .catch(() => undefined);
       const notice = isServerError(error) ? 'unavailable' : 'retry';
       this.logger.info('auth.google_callback_failed', {
-        purpose: params.purpose,
+        purpose,
         outcome: notice,
       });
       return {
         outcome: notice,
-        location: failureLocation(params.purpose, notice),
+        location: failureLocation(purpose, notice),
       };
     }
   }
@@ -351,7 +390,7 @@ export class GoogleFlowService {
     sessionId: string;
     securityVersion: number;
   }): Promise<void> {
-    let result;
+    let result: Awaited<ReturnType<ServiceStore['unlinkGoogle']>>;
     try {
       result = await this.store.unlinkGoogle({
         userId: params.userId,

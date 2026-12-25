@@ -22,7 +22,6 @@ import {
 
 export const GOOGLE_ATTEMPT_TTL_MS = 5 * 60 * 1000;
 export const GOOGLE_COMPLETION_TTL_MS = 60 * 1000;
-export const MAX_OUTSTANDING_GOOGLE_ATTEMPTS = 3;
 
 const GCM_IV_BYTES = 12;
 const GCM_TAG_BYTES = 16;

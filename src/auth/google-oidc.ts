@@ -8,19 +8,26 @@ import {
   jwtVerify,
 } from 'jose';
 
+import { z } from 'zod';
+
 import type { AuthConfig } from '../config.ts';
 import { HttpError } from '../http/errors.ts';
 
 export const GOOGLE_AUTH_ENDPOINT =
   'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
-export const GOOGLE_JWKS_URI = 'https://www.googleapis.com/oauth2/v3/certs';
+const GOOGLE_JWKS_URI = 'https://www.googleapis.com/oauth2/v3/certs';
 export const GOOGLE_CANONICAL_ISSUER = 'https://accounts.google.com' as const;
-export const GOOGLE_ISSUERS = [
+const GOOGLE_ISSUERS = [
   GOOGLE_CANONICAL_ISSUER,
   'accounts.google.com',
 ] as const;
-export const GOOGLE_TOKEN_TIMEOUT_MS = 5_000;
+const GOOGLE_TOKEN_TIMEOUT_MS = 5_000;
+
+const TokenPayloadSchema = z.looseObject({
+  error: z.string().optional(),
+  id_token: z.string().optional(),
+});
 
 export interface GoogleIdentity {
   issuer: typeof GOOGLE_CANONICAL_ISSUER;
@@ -171,27 +178,15 @@ function normalizeEmailClaim(value: unknown): string | undefined {
 }
 
 function readTokenErrorCode(payload: unknown): string | undefined {
-  if (
-    payload === null ||
-    typeof payload !== 'object' ||
-    Array.isArray(payload)
-  ) {
-    return undefined;
-  }
-  const error = (payload as Record<string, unknown>).error;
-  return typeof error === 'string' ? error : undefined;
+  const parsed = TokenPayloadSchema.safeParse(payload);
+  return parsed.success ? parsed.data.error : undefined;
 }
 
 function readIdToken(payload: unknown): string | undefined {
-  if (
-    payload === null ||
-    typeof payload !== 'object' ||
-    Array.isArray(payload)
-  ) {
-    return undefined;
-  }
-  const idToken = (payload as Record<string, unknown>).id_token;
-  if (typeof idToken !== 'string' || idToken.trim().length === 0) {
+  const parsed = TokenPayloadSchema.safeParse(payload);
+  if (!parsed.success) return undefined;
+  const idToken = parsed.data.id_token;
+  if (idToken === undefined || idToken.trim().length === 0) {
     return undefined;
   }
   return idToken;
