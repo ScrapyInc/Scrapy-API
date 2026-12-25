@@ -174,10 +174,8 @@ test('signup normalizes email, hashes Argon2id, and issues a password session', 
     false,
   );
   assert.equal(store.sessions.length, 1);
-  assert.equal(
-    must(store.sessions[0], 'expected session').session.signInMethod,
-    'password',
-  );
+  const firstSession = must(store.sessions[0], 'expected session');
+  assert.equal(firstSession.session.signInMethod, 'password');
   assert.equal(store.contexts.size, 0);
 
   const cookies = headerText(response.headers['set-cookie']);
@@ -197,10 +195,8 @@ test('signup normalizes email, hashes Argon2id, and issues a password session', 
     },
   });
   assert.equal(enrolled.statusCode, 200);
-  assert.equal(
-    readJson(enrolled, SignUpUserSchema).user.email,
-    'user@example.com',
-  );
+  const enrolledEmail = readJson(enrolled, SignUpUserSchema).user.email;
+  assert.equal(enrolledEmail, 'user@example.com');
 
   await app.close();
 });
@@ -222,10 +218,8 @@ test('a duplicate email is 409 CONFLICT and creates no second session', async ()
   });
   assert.equal(duplicate.statusCode, 409);
   assert.equal(readError(duplicate).error.code, 'CONFLICT');
-  assert.equal(
-    readError(duplicate).error.message,
-    'Email is already registered',
-  );
+  const duplicateMessage = readError(duplicate).error.message;
+  assert.equal(duplicateMessage, 'Email is already registered');
   assert.equal(duplicate.headers['set-cookie'], undefined);
   assert.equal(store.users.length, 1);
   assert.equal(store.sessions.length, 1);
@@ -476,10 +470,8 @@ test('signup while authenticated uses the session proof and keeps the old sessio
     { email: 'second@example.com', password: PASSWORD },
   );
   assert.equal(second.statusCode, 201);
-  assert.equal(
-    readJson(second, SignUpUserSchema).user.email,
-    'second@example.com',
-  );
+  const secondEmail = readJson(second, SignUpUserSchema).user.email;
+  assert.equal(secondEmail, 'second@example.com');
   assert.equal(store.users.length, 2);
   assert.equal(store.sessions.length, 2);
 
@@ -489,10 +481,8 @@ test('signup while authenticated uses the session proof and keeps the old sessio
     headers: { cookie: sessionCookie },
   });
   assert.equal(oldSession.statusCode, 200);
-  assert.equal(
-    readJson(oldSession, SignUpUserSchema).user.email,
-    'first@example.com',
-  );
+  const oldEmail = readJson(oldSession, SignUpUserSchema).user.email;
+  assert.equal(oldEmail, 'first@example.com');
 
   await app.close();
 });

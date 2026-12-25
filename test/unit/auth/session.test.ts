@@ -178,7 +178,8 @@ test('issue generates a secret and persists only its digest with the session pol
   });
 
   assert.equal(issued.secret.length, 43);
-  const captured = must(state.captured, 'expected captured session');
+  const captured = state.captured;
+  assert.ok(captured);
   assert.equal(captured.secretDigest, digestSessionSecret(issued.secret));
   assert.notEqual(captured.secretDigest, issued.secret);
   assert.equal(captured.securityVersion, 4);

@@ -199,10 +199,8 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
       [session.userId],
     );
     assert.equal(balance.rows.length, 1);
-    assert.equal(
-      Number(must(balance.rows[0], 'expected balance row').balance),
-      10000,
-    );
+    const firstBalanceRow = must(balance.rows[0], 'expected balance row');
+    assert.equal(Number(firstBalanceRow.balance), 10000);
 
     let transactions = await servicePool.query<{
       amount: string;
@@ -243,10 +241,8 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId],
     );
-    assert.equal(
-      Number(must(balance.rows[0], 'expected balance row').balance),
-      10000,
-    );
+    const replayBalanceRow = must(balance.rows[0], 'expected balance row');
+    assert.equal(Number(replayBalanceRow.balance), 10000);
 
     transactions = await servicePool.query<{
       amount: string;
@@ -278,10 +274,8 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId],
     );
-    assert.equal(
-      Number(must(balance.rows[0], 'expected balance row').balance),
-      65000,
-    );
+    const finalBalanceRow = must(balance.rows[0], 'expected balance row');
+    assert.equal(Number(finalBalanceRow.balance), 65000);
 
     transactions = await servicePool.query<{
       amount: string;

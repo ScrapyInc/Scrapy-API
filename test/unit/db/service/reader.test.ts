@@ -248,7 +248,8 @@ test('PgReader.findUserByEmail finds user by email', async () => {
   });
 
   const reader = new PgReader(mockClient);
-  const user = must(await reader.findUserByEmail('test@example.com'), 'user');
+  const user = await reader.findUserByEmail('test@example.com');
+  assert.ok(user);
 
   assert.equal(user.id, userId);
   assert.equal(user.email, 'test@example.com');
@@ -279,7 +280,8 @@ test('PgReader.findUserById finds user by id', async () => {
   });
 
   const reader = new PgReader(mockClient);
-  const user = must(await reader.findUserById(userId), 'user');
+  const user = await reader.findUserById(userId);
+  assert.ok(user);
 
   assert.equal(user.id, userId);
   assert.equal(user.email, 'test@example.com');
@@ -311,7 +313,8 @@ test('PgReader.findApiKeyByKeyId finds api key by key_id', async () => {
   mockClient.apiKeysByKeyId.set(keyId, apiKey);
 
   const reader = new PgReader(mockClient);
-  const key = must(await reader.findApiKeyByKeyId(keyId), 'api key');
+  const key = await reader.findApiKeyByKeyId(keyId);
+  assert.ok(key);
 
   assert.equal(key.keyId, keyId);
   assert.equal(key.keyType, 'live');
@@ -360,14 +363,17 @@ test('PgReader.findApiKeysByUserId returns user keys ordered by created_at desc'
   const keys = await reader.findApiKeysByUserId(userId);
 
   assert.equal(keys.length, 2);
-  assert.equal(must(keys[0], 'first key').keyId, 'key2');
-  assert.equal(must(keys[1], 'second key').keyId, 'key1');
+  assert.ok(keys[0]);
+  assert.ok(keys[1]);
+  assert.equal(keys[0].keyId, 'key2');
+  assert.equal(keys[1].keyId, 'key1');
 });
 
 test('PgReader.findTierById finds tier by id', async () => {
   const mockClient = createMockClient();
   const reader = new PgReader(mockClient);
-  const tier = must(await reader.findTierById('free'), 'tier');
+  const tier = await reader.findTierById('free');
+  assert.ok(tier);
 
   assert.equal(tier.id, 'free');
   assert.equal(tier.name, 'Free');
@@ -384,7 +390,8 @@ test('PgReader.findCreditBalanceByUserId returns balance', async () => {
   });
 
   const reader = new PgReader(mockClient);
-  const balance = must(await reader.findCreditBalanceByUserId(userId), 'bal');
+  const balance = await reader.findCreditBalanceByUserId(userId);
+  assert.ok(balance);
 
   assert.equal(balance.balance, 1000);
 });
@@ -416,8 +423,10 @@ test('PgReader.findCreditTransactionsByUserId returns transactions', async () =>
   const transactions = await reader.findCreditTransactionsByUserId(userId, 10);
 
   assert.equal(transactions.length, 2);
-  assert.equal(must(transactions[0], 'first txn').amount, 1000);
-  assert.equal(must(transactions[1], 'second txn').amount, -1);
+  assert.ok(transactions[0]);
+  assert.ok(transactions[1]);
+  assert.equal(transactions[0].amount, 1000);
+  assert.equal(transactions[1].amount, -1);
 });
 test('PgReader API key queries select label and description without leaking extras', async () => {
   const statements: string[] = [];
@@ -453,10 +462,8 @@ test('PgReader API key queries select label and description without leaking extr
   const foundByKeyId = must(byKeyId, 'expected key by keyId');
   assert.equal(foundByKeyId.label, 'Production');
   assert.equal(foundByKeyId.description, null);
-  assert.equal(
-    must(byUser[0], 'expected key in user list').label,
-    'Production',
-  );
+  const foundInList = must(byUser[0], 'expected key in user list');
+  assert.equal(foundInList.label, 'Production');
   assert.equal(statements.length, 2);
   for (const statement of statements) {
     assert.match(

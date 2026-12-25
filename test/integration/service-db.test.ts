@@ -91,12 +91,10 @@ test('PgServiceStore creates and finds a user', async () => {
   assert.ok(user.createdAt);
   assert.ok(user.updatedAt);
 
-  const found = must(
-    await store.withSnapshot(async (reader) =>
-      reader.findUserByEmail('test@example.com'),
-    ),
-    'expected user',
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findUserByEmail('test@example.com'),
   );
+  assert.ok(found);
   assert.equal(found.email, 'test@example.com');
 });
 
@@ -118,12 +116,10 @@ test('PgServiceStore creates and finds an API key', async () => {
   assert.equal(apiKey.isActive, true);
   assert.ok(apiKey.createdAt);
 
-  const found = must(
-    await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('key123'),
-    ),
-    'expected api key',
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId('key123'),
   );
+  assert.ok(found);
   assert.equal(found.keyId, 'key123');
 
   const userKeys = await store.withSnapshot(async (reader) =>
@@ -287,12 +283,10 @@ test('PgServiceStore revokes an API key', async () => {
 
   await store.revokeApiKey('key456');
 
-  const found = must(
-    await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId('key456'),
-    ),
-    'expected revoked key',
+  const found = await store.withSnapshot(async (reader) =>
+    reader.findApiKeyByKeyId('key456'),
   );
+  assert.ok(found);
   assert.equal(found.isActive, false);
   assert.ok(found.revokedAt);
 });
@@ -311,24 +305,20 @@ test('PgServiceStore manages credit transactions and balance', async () => {
   await store.createCreditTransaction(user.id, 1000, 'topup', 'payment_123');
   await store.updateCreditBalance(user.id, 1000);
 
-  balance = must(
-    await store.withSnapshot(async (reader) =>
-      reader.findCreditBalanceByUserId(user.id),
-    ),
-    'expected balance after topup',
+  balance = await store.withSnapshot(async (reader) =>
+    reader.findCreditBalanceByUserId(user.id),
   );
+  assert.ok(balance);
   assert.equal(balance.balance, 1000);
 
   // Deduct credits (api call)
   await store.createCreditTransaction(user.id, -1, 'api_call', 'key123');
   await store.updateCreditBalance(user.id, -1);
 
-  balance = must(
-    await store.withSnapshot(async (reader) =>
-      reader.findCreditBalanceByUserId(user.id),
-    ),
-    'expected balance after debit',
+  balance = await store.withSnapshot(async (reader) =>
+    reader.findCreditBalanceByUserId(user.id),
   );
+  assert.ok(balance);
   assert.equal(balance.balance, 999);
 
   // Check transaction history
@@ -489,20 +479,20 @@ test('service schema adds nullable credit_transactions.amount_cents on both fres
 
 test('PgServiceStore finds tier by id', async () => {
   const store = new PgServiceStore(servicePool, logger);
-  const tier = must(
-    await store.withSnapshot(async (reader) => reader.findTierById('free')),
-    'expected free tier',
+  const tier = await store.withSnapshot(async (reader) =>
+    reader.findTierById('free'),
   );
+  assert.ok(tier);
   assert.equal(tier.id, 'free');
   assert.equal(tier.name, 'Free');
   assert.equal(tier.dailySearchCap, 100);
   assert.equal(tier.monthlySearchCap, null);
   assert.equal(tier.creditPerSearch, 1);
 
-  const proTier = must(
-    await store.withSnapshot(async (reader) => reader.findTierById('paid_pro')),
-    'expected paid_pro tier',
+  const proTier = await store.withSnapshot(async (reader) =>
+    reader.findTierById('paid_pro'),
   );
+  assert.ok(proTier);
   assert.equal(proTier.dailySearchCap, null);
   assert.equal(proTier.monthlySearchCap, null);
 });

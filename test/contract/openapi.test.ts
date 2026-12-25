@@ -204,11 +204,9 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
       `${method} ${path}`,
     );
   }
-  assert.equal(typeof opt(opt(paths, '/v1/billing/packs'), 'get'), 'object');
-  assert.equal(
-    opt(opt(paths, '/v1/billing/packs'), 'get')?.security,
-    undefined,
-  );
+  const packsGet = opt(opt(paths, '/v1/billing/packs'), 'get');
+  assert.equal(typeof packsGet, 'object');
+  assert.equal(packsGet?.security, undefined);
 
   for (const path of [
     '/v1/billing/balance',
@@ -271,10 +269,8 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'reference_id',
     'created_at',
   ]);
-  assert.equal(
-    opt(transactionSchema.properties, 'amount_cents')?.nullable,
-    true,
-  );
+  const amountCentsProp = opt(transactionSchema.properties, 'amount_cents');
+  assert.equal(amountCentsProp?.nullable, true);
   assert.deepEqual(opt(schemas, 'BillingTransactionsResponse')?.required, [
     'period',
     'as_of',
@@ -315,14 +311,9 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   assert.equal(keyMetadataSchema.required.includes('description'), true);
   assert.equal(opt(keyMetadataSchema.properties, 'label')?.maxLength, 80);
   assert.equal(opt(keyMetadataSchema.properties, 'label')?.nullable, true);
-  assert.equal(
-    opt(keyMetadataSchema.properties, 'description')?.maxLength,
-    500,
-  );
-  assert.equal(
-    opt(keyMetadataSchema.properties, 'description')?.nullable,
-    true,
-  );
+  const descriptionProp = opt(keyMetadataSchema.properties, 'description');
+  assert.equal(descriptionProp?.maxLength, 500);
+  assert.equal(descriptionProp.nullable, true);
 
   const updateKey = opt(opt(paths, '/v1/auth/keys/{id}'), 'patch');
   assert.equal(updateKey?.operationId, 'updateApiKeyMetadata');
@@ -591,9 +582,12 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     opt(downgradeBody.properties, 'effective_at')?.format,
     'date-time',
   );
+  const downgradeJson = opt(
+    opt(downgrade?.responses, '200')?.content,
+    'application/json',
+  );
   assert.equal(
-    opt(opt(downgrade?.responses, '200')?.content, 'application/json')?.schema
-      ?.$ref,
+    downgradeJson?.schema?.$ref,
     '#/components/schemas/SubscriptionView',
   );
 
@@ -635,10 +629,8 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
 
   const tierSchema = opt(schemas, 'Tier');
   assert.ok(tierSchema?.required?.includes('monthly_price_cents'));
-  assert.equal(
-    opt(tierSchema?.properties, 'monthly_price_cents')?.type,
-    'integer',
-  );
+  const monthlyPriceProp = opt(tierSchema?.properties, 'monthly_price_cents');
+  assert.equal(monthlyPriceProp?.type, 'integer');
 
   const publicKeySchema = opt(schemas, 'PublicApiKey');
   assert.ok(publicKeySchema);
@@ -693,10 +685,8 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'x-playground-remaining',
     'x-playground-reset-at',
   ]) {
-    assert.ok(
-      opt(playgroundSuccess?.headers, header),
-      `200 documents ${header}`,
-    );
+    const documentedHeader = opt(playgroundSuccess?.headers, header);
+    assert.ok(documentedHeader, `200 documents ${header}`);
   }
   const playgroundBody = opt(
     playgroundSuccess?.content,

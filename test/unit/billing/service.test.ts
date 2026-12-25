@@ -222,10 +222,8 @@ test('topUpCredits uses an explicit reference id for idempotency', async () => {
     referenceId: 'invoice-42',
   });
 
-  assert.equal(
-    must(applied[0], 'expected applied entry').referenceId,
-    'invoice-42',
-  );
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.referenceId, 'invoice-42');
 });
 
 test('topUpCredits accepts amount_usd and credits when they match the pack', async () => {
@@ -355,10 +353,9 @@ test('topUpCredits without a reference id generates a distinct reference per pur
   await service.topUpCredits({ userId: USER.id, packId: 'pack_10usd' });
 
   assert.equal(applied.length, 2);
-  assert.notEqual(
-    must(applied[0], 'entry 0').referenceId,
-    must(applied[1], 'entry 1').referenceId,
-  );
+  const first = must(applied[0], 'entry 0');
+  const second = must(applied[1], 'entry 1');
+  assert.notEqual(first.referenceId, second.referenceId);
   assert.equal(balances.get(USER.id), 20000);
 });
 

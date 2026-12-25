@@ -11,7 +11,6 @@ import {
 } from '../../../src/auth/session.ts';
 import type { PreAuthContext } from '../../../src/db/service/types.ts';
 import { CONTEXT_TTL_MS } from '../../../src/http/cookies.ts';
-import { must } from '../../helpers/assert.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 
@@ -47,7 +46,8 @@ test('creating a context stores only the digest with a 30-minute expiry', async 
   assert.equal(context.createdAt.getTime(), NOW.getTime());
   assert.equal(context.expiresAt.getTime(), NOW.getTime() + CONTEXT_TTL_MS);
   assert.equal(CONTEXT_TTL_MS, 30 * 60 * 1000);
-  const created = must(captured.value, 'expected created context');
+  const created = captured.value;
+  assert.ok(created);
   assert.equal(created.digest, digestSessionSecret(context.secret));
   assert.notEqual(created.digest, context.secret);
   assert.equal(created.expiresAt.getTime(), context.expiresAt.getTime());

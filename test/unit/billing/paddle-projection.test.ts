@@ -207,10 +207,8 @@ test('a completed checkout synchronizes both tier rows and closes the intent in 
   const tx7 = must(tx[7], 'tx 7');
   assert.match(tx7.sql, /^UPDATE users SET tier_id/);
   assert.deepEqual(tx7.params, [userId, 'paid_starter']);
-  assert.match(
-    must(tx[8], 'tx 8').sql,
-    /^UPDATE paddle_checkout_intents SET closed_at/,
-  );
+  const tx8 = must(tx[8], 'tx 8');
+  assert.match(tx8.sql, /^UPDATE paddle_checkout_intents SET closed_at/);
   assert.equal(tx[9]?.sql, 'COMMIT');
   assert.ok(
     calls.every(({ sql }) => !/credit_balances|credit_transactions/.test(sql)),

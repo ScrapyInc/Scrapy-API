@@ -201,10 +201,8 @@ test('CSRF bootstrap returns a session proof when a live session exists', async 
     headers: { origin: ORIGIN, cookie: sessionCookie() },
   });
   assert.equal(response.statusCode, 200);
-  assert.equal(
-    readJson(response, CsrfSchema).token,
-    csrfProof(SECRET, 'session'),
-  );
+  const sessionToken = readJson(response, CsrfSchema).token;
+  assert.equal(sessionToken, csrfProof(SECRET, 'session'));
   assert.equal(response.headers['set-cookie'], undefined);
   assert.equal(state.contexts.size, 0);
 

@@ -269,10 +269,8 @@ test('revokeAll bumps the version and invalidates every cookie', async () => {
     'SELECT security_version FROM users WHERE id = $1',
     [user.id],
   );
-  assert.equal(
-    must(updated.rows[0], 'expected updated user row').security_version,
-    1,
-  );
+  const updatedUser = must(updated.rows[0], 'expected updated user row');
+  assert.equal(updatedUser.security_version, 1);
 });
 
 test('the live device list is ordered by latest activity and excludes dead sessions', async () => {

@@ -140,10 +140,8 @@ test('signup creates the user and password session and consumes the context', as
     'SELECT sign_in_method FROM user_sessions WHERE id = $1',
     [result.session.id],
   );
-  assert.equal(
-    must(storedSession.rows[0], 'expected stored session').sign_in_method,
-    'password',
-  );
+  const stored = must(storedSession.rows[0], 'expected stored session');
+  assert.equal(stored.sign_in_method, 'password');
 });
 
 test('a duplicate email rolls back without consuming the context or adding a session', async () => {

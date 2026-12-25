@@ -116,12 +116,10 @@ test('a cleanup failure rolls back and the timer logs session_cleanup_failed', a
     assert.equal(state.unref, true);
     state.tick?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(
-      transport.records.some(
-        (record) => record.meta.event === 'session_cleanup_failed',
-      ),
-      true,
+    const failed = transport.records.some(
+      (record) => record.meta.event === 'session_cleanup_failed',
     );
+    assert.equal(failed, true);
     stop();
   } finally {
     Object.defineProperty(globalThis, 'setInterval', {

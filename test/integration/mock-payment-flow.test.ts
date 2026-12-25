@@ -249,10 +249,8 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(
-    Number(must(balance.rows[0], 'expected balance row').balance),
-    9999,
-  );
+  const balanceRow = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(balanceRow.balance), 9999);
 
   const ledger = await sandboxPool.query<{
     amount: string;

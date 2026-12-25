@@ -193,10 +193,8 @@ test('the optional guard falls back to anonymous and clears a stale cookie', asy
   });
   assert.equal(stale.statusCode, 200);
   assert.deepEqual(readJson(stale, MaybeSchema), { authenticated: false });
-  assert.match(
-    headerText(stale.headers['set-cookie']),
-    /scrapy-session-local=;/,
-  );
+  const staleCookie = headerText(stale.headers['set-cookie']);
+  assert.match(staleCookie, /scrapy-session-local=;/);
 
   const valid = await app.inject({
     method: 'GET',

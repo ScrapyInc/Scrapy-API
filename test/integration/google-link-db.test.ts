@@ -322,10 +322,8 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
     'SELECT google_link_revision FROM users WHERE id = $1',
     [user.id],
   );
-  assert.equal(
-    must(revRow.rows[0], 'expected revision row').google_link_revision,
-    1,
-  );
+  const revision = must(revRow.rows[0], 'expected revision row');
+  assert.equal(revision.google_link_revision, 1);
 
   // Prepare a sign_in completion observing the active link, then race unlink vs sign_in completion.
   const ctx = await contexts.create();

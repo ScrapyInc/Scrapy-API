@@ -137,10 +137,8 @@ test('tiers → top-up updates the balance and ledger', async () => {
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(
-    Number(must(balance.rows[0], 'expected balance row').balance),
-    10000,
-  );
+  const firstBalance = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(firstBalance.balance), 10000);
 
   const secondTopUp = await app.inject({
     method: 'POST',
@@ -160,10 +158,8 @@ test('tiers → top-up updates the balance and ledger', async () => {
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(
-    Number(must(balance.rows[0], 'expected balance row').balance),
-    65000,
-  );
+  const secondBalance = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(secondBalance.balance), 65000);
 
   const transactions = await servicePool.query<{
     amount: string;
@@ -335,10 +331,8 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [user.id],
     );
-    assert.equal(
-      Number(must(balance.rows[0], 'expected balance row').balance),
-      65000,
-    );
+    const balanceRow = must(balance.rows[0], 'expected balance row');
+    assert.equal(Number(balanceRow.balance), 65000);
 
     const transactions = await servicePool.query<{
       amount: string;
@@ -722,10 +716,11 @@ test('billing history shares the summary window with exact counts, stable order,
     // The wider window gains exactly the earlier purchase.
     const wider = await readHistory(headersA, '?period=60d');
     assert.equal(wider.total, 6);
-    assert.equal(
-      must(wider.transactions.at(-1), 'expected last transaction').reason,
-      'mock_topup',
+    const lastTxRow = must(
+      wider.transactions.at(-1),
+      'expected last transaction',
     );
+    assert.equal(lastTxRow.reason, 'mock_topup');
 
     // Another account never sees A's rows, and A's count stays unchanged.
     const otherAccount = await readHistory(headersB, '');

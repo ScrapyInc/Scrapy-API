@@ -373,10 +373,8 @@ test('logout revokes only the current session; logout-all bumps the version', as
     headers: cookieHeaders(activeSecret),
   });
   assert.equal(active.statusCode, 200);
-  assert.equal(
-    readJson(active, ActiveSessionSchema).session.id,
-    store.sessions.at(-1)?.session.id,
-  );
+  const activeSessionId = readJson(active, ActiveSessionSchema).session.id;
+  assert.equal(activeSessionId, store.sessions.at(-1)?.session.id);
 
   await app.close();
 });

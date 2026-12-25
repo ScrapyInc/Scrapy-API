@@ -239,7 +239,8 @@ test('pool error events are handled with a sanitized warn log', () => {
   const { logger, transport } = makeLogger();
   createPgSearchTraceSink(pool, logger);
 
-  const listener = must(captured.listener, 'expected error listener');
+  const listener = captured.listener;
+  assert.ok(listener);
   const error = Object.assign(
     new Error('connection terminated postgresql://u:secret@db.example/evals'),
     { code: '57P01' },

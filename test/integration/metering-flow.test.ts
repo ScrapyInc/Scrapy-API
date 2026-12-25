@@ -251,10 +251,8 @@ test('tier quota calls are free and over-quota calls settle through credits', as
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(
-    Number(must(balance.rows[0], 'expected balance row').balance),
-    9994,
-  );
+  const balanceRow = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(balanceRow.balance), 9994);
 
   const transactions = await servicePool.query<{
     amount: string;

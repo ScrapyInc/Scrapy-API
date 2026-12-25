@@ -1144,10 +1144,9 @@ test('scoped name search keeps primary and alternative phrases in one snapshot',
   assert.equal(response.statusCode, 200);
   assert.equal(snapshots, 1);
   assert.deepEqual(phrases, ['OTLY BRST 1L', 'oat milk']);
-  assert.equal(
-    readJson(response, z.array(SearchRowSchema))[0]?.countryCode,
-    'ES',
-  );
+  const firstCountry = readJson(response, z.array(SearchRowSchema))[0]
+    ?.countryCode;
+  assert.equal(firstCountry, 'ES');
 });
 
 test('scoped OpenAPI publishes required country and the supported-market error', async (t) => {
@@ -1184,10 +1183,9 @@ test('a scoped catalog failure returns 503 and leaves the supported market list 
   const unsupported = await app.inject(
     '/v1/search?country=US&queryType=sku&q=00123',
   );
-  assert.deepEqual(
-    readJson(unsupported, SearchErrorSchema).error.supportedCountries,
-    ['ES', 'IL'],
-  );
+  const supportedCountries = readJson(unsupported, SearchErrorSchema).error
+    .supportedCountries;
+  assert.deepEqual(supportedCountries, ['ES', 'IL']);
 });
 
 test('semantic failure returns 503 while the keyword read and another phrase are pending', {

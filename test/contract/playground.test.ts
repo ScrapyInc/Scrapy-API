@@ -486,10 +486,8 @@ test('browser, token, and query checks fail in order before any admission I/O', 
   const customer = await app.inject(`/v1/search?${unsupported}`);
   assertResponse(response, 400, 'UNSUPPORTED_COUNTRY');
   const responseError = readJson(response, ErrorWithRequestIdSchema).error;
-  assert.deepEqual(
-    responseError,
-    readJson(customer, ErrorWithRequestIdSchema).error,
-  );
+  const customerError = readJson(customer, ErrorWithRequestIdSchema).error;
+  assert.deepEqual(responseError, customerError);
   assert.deepEqual(responseError.supportedCountries, ['IL']);
   assert.deepEqual(events, []);
 });

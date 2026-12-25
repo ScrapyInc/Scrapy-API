@@ -260,10 +260,8 @@ test('B19: Google signup creates password-less user, sets session cookie, clears
     createdUser.avatarUrl,
     'https://lh3.googleusercontent.com/a/ada.png',
   );
-  assert.equal(
-    must(store.sessions[0], 'expected session').session.signInMethod,
-    'google',
-  );
+  const firstSession = must(store.sessions[0], 'expected session');
+  assert.equal(firstSession.session.signInMethod, 'google');
   assert.equal(store.contexts.size, 0);
 
   const sessionCheck = await app.inject({
@@ -683,10 +681,8 @@ test('POST /v1/auth/google/complete enforces 60s expiry, live-session 409, origi
     payload: { completionId },
   });
   assert.equal(expiredContext.statusCode, 403);
-  assert.equal(
-    readError(expiredContext).error.message,
-    'Browser context expired',
-  );
+  const expiredError = readError(expiredContext);
+  assert.equal(expiredError.error.message, 'Browser context expired');
 
   await app.close();
 });

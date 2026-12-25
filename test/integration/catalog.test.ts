@@ -2885,11 +2885,8 @@ function assertTask4ProductVersion(
   const expectedPrice = new Map<string, string>(Object.entries(prices)).get(
     product.itemCode,
   );
-  assert.notEqual(
-    expectedPrice,
-    undefined,
-    `unexpected product ${product.chainId}/${product.itemCode}`,
-  );
+  const msg = `unexpected product ${product.chainId}/${product.itemCode}`;
+  assert.notEqual(expectedPrice, undefined, msg);
   assert.equal(product.itemPrice, expectedPrice);
   for (const key of ['phrase_idx', 'phraseIdx', 'hit_idx', 'hitIdx']) {
     assert.equal(key in rawObject, false, `leaked internal ordinal ${key}`);
@@ -3037,13 +3034,12 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
         altScope,
       );
     });
-    assert.deepEqual(
-      task4Codes(must(alternate[0], 'expected alternate group').products),
-      [
-        ['shufersal', 'P1'],
-        ['victory', 'V1'],
-      ],
-    );
+    const alternateGroup = must(alternate[0], 'expected alternate group');
+    const alternateCodes = task4Codes(alternateGroup.products);
+    assert.deepEqual(alternateCodes, [
+      ['shufersal', 'P1'],
+      ['victory', 'V1'],
+    ]);
     await assertTask4PoolReleased(pool);
   } finally {
     await pool.end().catch(() => undefined);
@@ -3309,14 +3305,13 @@ test('production-like refresh committed between local phases forces one authorit
   }
 });
 
-async function assertTask4LocalPhaseReuse(
+async function runTask4LocalPhaseReuse(
   catalog: PgCatalog,
   pool: ReturnType<typeof createTask4SinglePool>,
   prices: Readonly<Record<Task4ItemCode, string>>,
-): Promise<void> {
+) {
   const phase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
   await assertTask4PoolReleased(pool);
-  assert.ok(phase.snapshot);
   assertTask4KeywordVersion(phase.lists, prices);
   const resolution = await resolveLocalVectorPhase(
     catalog,
@@ -3325,12 +3320,11 @@ async function assertTask4LocalPhaseReuse(
     TASK4_SCOPE,
   );
   await assertTask4PoolReleased(pool);
-  assert.equal(resolution.reread, false);
-  assert.equal(resolution.snapshot, phase.snapshot);
   assertTask4KeywordVersion(resolution.keywordLists, prices);
   for (const { products } of resolution.vectorLists) {
     for (const product of products) assertTask4ProductVersion(product, prices);
   }
+  return { phase, resolution };
 }
 
 test('in-flight production-like refresh race with local phases preserves snapshot consistency and releases clients', async () => {
@@ -3346,9 +3340,23 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       // Replacement already in flight before phase 1: both phases see v1 and reuse safely.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
       await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
-      await assertTask4LocalPhaseReuse(catalog, pool, TASK4_VERSION_V1.prices);
+      const inFlight = await runTask4LocalPhaseReuse(
+        catalog,
+        pool,
+        TASK4_VERSION_V1.prices,
+      );
+      assert.ok(inFlight.phase.snapshot);
+      assert.equal(inFlight.resolution.reread, false);
+      assert.equal(inFlight.resolution.snapshot, inFlight.phase.snapshot);
       await writer.query('COMMIT');
-      await assertTask4LocalPhaseReuse(catalog, pool, TASK4_VERSION_V2.prices);
+      const after = await runTask4LocalPhaseReuse(
+        catalog,
+        pool,
+        TASK4_VERSION_V2.prices,
+      );
+      assert.ok(after.phase.snapshot);
+      assert.equal(after.resolution.reread, false);
+      assert.equal(after.resolution.snapshot, after.phase.snapshot);
 
       // Writer starts between phases and stays uncommitted while phase 2 runs.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
@@ -3379,7 +3387,14 @@ test('in-flight production-like refresh race with local phases preserves snapsho
           assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
       }
       await writer.query('COMMIT');
-      await assertTask4LocalPhaseReuse(catalog, pool, TASK4_VERSION_V2.prices);
+      const afterStart = await runTask4LocalPhaseReuse(
+        catalog,
+        pool,
+        TASK4_VERSION_V2.prices,
+      );
+      assert.ok(afterStart.phase.snapshot);
+      assert.equal(afterStart.resolution.reread, false);
+      assert.equal(afterStart.resolution.snapshot, afterStart.phase.snapshot);
     }
   } finally {
     await pool.end().catch(() => undefined);

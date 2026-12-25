@@ -40,6 +40,7 @@ test('remote connections use the configured CA even with sslmode in DATABASE_URL
   );
   try {
     const client = new pg.Client(pool.options);
+    assert.ok(client.ssl);
     const ssl = readSslOptions(client);
     assert.equal(ssl.ca, ca);
     assert.notEqual(ssl.rejectUnauthorized, false);
@@ -74,6 +75,7 @@ test('createServicePool uses the same SSL configuration for remote Neon', async 
   );
   try {
     const client = new pg.Client(pool.options);
+    assert.ok(client.ssl);
     const ssl = readSslOptions(client);
     assert.notEqual(ssl.rejectUnauthorized, false);
   } finally {
@@ -103,6 +105,7 @@ test('createServicePool uses SSL for remote connections', async () => {
   );
   try {
     const client = new pg.Client(pool.options);
+    assert.ok(client.ssl);
     const ssl = readSslOptions(client);
     assert.notEqual(ssl.rejectUnauthorized, false);
   } finally {

@@ -362,10 +362,8 @@ test('a projection updates both tiers atomically and only one writer can use a v
     'SELECT tier_id FROM users WHERE id = $1',
     [userId],
   );
-  assert.equal(
-    must(rows[0], 'expected user tier row').tier_id,
-    winningRow.tierId,
-  );
+  const tierRow = must(rows[0], 'expected user tier row');
+  assert.equal(tierRow.tier_id, winningRow.tierId);
 });
 
 test('inbox deduplicates by environment, skips locked rows and fences stale acknowledgements', async () => {

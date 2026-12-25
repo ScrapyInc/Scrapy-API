@@ -301,10 +301,8 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
   };
   const creditsBefore = await readCredits();
   assert.equal(creditsBefore[2].balance, 725);
-  assert.equal(
-    must(creditsBefore[3].transactions[0], 'expected topup tx').id,
-    'credit-topup',
-  );
+  const topupTx = must(creditsBefore[3].transactions[0], 'expected topup tx');
+  assert.equal(topupTx.id, 'credit-topup');
 
   const cancel = await app.inject({
     method: 'POST',
@@ -318,14 +316,12 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
   assert.equal(cancelBody.access_until, periodEnd.toISOString());
   assert.equal(cancelBody.tier_id, 'paid_starter');
   assert.equal(user.tierId, 'paid_starter');
-  assert.deepEqual(
-    (await readCredits()).slice(0, 2),
-    creditsBefore.slice(0, 2),
-  );
+  const creditsAfterCancel = (await readCredits()).slice(0, 2);
+  assert.deepEqual(creditsAfterCancel, creditsBefore.slice(0, 2));
 
   const duplicateCancel = await app.inject({
     method: 'POST',
-    url: `${route}/cancel`,
+    url: `$route/cancel`,
     headers: csrfHeaders,
   });
   assert.equal(duplicateCancel.statusCode, 409);
@@ -338,10 +334,8 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
   assert.equal(resume.headers['cache-control'], 'no-store');
   assert.equal(readJson(resume, SubscriptionViewSchema).cancellation_at, null);
   assert.equal(user.tierId, 'paid_starter');
-  assert.deepEqual(
-    (await readCredits()).slice(0, 2),
-    creditsBefore.slice(0, 2),
-  );
+  const creditsAfterResume = (await readCredits()).slice(0, 2);
+  assert.deepEqual(creditsAfterResume, creditsBefore.slice(0, 2));
 
   const duplicateResume = await app.inject({
     method: 'POST',
@@ -451,10 +445,8 @@ test('subscription mutations reject disabled configuration and environment misma
       headers: mismatch.csrfHeaders,
     });
     assert.equal(conflict.statusCode, 409);
-    assert.equal(
-      readError(conflict).error.code,
-      'BILLING_ENVIRONMENT_MISMATCH',
-    );
+    const conflictCode = readError(conflict).error.code;
+    assert.equal(conflictCode, 'BILLING_ENVIRONMENT_MISMATCH');
     const unavailable = await disabled.app.inject({
       ...request,
       headers: disabled.csrfHeaders,

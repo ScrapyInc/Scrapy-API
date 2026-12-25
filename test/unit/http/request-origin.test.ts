@@ -85,20 +85,17 @@ test('normalizeOrigin rejects everything that is not a bare origin', () => {
 });
 
 test('missing or foreign origins fail with 403 FORBIDDEN', async () => {
-  assert.equal(
-    await checkAllowedOrigin('https://scrapy-dev.pages.dev'),
-    undefined,
-  );
+  const allowedError = await checkAllowedOrigin('https://scrapy-dev.pages.dev');
+  assert.equal(allowedError, undefined);
   for (const origin of [undefined, 'https://evil.example', 'null']) {
     const error = await checkAllowedOrigin(origin);
-    assert.ok(
+    const isForbidden =
       error instanceof Error &&
-        'statusCode' in error &&
-        error.statusCode === 403 &&
-        'code' in error &&
-        error.code === 'FORBIDDEN' &&
-        error.message === 'Origin not allowed',
-      String(origin),
-    );
+      'statusCode' in error &&
+      error.statusCode === 403 &&
+      'code' in error &&
+      error.code === 'FORBIDDEN' &&
+      error.message === 'Origin not allowed';
+    assert.ok(isForbidden, String(origin));
   }
 });
