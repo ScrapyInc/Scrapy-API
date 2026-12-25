@@ -1,5 +1,16 @@
-import type { RedisInstance } from '../db/redis.ts';
 import type { Tier } from '../db/service/types.ts';
+
+export interface CounterPipeline {
+  get(key: string): CounterPipeline;
+  incr(key: string): CounterPipeline;
+  decr(key: string): CounterPipeline;
+  expire(key: string, seconds: number): CounterPipeline;
+  exec(): Promise<[error: Error | null, result: unknown][] | null>;
+}
+
+export interface MeteringRedis {
+  pipeline(): CounterPipeline;
+}
 
 export interface CounterValues {
   dailyCount: number;
@@ -69,8 +80,21 @@ export function getEndOfMonth(date: Date = new Date()): string {
   ).toISOString();
 }
 
+function parseCounterReply(
+  entry: [error: Error | null, result: unknown] | undefined,
+): number {
+  const value = entry?.[1];
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) {
+    return Number(value);
+  }
+  return 0;
+}
+
 export async function incrementCounters(
-  redis: RedisInstance,
+  redis: MeteringRedis,
   userId: string,
   tier: Tier,
   date: Date = new Date(),
@@ -92,13 +116,17 @@ export async function incrementCounters(
 
   const results = await pipeline.exec();
   let index = 0;
-  const dailyCount = hasDaily ? Number(results?.[index++]?.[1] ?? 0) : 0;
-  const monthlyCount = hasMonthly ? Number(results?.[index]?.[1] ?? 0) : 0;
+  let dailyCount = 0;
+  if (hasDaily) {
+    dailyCount = parseCounterReply(results?.[index]);
+    index += 1;
+  }
+  const monthlyCount = hasMonthly ? parseCounterReply(results?.[index]) : 0;
   return { dailyCount, monthlyCount };
 }
 
 export async function decrementCounters(
-  redis: RedisInstance,
+  redis: MeteringRedis,
   userId: string,
   tier: Tier,
   date: Date = new Date(),
@@ -112,13 +140,17 @@ export async function decrementCounters(
 
   const results = await pipeline.exec();
   let index = 0;
-  const dailyCount = hasDaily ? Number(results?.[index++]?.[1] ?? 0) : 0;
-  const monthlyCount = hasMonthly ? Number(results?.[index]?.[1] ?? 0) : 0;
+  let dailyCount = 0;
+  if (hasDaily) {
+    dailyCount = parseCounterReply(results?.[index]);
+    index += 1;
+  }
+  const monthlyCount = hasMonthly ? parseCounterReply(results?.[index]) : 0;
   return { dailyCount, monthlyCount };
 }
 
 export async function getCounters(
-  redis: RedisInstance,
+  redis: MeteringRedis,
   userId: string,
   tier: Tier,
   date: Date = new Date(),
@@ -132,7 +164,11 @@ export async function getCounters(
 
   const results = await pipeline.exec();
   let index = 0;
-  const dailyCount = hasDaily ? Number(results?.[index++]?.[1] ?? 0) : 0;
-  const monthlyCount = hasMonthly ? Number(results?.[index]?.[1] ?? 0) : 0;
+  let dailyCount = 0;
+  if (hasDaily) {
+    dailyCount = parseCounterReply(results?.[index]);
+    index += 1;
+  }
+  const monthlyCount = hasMonthly ? parseCounterReply(results?.[index]) : 0;
   return { dailyCount, monthlyCount };
 }

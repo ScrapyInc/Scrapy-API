@@ -1,9 +1,9 @@
-const Redis: any = await import('ioredis');
+import { Redis } from 'ioredis';
 
-export type RedisInstance = InstanceType<typeof Redis.default>;
+export type RedisInstance = Redis;
 
 export function createRedisClient(redisUrl: string): RedisInstance {
-  const client = new Redis.default(redisUrl, {
+  const client = new Redis(redisUrl, {
     maxRetriesPerRequest: 3,
     retryStrategy(times: number) {
       if (times > 3) {
@@ -25,7 +25,7 @@ export async function validateRedisConnection(
   client: RedisInstance,
 ): Promise<boolean> {
   try {
-    const result = await client.ping();
+    const result: string = await client.ping();
     return result === 'PONG';
   } catch {
     return false;
