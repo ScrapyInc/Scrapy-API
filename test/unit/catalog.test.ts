@@ -13,6 +13,8 @@ import {
   type VectorCatalogReader,
   type VectorDocumentRequest,
 } from '../../src/db/catalog.ts';
+import { createConcurrencyGate } from '../../src/db/limiter.ts';
+import { readDatabaseErrorMeta } from '../../src/db/pool.ts';
 import type { SqlPool } from '../../src/db/rows.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -100,16 +102,24 @@ for (const phase of ['connect', 'query'] as const) {
     const catalog = new PgCatalog(pool, logger);
     await assert.rejects(
       catalog.withSnapshot(() => Promise.resolve([])),
-      (error: unknown) =>
-        error instanceof HttpError &&
-        error.statusCode === 503 &&
-        error.message === 'Database unavailable',
+      (error: unknown) => {
+        assert.ok(error instanceof HttpError);
+        assert.equal(error.statusCode, 503);
+        assert.equal(error.message, 'Database unavailable');
+        assert.equal(error.retryAfterSeconds, 5);
+        assert.equal(readDatabaseErrorMeta(error)?.phase, phase);
+        return true;
+      },
     );
     const record = transport.records.find(
       (entry) => entry.meta.databaseCode === failure.code,
     );
     assert.ok(record);
     assert.equal(record.meta.phase, phase);
+    assert.equal(record.meta.errorKind, 'query_error');
+    assert.equal(record.meta.admissionWaitMs, 0);
+    assert.equal(typeof record.meta.connectMs, 'number');
+    assert.equal(typeof record.meta.queryMs, 'number');
     assert.equal(
       JSON.stringify(transport.records).includes('private query'),
       false,
@@ -117,6 +127,55 @@ for (const phase of ['connect', 'query'] as const) {
     assert.equal(releaseState.released, phase === 'query');
   });
 }
+
+test('catalog gives queued vector hydration priority over new snapshots', async () => {
+  const gate = createConcurrencyGate({
+    maxConcurrency: 1,
+    maxQueue: 1,
+    queueTimeoutMs: 200,
+  });
+  const release = Promise.withResolvers<undefined>();
+  const active = gate.run(() => release.promise);
+  const executed: string[] = [];
+  const pool: SqlPool = {
+    query: () => assert.fail('Catalog queries require a client'),
+    connect: () =>
+      Promise.resolve({
+        query(sql) {
+          if (sql === READY_VECTOR_PRODUCTS_BATCH_SQL)
+            executed.push('hydration');
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        },
+        release: () => undefined,
+      }),
+  };
+  const catalog = new PgCatalog(
+    pool,
+    createLoggerFactory({
+      level: 'info',
+      environment: 'test',
+      version: 'test',
+      transports: [],
+    }).create(),
+    gate,
+  );
+  const normal = catalog.withSnapshot(() => {
+    executed.push('new snapshot');
+    return Promise.resolve();
+  });
+  const continuation = resolveLocalVectorPhase(
+    catalog,
+    {
+      lists: [{ phrase: 'milk', hits: [] }],
+      snapshot: null,
+    },
+    new Map([['milk', ['1']]]),
+    scope,
+  );
+  release.resolve(undefined);
+  await Promise.all([active, normal, continuation]);
+  assert.deepEqual(executed, ['hydration', 'new snapshot']);
+});
 
 test('batch candidate SQL is one parameterized UNION ALL statement without early cutoff', () => {
   const two = nameCandidatesBatchSql(2);

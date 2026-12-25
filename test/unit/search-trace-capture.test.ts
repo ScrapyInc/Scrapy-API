@@ -10,7 +10,9 @@ import {
 } from '../../src/config.ts';
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import type { VectorCatalogReader } from '../../src/db/catalog.ts';
+import { PgCatalog, type VectorCatalogReader } from '../../src/db/catalog.ts';
+import { createConcurrencyGate } from '../../src/db/limiter.ts';
+import { readDatabaseErrorMeta } from '../../src/db/pool.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -1083,6 +1085,63 @@ const LOCAL_ONLY: readonly SourceBinding[] = [
   },
 ];
 
+for (const [maxQueue, errorKind] of [
+  [0, 'concurrency_limit'],
+  [1, 'queue_timeout'],
+] as const) {
+  test(`hybrid search spends no semantic calls after ${errorKind}`, async () => {
+    const gate = createConcurrencyGate({
+      maxConcurrency: 1,
+      maxQueue,
+      queueTimeoutMs: 20,
+    });
+    const release = Promise.withResolvers<undefined>();
+    const active = gate.run(() => release.promise);
+    const logger = makeLogger();
+    const catalog = new PgCatalog(
+      {
+        query: () => assert.fail('Unexpected pool query'),
+        connect: () => assert.fail('A shed request must not connect'),
+      },
+      logger,
+      gate,
+    );
+    const vectors = test.mock.fn(() => Promise.resolve([]));
+    const search = createHybridSearch({
+      catalog,
+      logger,
+      searchVectors: vectors,
+      chainCap: 6,
+      rerankCap: 10,
+      resultLimit: 5,
+      rerank: () => assert.fail('Unexpected rerank'),
+    });
+    try {
+      await assert.rejects(
+        search(
+          { queryType: 'name', q: 'oat milk', alternativeQuery: 'milk' },
+          'IL',
+          LOCAL_ONLY,
+        ),
+        (error: unknown) => {
+          assert.ok(error instanceof HttpError);
+          assert.equal(error.message, 'Database busy');
+          assert.equal(error.retryAfterSeconds, 2);
+          assert.equal(readDatabaseErrorMeta(error)?.errorKind, errorKind);
+          const trace = must(readSearchErrorTrace(error));
+          assert.equal(trace.errorStage, 'local_db');
+          assert.equal(trace.errorCode, 'UNAVAILABLE');
+          return true;
+        },
+      );
+      assert.equal(vectors.mock.callCount(), 0);
+    } finally {
+      release.resolve(undefined);
+      await active;
+    }
+  });
+}
+
 function emptyCatalog() {
   return {
     withSnapshot<T>(
@@ -1263,6 +1322,7 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     const keywords = Promise.withResolvers<StoredProduct[]>();
     const hydration = Promise.withResolvers<StoredProduct[]>();
     const hydrationStarted = Promise.withResolvers<undefined>();
+    const semanticStarted = Promise.withResolvers<undefined>();
     const catalogProduct = product('shufersal', '100', 'oat milk');
     let released = 0;
     const search = createHybridSearch({
@@ -1294,8 +1354,11 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
           }
         },
       },
-      searchVectors: (phrase) =>
-        phrase === 'oat milk' ? first.promise : second.promise,
+      searchVectors: (phrase) => {
+        if (phrase === 'oat milk') return first.promise;
+        semanticStarted.resolve(undefined);
+        return second.promise;
+      },
       rerank: () => {
         assert.fail('failed retrieval reached reranking');
       },
@@ -1306,6 +1369,7 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
       LOCAL_ONLY,
     ).catch((error: unknown) => error);
 
+    await semanticStarted.promise;
     now = 8;
     keywords.resolve([catalogProduct]);
     await new Promise<undefined>((resolve) =>
