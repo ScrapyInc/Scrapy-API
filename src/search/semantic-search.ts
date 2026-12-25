@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { type CountryCode, isCountryCode } from '../contracts/chains.ts';
 import type { QueryEmbedder } from './query-embedder.ts';
 
@@ -144,24 +146,33 @@ function recordTiming(
   }
 }
 
+const ZillizHitSchema = z.looseObject({
+  primary_key: z.unknown().optional(),
+  id: z.unknown().optional(),
+  distance: z.number(),
+});
+
+const ZillizResponseSchema = z.looseObject({
+  code: z.literal(0),
+  data: z.array(ZillizHitSchema),
+});
+
 function readHits(
   result: unknown,
   topK: number,
   threshold?: number,
 ): VectorHit[] {
-  const response = object(result);
-  if (response?.code !== 0 || !Array.isArray(response.data)) {
+  const parsed = ZillizResponseSchema.safeParse(result);
+  if (!parsed.success) {
     throw new Error('Invalid Zilliz search response');
   }
-  const hits = response.data.map((row: unknown): VectorHit => {
-    const entry = object(row);
-    const documentId = entry?.primary_key ?? entry?.id;
-    const similarity = entry?.distance;
+  const hits = parsed.data.data.map((entry): VectorHit => {
+    const documentId = entry.primary_key ?? entry.id;
+    const similarity = entry.distance;
     if (
       typeof documentId !== 'string' ||
       !/^[1-9]\d{0,18}$/.test(documentId) ||
       BigInt(documentId) > 9_223_372_036_854_775_807n ||
-      typeof similarity !== 'number' ||
       !Number.isFinite(similarity)
     ) {
       throw new Error('Invalid Zilliz search hit');
@@ -174,10 +185,4 @@ function readHits(
     )
     .sort((left, right) => right.similarity - left.similarity)
     .slice(0, topK);
-}
-
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : undefined;
 }

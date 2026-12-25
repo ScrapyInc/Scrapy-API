@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { compareSourceRows, type RerankRow } from './fusion.ts';
 import type { SearchQuery } from './rank.ts';
 import { type SearchResult, toSearchResult } from './row-result.ts';
@@ -75,30 +77,41 @@ export async function rerankProducts(
   return results;
 }
 
+const CohereRerankResponseSchema = z.looseObject({
+  results: z.array(
+    z.looseObject({
+      index: z.number().int().nonnegative(),
+      relevance_score: z.number(),
+    }),
+  ),
+});
+
 function readScores(response: unknown, count: number): number[] {
-  const results =
-    response && typeof response === 'object' && 'results' in response
-      ? response.results
-      : undefined;
-  if (!Array.isArray(results) || results.length !== count)
+  const parsed = CohereRerankResponseSchema.safeParse(response);
+  if (!parsed.success || parsed.data.results.length !== count) {
     throw new Error('Invalid Cohere reranker response');
+  }
   const scores = new Map<number, number>();
-  for (const entry of results) {
-    const { index, relevance_score: relevanceScore } = entry ?? {};
+  for (const entry of parsed.data.results) {
+    const { index, relevance_score: relevanceScore } = entry;
     if (
-      typeof index !== 'number' ||
-      !Number.isInteger(index) ||
-      index < 0 ||
       index >= count ||
       scores.has(index) ||
-      typeof relevanceScore !== 'number' ||
       !Number.isFinite(relevanceScore)
     ) {
       throw new Error('Invalid Cohere reranker response');
     }
     scores.set(index, relevanceScore);
   }
-  return Array.from({ length: count }, (_, index) => scores.get(index)!);
+  const ordered: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const score = scores.get(index);
+    if (score === undefined) {
+      throw new Error('Invalid Cohere reranker response');
+    }
+    ordered.push(score);
+  }
+  return ordered;
 }
 
 export function buildRerankPassage(data: Record<string, unknown>): string {
