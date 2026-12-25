@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { HttpError } from '../http/errors.ts';
 
-interface CredentialWriteRedis {
+export interface CredentialWriteRedis {
   eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
 }
 

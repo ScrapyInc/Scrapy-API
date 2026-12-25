@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { HttpError } from '../http/errors.ts';
 
-interface SignInRedis {
+export interface SignInRedis {
   eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
   zrem(key: string, ...members: string[]): Promise<number>;
 }

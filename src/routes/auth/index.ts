@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
-import { CredentialWriteLimiter } from '../../auth/credential-write-limiter.ts';
+import {
+  CredentialWriteLimiter,
+  type CredentialWriteRedis,
+} from '../../auth/credential-write-limiter.ts';
 import { GoogleAttemptService } from '../../auth/google-attempts.ts';
 import { GoogleFlowService } from '../../auth/google-flow.ts';
 import {
@@ -9,8 +12,8 @@ import {
 } from '../../auth/google-oidc.ts';
 import { PreAuthContextService } from '../../auth/pre-auth-context.ts';
 import { SessionService } from '../../auth/session.ts';
+import type { SignInRedis } from '../../auth/signin-limiter.ts';
 import type { AppConfig } from '../../config.ts';
-import type { RedisInstance } from '../../db/redis.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
@@ -31,12 +34,14 @@ import { createSignInAdmission, registerSigninRoute } from './signin.ts';
 import { registerSignupRoute, unavailableWriteLimiter } from './signup.ts';
 import { registerUpdateKey } from './update-key.ts';
 
+type AuthRouteRedis = CredentialWriteRedis & SignInRedis;
+
 export interface AuthRouteDeps {
   config: AppConfig;
   store: ServiceStore;
   logger: Logger;
   now: () => Date;
-  redis?: RedisInstance;
+  redis?: AuthRouteRedis;
   googleOidc?: GoogleOidcClientOptions;
 }
 

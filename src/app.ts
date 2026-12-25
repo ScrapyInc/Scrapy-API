@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, LogController } from 'fastify';
-import type pg from 'pg';
 
+import type { CredentialWriteRedis } from './auth/credential-write-limiter.ts';
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
+import type { SignInRedis } from './auth/signin-limiter.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { PaddleHttpClient } from './billing/paddle-http.ts';
 import type { PaddleReader } from './billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
-import type { RedisInstance } from './db/redis.ts';
+import type { SqlPool } from './db/rows.ts';
 import { createServiceStore } from './db/service/index.ts';
 import { type PaddleStore, PgPaddleStore } from './db/service/paddle-store.ts';
 import type { ServiceStore } from './db/service/types.ts';
@@ -26,6 +27,7 @@ import {
 import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
 import type { Logger } from './logger/types.ts';
+import type { MeteringRedis } from './metering/redis-counters.ts';
 import { openApiDocument } from './openapi.ts';
 import { PlaygroundLimiter } from './playground/limiter.ts';
 import {
@@ -53,14 +55,16 @@ interface PaddleAppDeps {
   projector?: SubscriptionPaddleProjector;
 }
 
+type AppRedis = MeteringRedis & CredentialWriteRedis & SignInRedis;
+
 interface CommonAppOptions {
   config: AppConfig;
   logger: Logger;
   readyCheck?: () => Promise<boolean>;
   serviceStore?: ServiceStore;
-  servicePool?: pg.Pool;
-  sandboxServicePool?: pg.Pool;
-  redis?: RedisInstance;
+  servicePool?: SqlPool;
+  sandboxServicePool?: SqlPool;
+  redis?: AppRedis;
   refresh?: Omit<RefreshDeps, 'config' | 'logger' | 'rateLimit' | 'now'> & {
     rateLimit?: RateLimiter;
     now?: () => Date;

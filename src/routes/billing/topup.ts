@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import type pg from 'pg';
 
 import { createBillingService } from '../../billing/service.ts';
+import type { SqlPool } from '../../db/rows.ts';
 import { createServiceStore } from '../../db/service/index.ts';
 import { createApiKeyMiddleware } from '../../http/api-key-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
@@ -16,7 +16,7 @@ interface TopUpBody {
 
 export function registerTopUp(
   app: FastifyInstance,
-  servicePool: pg.Pool,
+  servicePool: SqlPool,
   logger: Logger,
 ): void {
   const requireApiKey = createApiKeyMiddleware(servicePool, logger);
