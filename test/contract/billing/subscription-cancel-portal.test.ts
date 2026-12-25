@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
-import type pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
@@ -15,19 +15,38 @@ import {
   type PaddleSubscription,
   type PaddleTransaction,
 } from '../../../src/billing/paddle-http.ts';
-import type { SubscriptionView } from '../../../src/billing/subscription-checkout.ts';
-import type { PaddleStore } from '../../../src/db/service/paddle-store.ts';
 import type {
   CreditBalance,
   CreditTransaction,
-  ServiceReader,
-  ServiceStore,
   UserSubscription,
 } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
+import {
+  fetchInputUrl,
+  must,
+  readError,
+  readJson,
+  readJsonObject,
+} from '../../helpers/assert.ts';
+import {
+  createStubPaddleStore,
+  createStubServiceReader,
+  createStubServiceStore,
+  createStubSqlPool,
+} from '../../helpers/store-stubs.ts';
 import { makeSession, makeUser } from '../auth/fake-store.ts';
+
+const BalanceSchema = z.object({ balance: z.number() });
+const TransactionsListSchema = z.object({
+  transactions: z.array(z.object({ id: z.string() })),
+});
+const SubscriptionViewSchema = z.object({
+  tier_id: z.string(),
+  cancellation_at: z.string().nullable(),
+  access_until: z.string().nullable(),
+});
 
 const now = new Date('2026-04-10T12:00:00Z');
 const periodStart = new Date('2026-04-10T00:00:00Z');
@@ -81,72 +100,66 @@ function createHarness(
     apiKeyId: null,
     createdAt: periodStart,
   };
-  const reader: Pick<
-    ServiceReader,
-    | 'findUserById'
-    | 'findAllTiers'
-    | 'getCreditBalance'
-    | 'readBillingTransactionPage'
-  > = {
-    findUserById: async (userId) => (userId === user.id ? user : null),
-    findAllTiers: async () => [],
-    getCreditBalance: async (userId) => (userId === user.id ? balance : null),
-    readBillingTransactionPage: async (userId) => ({
-      total: Number(userId === user.id),
-      transactions: userId === user.id ? [creditTransaction] : [],
-    }),
-  };
-  const serviceStore: Pick<ServiceStore, 'resolveSession' | 'withSnapshot'> = {
-    resolveSession: async (digest) =>
-      digest === secretDigest ? { user, session } : null,
-    withSnapshot: (fn) => fn(reader as ServiceReader),
-  };
-  let row: UserSubscription = {
-    userId: user.id,
-    tierId: user.tierId,
-    environment: 'sandbox',
-    customerId,
-    subscriptionId,
-    providerStatus: 'active',
-    paymentId: 'txn_contract',
-    paidTierId: 'paid_starter',
-    paidFrom: periodStart,
-    paidThrough: periodEnd,
-    accessUntil: periodEnd,
-    cancellationAt: null,
-    renewalFailureId: null,
-    renewalFailedAt: null,
-    reconcileAt: periodEnd,
-    projectionVersion: 1,
-    updatedAt: now,
-    ...options.subscription,
-  };
-  const paddleStore: Pick<
-    PaddleStore,
-    | 'getSubscriptionByUserId'
-    | 'getOpenCheckoutIntent'
-    | 'getDowngradeByUserId'
-    | 'getUpgradeByUserId'
-    | 'withUserSubscriptionLock'
-    | 'applyProjectedSubscription'
-  > = {
-    getSubscriptionByUserId: async (userId) =>
-      userId === user.id ? row : null,
-    getOpenCheckoutIntent: async () => null,
-    getDowngradeByUserId: async () => null,
-    getUpgradeByUserId: async () => null,
-    async withUserSubscriptionLock(userId, run) {
-      assert.equal(userId, user.id);
-      return run(row, paddleStore as PaddleStore);
+  const reader = createStubServiceReader({
+    findUserById: (userId) => Promise.resolve(userId === user.id ? user : null),
+    findAllTiers: () => Promise.resolve([]),
+    getCreditBalance: (userId) =>
+      Promise.resolve(userId === user.id ? balance : null),
+    readBillingTransactionPage: (userId) =>
+      Promise.resolve({
+        total: Number(userId === user.id),
+        transactions: userId === user.id ? [creditTransaction] : [],
+      }),
+  });
+  const serviceStore = createStubServiceStore({
+    resolveSession: (digest) =>
+      Promise.resolve(digest === secretDigest ? { user, session } : null),
+    withSnapshot: (fn) => fn(reader),
+  });
+  const state: { row: UserSubscription } = {
+    row: {
+      userId: user.id,
+      tierId: user.tierId,
+      environment: 'sandbox',
+      customerId,
+      subscriptionId,
+      providerStatus: 'active',
+      paymentId: 'txn_contract',
+      paidTierId: 'paid_starter',
+      paidFrom: periodStart,
+      paidThrough: periodEnd,
+      accessUntil: periodEnd,
+      cancellationAt: null,
+      renewalFailureId: null,
+      renewalFailedAt: null,
+      reconcileAt: periodEnd,
+      projectionVersion: 1,
+      updatedAt: now,
+      ...options.subscription,
     },
-    async applyProjectedSubscription(userId, version, projection) {
+  };
+  const paddleStore = createStubPaddleStore({
+    getSubscriptionByUserId: (userId) =>
+      Promise.resolve(userId === user.id ? state.row : null),
+    getOpenCheckoutIntent: () => Promise.resolve(null),
+    getDowngradeByUserId: () => Promise.resolve(null),
+    getUpgradeByUserId: () => Promise.resolve(null),
+    withUserSubscriptionLock(userId, run) {
       assert.equal(userId, user.id);
-      assert.equal(version, row.projectionVersion);
-      row = { ...row, ...projection, projectionVersion: version + 1 };
+      return run(state.row, paddleStore);
+    },
+    applyProjectedSubscription(userId, version, projection) {
+      assert.equal(userId, user.id);
+      assert.equal(version, state.row.projectionVersion);
+      state.row = {
+        ...state.row,
+        ...projection,
+        projectionVersion: version + 1,
+      };
       user.tierId = projection.tierId;
-      return row;
+      return Promise.resolve(state.row);
     },
-  };
+  });
 
   const billingPeriod = {
     starts_at: periodStart.toISOString(),
@@ -184,8 +197,8 @@ function createHarness(
   }> = [];
   const subscriptionPath = `/subscriptions/${subscriptionId}`;
   const paddleHttp = createPaddleHttpClient('sandbox', apiKey, {
-    async fetch(input, init) {
-      const { pathname } = new URL(String(input));
+    fetch(input, init) {
+      const { pathname } = new URL(fetchInputUrl(input));
       const body: unknown =
         typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       paddleRequests.push({ method: init?.method, path: pathname, body });
@@ -197,31 +210,35 @@ function createHarness(
           action: 'cancel',
           effective_at: periodEnd.toISOString(),
         };
-        return Response.json({ data: paddleSubscription });
+        return Promise.resolve(Response.json({ data: paddleSubscription }));
       }
       if (pathname === subscriptionPath) {
-        if (init?.method === 'PATCH')
+        if (init?.method === 'PATCH') {
           paddleSubscription.scheduled_change = null;
-        return Response.json({ data: paddleSubscription });
+        }
+        return Promise.resolve(Response.json({ data: paddleSubscription }));
       }
-      if (pathname === '/transactions')
-        return Response.json({ data: [payment] });
+      if (pathname === '/transactions') {
+        return Promise.resolve(Response.json({ data: [payment] }));
+      }
       if (pathname === `/customers/${customerId}/portal-sessions`) {
-        return Response.json({
-          data: {
-            customer_id: customerId,
-            urls: {
-              general: { overview: options.portalOverview ?? overviewUrl },
-              subscriptions: [
-                {
-                  id: subscriptionId,
-                  update_subscription_payment_method: paymentUrl,
-                  cancel_subscription: overviewUrl,
-                },
-              ],
+        return Promise.resolve(
+          Response.json({
+            data: {
+              customer_id: customerId,
+              urls: {
+                general: { overview: options.portalOverview ?? overviewUrl },
+                subscriptions: [
+                  {
+                    id: subscriptionId,
+                    update_subscription_payment_method: paymentUrl,
+                    cancel_subscription: overviewUrl,
+                  },
+                ],
+              },
             },
-          },
-        });
+          }),
+        );
       }
       assert.fail(`Unexpected Paddle request to ${pathname}`);
     },
@@ -237,14 +254,14 @@ function createHarness(
     config,
     logger,
     now: () => now,
-    servicePool: {} as pg.Pool,
-    serviceStore: serviceStore as ServiceStore,
+    servicePool: createStubSqlPool(),
+    serviceStore,
     paddle: {
-      store: paddleStore as PaddleStore,
+      store: paddleStore,
       http: {
         ...paddleHttp,
-        async createCustomerPortalSession(...args) {
-          if (options.portalError) throw options.portalError;
+        createCustomerPortalSession(...args) {
+          if (options.portalError) return Promise.reject(options.portalError);
           return paddleHttp.createCustomerPortalSession(...args);
         },
       },
@@ -264,17 +281,30 @@ const route = '/v1/billing/subscription';
 
 test('cancel and resume reconcile Paddle state, retain paid caps, and leave prepaid credits intact', async (t) => {
   const { app, user, cookie, csrfHeaders, paddleRequests } = createHarness(t);
-  const readCredits = async () =>
-    Promise.all(
-      ['/v1/billing/balance', '/v1/billing/transactions'].map(async (url) => {
-        const response = await app.inject({ url, headers: { cookie } });
-        assert.equal(response.statusCode, 200);
-        return response.json();
-      }),
-    );
+  const readCredits = async () => {
+    const balanceRes = await app.inject({
+      url: '/v1/billing/balance',
+      headers: { cookie },
+    });
+    assert.equal(balanceRes.statusCode, 200);
+    const txRes = await app.inject({
+      url: '/v1/billing/transactions',
+      headers: { cookie },
+    });
+    assert.equal(txRes.statusCode, 200);
+    return [
+      readJsonObject(balanceRes),
+      readJsonObject(txRes),
+      readJson(balanceRes, BalanceSchema),
+      readJson(txRes, TransactionsListSchema),
+    ] as const;
+  };
   const creditsBefore = await readCredits();
-  assert.equal(creditsBefore[0].balance, 725);
-  assert.equal(creditsBefore[1].transactions[0].id, 'credit-topup');
+  assert.equal(creditsBefore[2].balance, 725);
+  assert.equal(
+    must(creditsBefore[3].transactions[0], 'expected topup tx').id,
+    'credit-topup',
+  );
 
   const cancel = await app.inject({
     method: 'POST',
@@ -283,17 +313,15 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
   });
   assert.equal(cancel.statusCode, 200, cancel.body);
   assert.equal(cancel.headers['cache-control'], 'no-store');
-  assert.equal(
-    cancel.json<SubscriptionView>().cancellation_at,
-    periodEnd.toISOString(),
-  );
-  assert.equal(
-    cancel.json<SubscriptionView>().access_until,
-    periodEnd.toISOString(),
-  );
-  assert.equal(cancel.json<SubscriptionView>().tier_id, 'paid_starter');
+  const cancelBody = readJson(cancel, SubscriptionViewSchema);
+  assert.equal(cancelBody.cancellation_at, periodEnd.toISOString());
+  assert.equal(cancelBody.access_until, periodEnd.toISOString());
+  assert.equal(cancelBody.tier_id, 'paid_starter');
   assert.equal(user.tierId, 'paid_starter');
-  assert.deepEqual(await readCredits(), creditsBefore);
+  assert.deepEqual(
+    (await readCredits()).slice(0, 2),
+    creditsBefore.slice(0, 2),
+  );
 
   const duplicateCancel = await app.inject({
     method: 'POST',
@@ -308,9 +336,12 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
   });
   assert.equal(resume.statusCode, 200, resume.body);
   assert.equal(resume.headers['cache-control'], 'no-store');
-  assert.equal(resume.json<SubscriptionView>().cancellation_at, null);
+  assert.equal(readJson(resume, SubscriptionViewSchema).cancellation_at, null);
   assert.equal(user.tierId, 'paid_starter');
-  assert.deepEqual(await readCredits(), creditsBefore);
+  assert.deepEqual(
+    (await readCredits()).slice(0, 2),
+    creditsBefore.slice(0, 2),
+  );
 
   const duplicateResume = await app.inject({
     method: 'POST',
@@ -349,7 +380,7 @@ test('portal returns no-store authenticated overview and payment links', async (
     });
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['cache-control'], 'no-store');
-    assert.deepEqual(response.json(), { url });
+    assert.deepEqual(readJsonObject(response), { url });
   }
   assert.deepEqual(
     paddleRequests.map(({ body }) => body),
@@ -373,7 +404,7 @@ test('portal sanitizes an invalid origin and provider errors in responses and st
     });
     assert.equal(response.statusCode, 503);
     assert.equal(response.headers['cache-control'], 'no-store');
-    assert.equal(response.json().error.code, 'BILLING_PORTAL_UNAVAILABLE');
+    assert.equal(readError(response).error.code, 'BILLING_PORTAL_UNAVAILABLE');
     assert.ok(transport.records.some(({ level }) => level === 'error'));
     const output = response.body + JSON.stringify(transport.records);
     for (const secret of [token, portalOverview, overviewUrl, apiKey])
@@ -420,14 +451,17 @@ test('subscription mutations reject disabled configuration and environment misma
       headers: mismatch.csrfHeaders,
     });
     assert.equal(conflict.statusCode, 409);
-    assert.equal(conflict.json().error.code, 'BILLING_ENVIRONMENT_MISMATCH');
+    assert.equal(
+      readError(conflict).error.code,
+      'BILLING_ENVIRONMENT_MISMATCH',
+    );
     const unavailable = await disabled.app.inject({
       ...request,
       headers: disabled.csrfHeaders,
     });
     assert.equal(unavailable.statusCode, 503);
     assert.equal(
-      unavailable.json().error.code,
+      readError(unavailable).error.code,
       'BILLING_SUBSCRIPTIONS_DISABLED',
     );
   }
@@ -452,7 +486,7 @@ test('portal rejects invalid destinations and a missing payment subscription wit
       payload,
     });
     assert.equal(response.statusCode, 400);
-    assert.equal(response.json().error.code, 'INVALID_PORTAL_DESTINATION');
+    assert.equal(readError(response).error.code, 'INVALID_PORTAL_DESTINATION');
   }
   const response = await app.inject({
     method: 'POST',
@@ -461,6 +495,6 @@ test('portal rejects invalid destinations and a missing payment subscription wit
     payload: { destination: 'payment' },
   });
   assert.equal(response.statusCode, 409);
-  assert.equal(response.json().error.code, 'BILLING_SUBSCRIPTION_MISSING');
+  assert.equal(readError(response).error.code, 'BILLING_SUBSCRIPTION_MISSING');
   assert.deepEqual(paddleRequests, []);
 });

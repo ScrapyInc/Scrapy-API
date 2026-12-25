@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
-import type pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
@@ -13,8 +13,6 @@ import type { PaddleConfig } from '../../../src/config.ts';
 import type {
   CreditBalance,
   CreditTransaction,
-  ServiceReader,
-  ServiceStore,
   Tier,
   User,
 } from '../../../src/db/service/types.ts';
@@ -27,6 +25,35 @@ import {
   STARTER_PRICE,
   USER_ID,
 } from '../../fixtures/subscription-changes.ts';
+import { readError, readJson } from '../../helpers/assert.ts';
+import {
+  createStubServiceReader,
+  createStubServiceStore,
+  createStubSqlPool,
+} from '../../helpers/store-stubs.ts';
+
+const UpgradeQuoteSchema = z.object({
+  id: z.string(),
+  due_now_cents: z.number(),
+  next_total_cents: z.number(),
+  recurring_total_cents: z.number(),
+  currency: z.string(),
+  expires_at: z.string(),
+  renews_at: z.string(),
+});
+const SubscriptionStateSchema = z.object({
+  tier_id: z.string(),
+  paid_through: z.string().nullable().optional(),
+  upgrade_state: z.object({ status: z.string() }).nullable().optional(),
+  pending_downgrade: z
+    .object({
+      target_tier_id: z.string(),
+      effective_at: z.string(),
+      status: z.string(),
+    })
+    .nullable()
+    .optional(),
+});
 
 const UPGRADE_PREVIEW = '/v1/billing/subscription/upgrade/preview';
 const UPGRADE_CONFIRM = '/v1/billing/subscription/upgrade/confirm';
@@ -93,16 +120,18 @@ function createHarness(
     creditPerSearch: 1,
     createdAt: NOW,
   }));
-  const reader = {
-    findUserById: async () => ({ ...user, tierId: fixture.user.tierId }),
-    findAllTiers: async () => tiers,
-    findTierById: async (id) => tiers.find((row) => row.id === id) ?? null,
-    findCreditBalanceByUserId: async () => balance,
-    findCreditTransactionsByUserId: async () => ledger,
-  } satisfies Partial<ServiceReader>;
-  const serviceStore = {
-    async resolveSession() {
-      return {
+  const reader = createStubServiceReader({
+    findUserById: () =>
+      Promise.resolve({ ...user, tierId: fixture.user.tierId }),
+    findAllTiers: () => Promise.resolve(tiers),
+    findTierById: (id) =>
+      Promise.resolve(tiers.find((row) => row.id === id) ?? null),
+    findCreditBalanceByUserId: () => Promise.resolve(balance),
+    findCreditTransactionsByUserId: () => Promise.resolve(ledger),
+  });
+  const serviceStore = createStubServiceStore({
+    resolveSession: () =>
+      Promise.resolve({
         user,
         session: {
           id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -117,15 +146,14 @@ function createHarness(
           revocationReason: null,
           deviceLabel: 'Test',
         },
-      };
-    },
-    withSnapshot: (fn) => fn(reader as unknown as ServiceReader),
-  } satisfies Partial<ServiceStore>;
+      }),
+    withSnapshot: (fn) => fn(reader),
+  });
   const app = buildApp({
     config,
     logger: fixture.logger,
-    servicePool: {} as pg.Pool,
-    serviceStore: serviceStore as unknown as ServiceStore,
+    servicePool: createStubSqlPool(),
+    serviceStore,
     paddle: { store: fixture.paddleStore, http: fixture.paddleHttp },
     now: fixture.now,
   });
@@ -143,13 +171,13 @@ function createHarness(
 test('upgrade preview and confirm return the quote and immediately promote the user tier', async (t) => {
   const h = createHarness(t);
   const before = structuredClone([
-    await h.reader.findCreditBalanceByUserId(),
-    await h.reader.findCreditTransactionsByUserId(),
+    await h.reader.findCreditBalanceByUserId(USER_ID),
+    await h.reader.findCreditTransactionsByUserId(USER_ID, 100),
   ]);
   const preview = await h.post(UPGRADE_PREVIEW);
   assert.equal(preview.statusCode, 200, preview.body);
   assert.equal(preview.headers['cache-control'], 'no-store');
-  const quote = preview.json();
+  const quote = readJson(preview, UpgradeQuoteSchema);
   assert.match(quote.id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(quote, {
     id: quote.id,
@@ -168,15 +196,16 @@ test('upgrade preview and confirm return the quote and immediately promote the u
   const response = await h.post(UPGRADE_CONFIRM, { id: quote.id });
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.equal(response.json().tier_id, 'paid_pro');
-  assert.equal(response.json().upgrade_state.status, 'completed');
-  assert.equal((await h.reader.findUserById()).tierId, 'paid_pro');
+  const confirmBody = readJson(response, SubscriptionStateSchema);
+  assert.equal(confirmBody.tier_id, 'paid_pro');
+  assert.equal(confirmBody.upgrade_state?.status, 'completed');
+  assert.equal((await h.reader.findUserById(USER_ID))?.tierId, 'paid_pro');
   assert.equal(h.previews.length, 2);
   assert.equal(h.updates.length, 1);
   assert.deepEqual(
     [
-      await h.reader.findCreditBalanceByUserId(),
-      await h.reader.findCreditTransactionsByUserId(),
+      await h.reader.findCreditBalanceByUserId(USER_ID),
+      await h.reader.findCreditTransactionsByUserId(USER_ID, 100),
     ],
     before,
   );
@@ -222,15 +251,17 @@ test('upgrade confirmation rejects expired and stale quotes and changed Paddle a
       },
     },
   ];
-  for (const { name, code, change } of cases) {
-    await t.test(name, async (t) => {
+  for (const item of cases) {
+    await t.test(item.name, async (t) => {
       const h = createHarness(t);
       const preview = await h.post(UPGRADE_PREVIEW);
       assert.equal(preview.statusCode, 200, preview.body);
-      change(h);
-      const result = await h.post(UPGRADE_CONFIRM, { id: preview.json().id });
+      item.change(h);
+      const result = await h.post(UPGRADE_CONFIRM, {
+        id: readJson(preview, UpgradeQuoteSchema).id,
+      });
       assert.equal(result.statusCode, 409, result.body);
-      assert.equal(result.json().error.code, code);
+      assert.equal(readError(result).error.code, item.code);
       assert.equal(h.updates.length, 0);
       assert.equal(h.user.tierId, 'paid_starter');
     });
@@ -246,12 +277,12 @@ test('upgrade requires an active Starter subscription in the configured environm
   h.patchSubscription({ environment: 'live' });
   for (const [path, payload] of [
     [UPGRADE_PREVIEW, undefined],
-    [UPGRADE_CONFIRM, { id: quote.json().id }],
+    [UPGRADE_CONFIRM, { id: readJson(quote, UpgradeQuoteSchema).id }],
   ] as const) {
     const wrongEnvironment = await h.post(path, payload);
     assert.equal(wrongEnvironment.statusCode, 409);
     assert.equal(
-      wrongEnvironment.json().error.code,
+      readError(wrongEnvironment).error.code,
       'BILLING_ENVIRONMENT_MISMATCH',
     );
   }
@@ -278,7 +309,7 @@ test('upgrade mutations enforce session, CSRF, valid IDs, and subscription enabl
   for (const payload of [undefined, {}, { id: 'not-a-uuid' }]) {
     const invalid = await h.post(UPGRADE_CONFIRM, payload);
     assert.equal(invalid.statusCode, 400);
-    assert.equal(invalid.json().error.code, 'INVALID_UPGRADE_ID');
+    assert.equal(readError(invalid).error.code, 'INVALID_UPGRADE_ID');
   }
   const disabled = createHarness(t, 'paid_starter', {
     ...CHANGE_CONFIG,
@@ -296,16 +327,17 @@ test('upgrade mutations enforce session, CSRF, valid IDs, and subscription enabl
 test('downgrade schedules Paddle Starter pricing at renewal and retains Pro caps through the paid period', async (t) => {
   const h = createHarness(t, 'paid_pro');
   const before = structuredClone([
-    await h.reader.findCreditBalanceByUserId(),
-    await h.reader.findCreditTransactionsByUserId(),
+    await h.reader.findCreditBalanceByUserId(USER_ID),
+    await h.reader.findCreditTransactionsByUserId(USER_ID, 100),
   ]);
   const effectiveAt = PERIOD_END.toISOString();
   const result = await h.post(DOWNGRADE, { effective_at: effectiveAt });
   assert.equal(result.statusCode, 200, result.body);
   assert.equal(result.headers['cache-control'], 'no-store');
-  assert.equal(result.json().tier_id, 'paid_pro');
-  assert.equal(result.json().paid_through, effectiveAt);
-  assert.deepEqual(result.json().pending_downgrade, {
+  const downgradeBody = readJson(result, SubscriptionStateSchema);
+  assert.equal(downgradeBody.tier_id, 'paid_pro');
+  assert.equal(downgradeBody.paid_through, effectiveAt);
+  assert.deepEqual(downgradeBody.pending_downgrade, {
     target_tier_id: 'paid_starter',
     effective_at: effectiveAt,
     status: 'scheduled',
@@ -374,8 +406,8 @@ test('downgrade schedules Paddle Starter pricing at renewal and retains Pro caps
   );
   assert.deepEqual(
     [
-      await h.reader.findCreditBalanceByUserId(),
-      await h.reader.findCreditTransactionsByUserId(),
+      await h.reader.findCreditBalanceByUserId(USER_ID),
+      await h.reader.findCreditTransactionsByUserId(USER_ID, 100),
     ],
     before,
   );
@@ -393,7 +425,7 @@ test('downgrade rejects requests at the renewal lock, with cancellation, or with
   h.patchSubscription({ cancellationAt: null, environment: 'live' });
   const mismatch = await h.post(DOWNGRADE, payload);
   assert.equal(mismatch.statusCode, 409);
-  assert.equal(mismatch.json().error.code, 'BILLING_ENVIRONMENT_MISMATCH');
+  assert.equal(readError(mismatch).error.code, 'BILLING_ENVIRONMENT_MISMATCH');
 
   const renewal = new Date(+NOW + 30 * 60_000);
   h.patchSubscription({ environment: 'sandbox', paidThrough: renewal });
@@ -401,7 +433,7 @@ test('downgrade rejects requests at the renewal lock, with cancellation, or with
     effective_at: renewal.toISOString(),
   });
   assert.equal(locked.statusCode, 409, locked.body);
-  assert.equal(locked.json().error.code, 'DOWNGRADE_RENEWAL_LOCKED');
+  assert.equal(readError(locked).error.code, 'DOWNGRADE_RENEWAL_LOCKED');
   assert.equal(h.updates.length, 0);
   assert.equal(await h.paddleStore.getDowngradeByUserId(USER_ID), null);
 });
