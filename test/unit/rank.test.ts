@@ -12,6 +12,7 @@ import {
   type StoredProduct,
 } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
+import { must } from '../helpers/assert.ts';
 
 function product(
   overrides: Partial<StoredProduct> &
@@ -139,12 +140,12 @@ test('ranked rows are flat scored rows without internal columns', () => {
     1,
   );
   assert.equal(rows.length, 1);
-  const row = rows[0];
-  assert.equal(row?.score, 10000);
-  assert.equal(row?.itemCode, '0123');
-  assert.equal(row?.itemName, 'חלב');
-  assert.equal(row?.sampleCount, 2);
-  assert.equal(row !== undefined && 'runId' in row, false);
-  assert.equal(row !== undefined && 'updatedAt' in row, false);
-  assert.equal(row !== undefined && 'nameTokens' in row, false);
+  const row = must(rows[0], 'expected ranked row');
+  assert.equal(row.score, 10000);
+  assert.equal(row.itemCode, '0123');
+  assert.equal(row.itemName, 'חלב');
+  assert.equal(row.sampleCount, 2);
+  assert.equal('runId' in row, false);
+  assert.equal('updatedAt' in row, false);
+  assert.equal('nameTokens' in row, false);
 });
