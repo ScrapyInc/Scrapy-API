@@ -6,7 +6,7 @@ import type { ServiceStore } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 
-export interface ApiKeyUser {
+interface ApiKeyUser {
   id: string;
   email: string;
   tier: string;
@@ -43,10 +43,13 @@ export function createApiKeyMiddleware(
     options?.touchApiKeyLastUsed ??
     ((id, n, spacer) => store.touchApiKeyLastUsed(id, n, spacer));
 
-  return async function (request: FastifyRequest, _reply: FastifyReply) {
+  return async (
+    request: FastifyRequest,
+    _reply: FastifyReply,
+  ): Promise<void> => {
     void _reply;
     const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (!authHeader?.startsWith('Bearer ')) {
       throw new HttpError(
         401,
         'UNAUTHORIZED',

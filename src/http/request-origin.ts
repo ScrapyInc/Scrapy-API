@@ -4,6 +4,7 @@ import type { AuthConfig } from '../config.ts';
 import { HttpError } from './errors.ts';
 
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'] as const;
+const LOOPBACK_HOST_SET: ReadonlySet<string> = new Set(LOOPBACK_HOSTS);
 const VITE_DEV_PORT = '5173';
 
 export function allowedOrigins(appOrigin: string): string[] {
@@ -16,7 +17,7 @@ export function allowedOrigins(appOrigin: string): string[] {
   }
   const loopback =
     url.protocol === 'http:' &&
-    (LOOPBACK_HOSTS as readonly string[]).includes(url.hostname) &&
+    LOOPBACK_HOST_SET.has(url.hostname) &&
     url.port === VITE_DEV_PORT;
   if (loopback) {
     for (const host of LOOPBACK_HOSTS) {

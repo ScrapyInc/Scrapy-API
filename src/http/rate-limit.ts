@@ -1,4 +1,4 @@
-export interface RateLimitDecision {
+interface RateLimitDecision {
   allowed: boolean;
   retryAfterSeconds: number;
 }

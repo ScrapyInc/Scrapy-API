@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const BODY_LIMIT_BYTES = 64 * 1024;
 
 export interface FieldDetail {
@@ -47,18 +49,26 @@ export class UnsupportedCountryError extends HttpError {
   }
 }
 
-interface ValidationIssue {
-  instancePath?: string;
-  message?: string;
-  params?: Record<string, unknown>;
-}
+const ValidationParamsSchema = z.object({
+  additionalProperty: z.string().optional().catch(undefined),
+  missingProperty: z.string().optional().catch(undefined),
+});
 
-interface ThrownHttpError {
-  statusCode?: number;
-  code?: string;
-  message?: string;
-  validation?: ValidationIssue[];
-}
+const ValidationIssueSchema = z.object({
+  instancePath: z.string().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+  params: ValidationParamsSchema.optional().catch(undefined),
+});
+
+const ThrownHttpErrorSchema = z.object({
+  statusCode: z.number().optional().catch(undefined),
+  code: z.string().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+  validation: z.array(ValidationIssueSchema).optional().catch(undefined),
+});
+
+type ValidationIssue = z.infer<typeof ValidationIssueSchema>;
+type ThrownHttpError = z.infer<typeof ThrownHttpErrorSchema>;
 
 export interface MappedError {
   statusCode: number;
@@ -69,23 +79,55 @@ export interface MappedError {
   retryAfterSeconds?: number;
 }
 
-export function mapError(error: unknown): MappedError {
-  if (error instanceof HttpError) {
-    return {
-      statusCode: error.statusCode,
-      code: error.code,
-      message: error.message,
-      ...(error.details ? { details: error.details } : {}),
-      ...(error instanceof UnsupportedCountryError
-        ? { supportedCountries: error.supportedCountries }
-        : {}),
-      ...(error.retryAfterSeconds !== undefined
-        ? { retryAfterSeconds: error.retryAfterSeconds }
-        : {}),
-    };
-  }
+const STATUS_ERROR_MAP: ReadonlyMap<number, MappedError> = new Map([
+  [
+    400,
+    { statusCode: 400, code: 'VALIDATION_ERROR', message: 'Invalid request' },
+  ],
+  [
+    401,
+    {
+      statusCode: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Missing or invalid credential',
+    },
+  ],
+  [
+    403,
+    {
+      statusCode: 403,
+      code: 'FORBIDDEN',
+      message: 'Credential is not allowed for this route',
+    },
+  ],
+  [404, { statusCode: 404, code: 'NOT_FOUND', message: 'Not found' }],
+  [
+    409,
+    {
+      statusCode: 409,
+      code: 'CONFLICT',
+      message: 'Request conflicts with an active refresh',
+    },
+  ],
+  [
+    429,
+    {
+      statusCode: 429,
+      code: 'RATE_LIMITED',
+      message: 'Rate limit exceeded',
+    },
+  ],
+  [
+    503,
+    {
+      statusCode: 503,
+      code: 'UNAVAILABLE',
+      message: 'Service unavailable',
+    },
+  ],
+]);
 
-  const thrown = isRecord(error) ? (error as ThrownHttpError) : {};
+function mapFastifyError(thrown: ThrownHttpError): MappedError | undefined {
   if (
     thrown.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ||
     thrown.statusCode === 413
@@ -128,52 +170,38 @@ export function mapError(error: unknown): MappedError {
       details,
     };
   }
+  return undefined;
+}
 
-  const status = thrown.statusCode;
-  if (status === 400) {
+export function mapError(error: unknown): MappedError {
+  if (error instanceof HttpError) {
     return {
-      statusCode: 400,
-      code: 'VALIDATION_ERROR',
-      message: 'Invalid request',
+      statusCode: error.statusCode,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+      ...(error instanceof UnsupportedCountryError
+        ? { supportedCountries: error.supportedCountries }
+        : {}),
+      ...(error.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: error.retryAfterSeconds }
+        : {}),
     };
   }
-  if (status === 401) {
-    return {
-      statusCode: 401,
-      code: 'UNAUTHORIZED',
-      message: 'Missing or invalid credential',
-    };
+
+  const parsedThrown = ThrownHttpErrorSchema.safeParse(error);
+  const thrown = parsedThrown.success ? parsedThrown.data : {};
+  const fastifyError = mapFastifyError(thrown);
+  if (fastifyError !== undefined) {
+    return fastifyError;
   }
-  if (status === 403) {
-    return {
-      statusCode: 403,
-      code: 'FORBIDDEN',
-      message: 'Credential is not allowed for this route',
-    };
-  }
-  if (status === 404) {
-    return { statusCode: 404, code: 'NOT_FOUND', message: 'Not found' };
-  }
-  if (status === 409) {
-    return {
-      statusCode: 409,
-      code: 'CONFLICT',
-      message: 'Request conflicts with an active refresh',
-    };
-  }
-  if (status === 429) {
-    return {
-      statusCode: 429,
-      code: 'RATE_LIMITED',
-      message: 'Rate limit exceeded',
-    };
-  }
-  if (status === 503) {
-    return {
-      statusCode: 503,
-      code: 'UNAVAILABLE',
-      message: 'Service unavailable',
-    };
+
+  const statusMapped =
+    thrown.statusCode === undefined
+      ? undefined
+      : STATUS_ERROR_MAP.get(thrown.statusCode);
+  if (statusMapped !== undefined) {
+    return { ...statusMapped };
   }
   return {
     statusCode: 500,
@@ -205,8 +233,4 @@ function validationPath(issue: ValidationIssue): string {
   const missing = issue.params?.missingProperty;
   if (typeof missing === 'string') return missing;
   return (issue.instancePath ?? '').replace(/^\//, '').replaceAll('/', '.');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
