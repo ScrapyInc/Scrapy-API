@@ -149,11 +149,12 @@ function mockProjection({
         rowCount: response.rowCount ?? 0,
       });
     };
+  let checkouts = 0;
   const mockPool: SqlPool = {
-    query: query('pool'),
+    query: () => assert.fail('Expected a checked-out client'),
     connect: () =>
       Promise.resolve({
-        query: query('transaction'),
+        query: query(String(++checkouts)),
         release() {
           return undefined;
         },
@@ -195,7 +196,8 @@ test('a completed checkout synchronizes both tier rows and closes the intent in 
     active,
   );
   assert.deepEqual(responses, []);
-  const tx = calls.filter(({ connection }) => connection === 'transaction');
+  const begin = must(calls.find(({ sql }) => sql === 'BEGIN'));
+  const tx = calls.filter(({ connection }) => connection === begin.connection);
   assert.equal(tx[0]?.sql, 'BEGIN');
   assert.match(must(tx[2], 'tx 2').sql, /FOR UPDATE$/);
   const tx6 = must(tx[6], 'tx 6');
