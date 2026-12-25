@@ -45,12 +45,21 @@ export function createLogger(
     }
   };
 
+  const makeLogFn = (level: LogLevel): LogFn => {
+    return (
+      first: string | Error | LogMeta,
+      second?: string | LogMeta,
+    ): void => {
+      write(level, first, second);
+    };
+  };
+
   const logger: Logger = {
-    debug: write.bind(undefined, 'debug') as LogFn,
-    info: write.bind(undefined, 'info') as LogFn,
-    warn: write.bind(undefined, 'warn') as LogFn,
-    error: write.bind(undefined, 'error') as LogFn,
-    fatal: write.bind(undefined, 'fatal') as LogFn,
+    debug: makeLogFn('debug'),
+    info: makeLogFn('info'),
+    warn: makeLogFn('warn'),
+    error: makeLogFn('error'),
+    fatal: makeLogFn('fatal'),
     child(next: LogContext): Logger {
       return createLogger(transports, { ...context, ...next }, state, stamp);
     },
@@ -58,27 +67,31 @@ export function createLogger(
   return logger;
 }
 
-export interface NormalizedArgs {
+interface NormalizedArgs {
   message?: string;
   meta: LogMeta;
 }
 
-export function normalizeArgs(first: unknown, second: unknown): NormalizedArgs {
+function normalizeArgs(first: unknown, second: unknown): NormalizedArgs {
   if (first instanceof Error) {
     return {
       message: first.message,
       meta: { ...(isMeta(second) ? second : {}), err: first },
     };
   }
-  return {
-    message:
-      typeof first === 'string'
-        ? first
-        : typeof second === 'string'
-          ? second
-          : undefined,
-    meta: isMeta(first) ? first : isMeta(second) ? second : {},
-  };
+  let message: string | undefined;
+  if (typeof first === 'string') {
+    message = first;
+  } else if (typeof second === 'string') {
+    message = second;
+  }
+  let meta: LogMeta = {};
+  if (isMeta(first)) {
+    meta = first;
+  } else if (isMeta(second)) {
+    meta = second;
+  }
+  return { message, meta };
 }
 
 function isMeta(value: unknown): value is LogMeta {
