@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
-import type { FastifyRequest } from 'fastify';
 
 import {
   assertCsrfProof,
@@ -10,18 +9,11 @@ import {
   readCsrfProof,
   verifyCsrfProof,
 } from '../../../src/auth/csrf.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const SECRET = 'a'.repeat(43);
 const OTHER_SECRET = 'b'.repeat(43);
 const SESSION_PROOF = 'V7zn3oGdCqwJ1jvX6vO4rYq0o8m5oQ8kKj2o1w0h8xE';
-
-function requestWithProof(
-  value: string | string[] | undefined,
-): FastifyRequest {
-  return {
-    headers: value === undefined ? {} : { 'x-csrf-token': value },
-  } as unknown as FastifyRequest;
-}
 
 test('the proof is a 43-character base64url HMAC of the cookie secret and kind', () => {
   const expected = createHmac('sha256', SECRET)
@@ -60,11 +52,13 @@ test('malformed proofs are rejected before any constant-time comparison', () => 
 });
 
 test('assertCsrfProof fails closed with the generic 403 envelope', () => {
-  assert.doesNotThrow(() =>
-    assertCsrfProof(SECRET, 'session', csrfProof(SECRET, 'session')),
-  );
+  assert.doesNotThrow(() => {
+    assertCsrfProof(SECRET, 'session', csrfProof(SECRET, 'session'));
+  });
   assert.throws(
-    () => assertCsrfProof(SECRET, 'session', null),
+    () => {
+      assertCsrfProof(SECRET, 'session', null);
+    },
     (error: unknown) =>
       error instanceof Error &&
       'statusCode' in error &&
@@ -75,11 +69,19 @@ test('assertCsrfProof fails closed with the generic 403 envelope', () => {
   );
 });
 
-test('only a single string CSRF header is read', () => {
-  assert.equal(readCsrfProof(requestWithProof(SESSION_PROOF)), SESSION_PROOF);
-  assert.equal(readCsrfProof(requestWithProof(undefined)), null);
-  assert.equal(
-    readCsrfProof(requestWithProof([SESSION_PROOF, SESSION_PROOF])),
-    null,
+test('only a single string CSRF header is read', async () => {
+  const present = await runWithFastify(
+    { headers: { 'x-csrf-token': SESSION_PROOF } },
+    (request) => readCsrfProof(request),
   );
+  assert.equal(present.result, SESSION_PROOF);
+
+  const missing = await runWithFastify({}, (request) => readCsrfProof(request));
+  assert.equal(missing.result, null);
+
+  const duplicate = await runWithFastify({}, (request) => {
+    request.headers['x-csrf-token'] = [SESSION_PROOF, SESSION_PROOF];
+    return readCsrfProof(request);
+  });
+  assert.equal(duplicate.result, null);
 });

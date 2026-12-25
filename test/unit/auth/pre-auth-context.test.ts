@@ -11,6 +11,7 @@ import {
 } from '../../../src/auth/session.ts';
 import type { PreAuthContext } from '../../../src/db/service/types.ts';
 import { CONTEXT_TTL_MS } from '../../../src/http/cookies.ts';
+import { must } from '../../helpers/assert.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 
@@ -18,28 +19,23 @@ function fakeStore(
   overrides: Partial<PreAuthContextStore> = {},
 ): PreAuthContextStore {
   return {
-    createPreAuthContext() {
-      return Promise.resolve();
-    },
-    async findPreAuthContext() {
-      return null;
-    },
-    async findPreAuthContextRecord() {
-      return null;
-    },
-    async consumePreAuthContext() {
-      return false;
-    },
+    createPreAuthContext: () => Promise.resolve(),
+    findPreAuthContext: () => Promise.resolve(null),
+    findPreAuthContextRecord: () => Promise.resolve(null),
+    consumePreAuthContext: () => Promise.resolve(false),
     ...overrides,
   };
 }
 
 test('creating a context stores only the digest with a 30-minute expiry', async () => {
-  let created: { digest: string; expiresAt: Date } | undefined;
+  const captured: { value: { digest: string; expiresAt: Date } | undefined } = {
+    value: undefined,
+  };
   const service = new PreAuthContextService(
     fakeStore({
-      async createPreAuthContext(secretDigest, expiresAt) {
-        created = { digest: secretDigest, expiresAt };
+      createPreAuthContext: (secretDigest, expiresAt) => {
+        captured.value = { digest: secretDigest, expiresAt };
+        return Promise.resolve();
       },
     }),
     () => NOW,
@@ -51,7 +47,7 @@ test('creating a context stores only the digest with a 30-minute expiry', async 
   assert.equal(context.createdAt.getTime(), NOW.getTime());
   assert.equal(context.expiresAt.getTime(), NOW.getTime() + CONTEXT_TTL_MS);
   assert.equal(CONTEXT_TTL_MS, 30 * 60 * 1000);
-  assert.ok(created);
+  const created = must(captured.value, 'expected created context');
   assert.equal(created.digest, digestSessionSecret(context.secret));
   assert.notEqual(created.digest, context.secret);
   assert.equal(created.expiresAt.getTime(), context.expiresAt.getTime());
@@ -72,9 +68,11 @@ test('liveness checks the digest against the current clock', async () => {
   };
   const service = new PreAuthContextService(
     fakeStore({
-      async findPreAuthContext(secretDigest, now) {
+      findPreAuthContext: (secretDigest, now) => {
         calls.push([secretDigest, now]);
-        return secretDigest === live.secretDigest ? live : null;
+        return Promise.resolve(
+          secretDigest === live.secretDigest ? live : null,
+        );
       },
     }),
     () => NOW,
@@ -93,12 +91,10 @@ test('an expired context is not live and cannot be consumed', async () => {
   let consumed = 0;
   const service = new PreAuthContextService(
     fakeStore({
-      async findPreAuthContext() {
-        return null;
-      },
-      async consumePreAuthContext() {
+      findPreAuthContext: () => Promise.resolve(null),
+      consumePreAuthContext: () => {
         consumed += 1;
-        return false;
+        return Promise.resolve(false);
       },
     }),
     () => NOW,
@@ -112,11 +108,11 @@ test('an expired context is not live and cannot be consumed', async () => {
 test('consumption is single-use and rejects malformed secrets without a query', async () => {
   let remaining = true;
   const store = fakeStore({
-    async consumePreAuthContext(secretDigest) {
+    consumePreAuthContext: (secretDigest) => {
       assert.equal(secretDigest, digestSessionSecret('f'.repeat(43)));
-      if (!remaining) return false;
+      if (!remaining) return Promise.resolve(false);
       remaining = false;
-      return true;
+      return Promise.resolve(true);
     },
   });
   const service = new PreAuthContextService(store, () => NOW);
@@ -148,9 +144,8 @@ test('status distinguishes live, expired, and missing contexts', async () => {
   ]);
   const service = new PreAuthContextService(
     fakeStore({
-      async findPreAuthContextRecord(secretDigest) {
-        return records.get(secretDigest) ?? null;
-      },
+      findPreAuthContextRecord: (secretDigest) =>
+        Promise.resolve(records.get(secretDigest) ?? null),
     }),
     () => NOW,
   );

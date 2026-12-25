@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import {
   CREDENTIAL_WRITE_LIMIT,
   CredentialWriteLimiter,
+  type CredentialWriteRedis,
   credentialWriteKey,
 } from '../../../src/auth/credential-write-limiter.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
+import { must } from '../../helpers/assert.ts';
 
 interface EvalCall {
   numKeys: number;
@@ -14,17 +15,23 @@ interface EvalCall {
 }
 
 function fakeRedis(handler: (call: EvalCall) => unknown): {
-  redis: RedisInstance;
+  redis: CredentialWriteRedis;
   calls: EvalCall[];
 } {
   const calls: EvalCall[] = [];
-  const redis = {
-    async eval(_script: string, numKeys: number, ...args: string[]) {
+  const redis: CredentialWriteRedis = {
+    eval(_script: string, numKeys: number, ...args: string[]) {
       const call = { numKeys, args };
       calls.push(call);
-      return handler(call);
+      try {
+        return Promise.resolve(handler(call));
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error ? error : new Error('Redis eval failed'),
+        );
+      }
     },
-  } as unknown as RedisInstance;
+  };
   return { redis, calls };
 }
 
@@ -46,8 +53,9 @@ test('take sends the one-minute window and the 12-request limit', async () => {
   await limiter.take('203.0.113.9');
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.numKeys, 1);
-  assert.deepEqual(calls[0]!.args, [
+  const call = must(calls[0], 'expected eval call');
+  assert.equal(call.numKeys, 1);
+  assert.deepEqual(call.args, [
     'scrapy:auth:{write:v1}:ip:203.0.113.9',
     '60000',
     '12',

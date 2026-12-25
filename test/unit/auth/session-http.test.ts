@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyRequest } from 'fastify';
 
 import {
   clearContextCookie,
@@ -15,6 +14,7 @@ import {
 } from '../../../src/auth/session-http.ts';
 import type { UserSession } from '../../../src/db/service/types.ts';
 import { createTestAuthConfig } from '../../fixtures/config.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -32,10 +32,6 @@ const SESSION: UserSession = {
   revocationReason: null,
   deviceLabel: 'Windows',
 };
-
-function requestWithCookie(cookie: string): FastifyRequest {
-  return { headers: { cookie } } as unknown as FastifyRequest;
-}
 
 test('cookie names depend on the configured origin', () => {
   assert.equal(
@@ -122,31 +118,29 @@ test('clearing uses the matching name and attributes', () => {
   assert.match(clearContextCookie(config), /^__Host-scrapy-context=;/);
 });
 
-test('requests expose only well-formed session and context secrets', () => {
+test('requests expose only well-formed session and context secrets', async () => {
   const secureConfig = createTestAuthConfig({
     appOrigin: 'https://scrapy.dev',
   });
-  assert.equal(
-    readSessionSecret(
-      requestWithCookie(`__Host-scrapy-session=${SECRET}`),
-      secureConfig,
-    ),
-    SECRET,
+  const singleSession = await runWithFastify(
+    { headers: { cookie: `__Host-scrapy-session=${SECRET}` } },
+    (request) => readSessionSecret(request, secureConfig),
   );
-  assert.equal(
-    readSessionSecret(
-      requestWithCookie(
-        `__Host-scrapy-session=${SECRET}; __Host-scrapy-session=${SECRET}`,
-      ),
-      secureConfig,
-    ),
-    null,
+  assert.equal(singleSession.result, SECRET);
+
+  const duplicateSession = await runWithFastify(
+    {
+      headers: {
+        cookie: `__Host-scrapy-session=${SECRET}; __Host-scrapy-session=${SECRET}`,
+      },
+    },
+    (request) => readSessionSecret(request, secureConfig),
   );
-  assert.equal(
-    readContextSecret(
-      requestWithCookie(`__Host-scrapy-context=${SECRET}`),
-      secureConfig,
-    ),
-    SECRET,
+  assert.equal(duplicateSession.result, null);
+
+  const singleContext = await runWithFastify(
+    { headers: { cookie: `__Host-scrapy-context=${SECRET}` } },
+    (request) => readContextSecret(request, secureConfig),
   );
+  assert.equal(singleContext.result, SECRET);
 });

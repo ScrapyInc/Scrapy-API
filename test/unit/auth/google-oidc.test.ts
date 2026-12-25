@@ -19,15 +19,16 @@ import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
 } from '../../fixtures/google.ts';
+import { fetchInputUrl, must } from '../../helpers/assert.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
 const CLIENT_ID = 'test-google-client-id';
 const CLIENT_SECRET = 'test-google-client-secret';
 
-function baseClaims(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function baseClaims(overrides: { [key: string]: unknown } = {}): {
+  [key: string]: unknown;
+} {
   return {
     iss: 'https://accounts.google.com',
     aud: CLIENT_ID,
@@ -44,7 +45,10 @@ function baseClaims(
   };
 }
 
-function unsignedJwt(payload: Record<string, unknown>, alg = 'none'): string {
+function unsignedJwt(
+  payload: { [key: string]: unknown },
+  alg = 'none',
+): string {
   const encode = (value: unknown) =>
     Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
   return `${encode({ alg, typ: 'JWT' })}.${encode(payload)}.`;
@@ -120,6 +124,17 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
   const idToken = await authority.signIdToken(baseClaims());
 
   const captured: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchStub: typeof fetch = (input, init) => {
+    captured.push({ url: fetchInputUrl(input), init });
+    return Promise.resolve(
+      createJsonFetchResponse(200, {
+        id_token: idToken,
+        access_token: 'secret-access-token-must-be-discarded',
+        refresh_token: 'secret-refresh-token-must-be-discarded',
+        token_type: 'Bearer',
+      }),
+    );
+  };
   const client = new GoogleOidcClient(
     createTestAuthConfig({
       appOrigin: 'http://localhost:5173',
@@ -129,15 +144,7 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
     {
       jwks: authority.jwks,
       now: () => NOW,
-      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-        captured.push({ url: String(input), init });
-        return createJsonFetchResponse(200, {
-          id_token: idToken,
-          access_token: 'secret-access-token-must-be-discarded',
-          refresh_token: 'secret-refresh-token-must-be-discarded',
-          token_type: 'Bearer',
-        });
-      }) as typeof fetch,
+      fetch: fetchStub,
     },
   );
 
@@ -148,12 +155,16 @@ test('B17: exchangeCode sends exact form params, discards access/refresh tokens,
   });
 
   assert.equal(captured.length, 1);
-  assert.equal(captured[0]?.url, GOOGLE_TOKEN_ENDPOINT);
-  assert.equal(captured[0]?.init?.method, 'POST');
-  assert.equal(captured[0]?.init?.redirect, 'manual');
-  assert.ok(captured[0]?.init?.signal instanceof AbortSignal);
+  const call = must(captured[0], 'expected token exchange call');
+  const init = must(call.init, 'expected fetch init');
+  assert.equal(call.url, GOOGLE_TOKEN_ENDPOINT);
+  assert.equal(init.method, 'POST');
+  assert.equal(init.redirect, 'manual');
+  assert.ok(init.signal instanceof AbortSignal);
 
-  const form = new URLSearchParams(String(captured[0]?.init?.body));
+  const form = new URLSearchParams(
+    typeof init.body === 'string' ? init.body : '',
+  );
   assert.equal(form.get('code'), 'auth-code-1');
   assert.equal(form.get('client_id'), CLIENT_ID);
   assert.equal(form.get('client_secret'), CLIENT_SECRET);
@@ -184,15 +195,18 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   const config = createTestAuthConfig();
 
   let invalidGrantCalls = 0;
-  const invalidGrantClient = new GoogleOidcClient(config, {
-    jwks: authority.jwks,
-    fetch: (async () => {
-      invalidGrantCalls += 1;
-      return createJsonFetchResponse(400, {
+  const invalidGrantFetch: typeof fetch = () => {
+    invalidGrantCalls += 1;
+    return Promise.resolve(
+      createJsonFetchResponse(400, {
         error: 'invalid_grant',
         error_description: 'Sensitive upstream grant error detail',
-      });
-    }) as typeof fetch,
+      }),
+    );
+  };
+  const invalidGrantClient = new GoogleOidcClient(config, {
+    jwks: authority.jwks,
+    fetch: invalidGrantFetch,
   });
   const grantErr = await expectGoogleError(
     invalidGrantClient.exchangeCode({ code: 'bad', codeVerifier: 'v' }),
@@ -224,12 +238,13 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
       }),
   ]) {
     let calls = 0;
+    const responseFetch: typeof fetch = () => {
+      calls += 1;
+      return Promise.resolve(responseFactory());
+    };
     const client = new GoogleOidcClient(config, {
       jwks: authority.jwks,
-      fetch: (async () => {
-        calls += 1;
-        return responseFactory();
-      }) as typeof fetch,
+      fetch: responseFetch,
     });
     const err = await expectGoogleError(
       client.exchangeCode({ code: 'c', codeVerifier: 'v' }),
@@ -241,12 +256,13 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   }
 
   let networkCalls = 0;
+  const networkFetch: typeof fetch = () => {
+    networkCalls += 1;
+    return Promise.reject(new Error('ECONNREFUSED 10.0.0.5:443'));
+  };
   const networkFail = new GoogleOidcClient(config, {
     jwks: authority.jwks,
-    fetch: (async () => {
-      networkCalls += 1;
-      throw new Error('ECONNREFUSED 10.0.0.5:443');
-    }) as typeof fetch,
+    fetch: networkFetch,
   });
   const netErr = await expectGoogleError(
     networkFail.exchangeCode({ code: 'c', codeVerifier: 'v' }),
@@ -257,16 +273,17 @@ test('B17: exchangeCode maps invalid_grant to 400 GOOGLE_PROOF_INVALID and other
   assert.equal(netErr.message.includes('ECONNREFUSED'), false);
 
   let aborted = false;
+  const hangingFetch: typeof fetch = (_url, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+        reject(new Error('aborted'));
+      });
+    });
   const hanging = new GoogleOidcClient(config, {
     jwks: authority.jwks,
     tokenTimeoutMs: 25,
-    fetch: ((_url: string | URL | Request, init?: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          aborted = true;
-          reject(new Error('aborted'));
-        });
-      })) as typeof fetch,
+    fetch: hangingFetch,
   });
   await expectGoogleError(
     hanging.exchangeCode({ code: 'c', codeVerifier: 'v' }),
@@ -299,9 +316,10 @@ test('B17: verifyIdToken accepts canonical/bare Google issuer and sanitizes opti
   assert.equal(identity.issuer, 'https://accounts.google.com');
   assert.equal(identity.emailVerified, false);
   assert.equal(identity.picture, undefined);
-  assert.equal(identity.name?.includes('<'), false);
-  assert.equal(identity.name?.includes('>'), false);
-  assert.equal(identity.name?.length, 120);
+  const name = must(identity.name, 'expected sanitized name');
+  assert.equal(name.includes('<'), false);
+  assert.equal(name.includes('>'), false);
+  assert.equal(name.length, 120);
 
   const oversizedPicture = await authority.signIdToken(
     baseClaims({
@@ -354,7 +372,7 @@ test('B17: verifyIdToken rejects alg!=RS256 before JWKS and rejects bad key/issu
     'GOOGLE_PROOF_INVALID',
   );
 
-  const badClaimCases: Array<[string, Record<string, unknown>]> = [
+  const badClaimCases: Array<[string, { [key: string]: unknown }]> = [
     ['wrong issuer', { iss: 'https://evil.example' }],
     ['wrong audience', { aud: 'other-client' }],
     ['multi audience', { aud: [CLIENT_ID, 'other-client'] }],

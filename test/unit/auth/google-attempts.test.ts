@@ -21,13 +21,14 @@ import type {
   PublishGoogleCompletionOutcome,
 } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
+import { must } from '../../helpers/assert.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const FLOW_KEY = Buffer.alloc(32, 9);
 const OTHER_KEY = Buffer.alloc(32, 10);
 
 async function expectHttpError(
-  fn: () => Promise<unknown> | unknown,
+  fn: () => unknown,
   statusCode: number,
   code: string,
 ): Promise<HttpError> {
@@ -96,24 +97,20 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
   let consumeCalls = 0;
 
   const store: GoogleAttemptStore = {
-    async createGoogleAttempt(input) {
+    createGoogleAttempt: (input) => {
       createdInputs.push(input);
-      return createOutcome;
+      return Promise.resolve(createOutcome);
     },
-    async claimGoogleAttempt() {
+    claimGoogleAttempt: () => {
       claimCalls += 1;
-      return claimOutcome;
+      return Promise.resolve(claimOutcome);
     },
-    async publishGoogleCompletion() {
-      return publishOutcome;
-    },
-    async consumeGoogleCompletion() {
+    publishGoogleCompletion: () => Promise.resolve(publishOutcome),
+    consumeGoogleCompletion: () => {
       consumeCalls += 1;
-      return consumeOutcome;
+      return Promise.resolve(consumeOutcome);
     },
-    deleteGoogleAttempt() {
-      return Promise.resolve();
-    },
+    deleteGoogleAttempt: () => Promise.resolve(),
   };
 
   const service = new GoogleAttemptService(store, FLOW_KEY, () => NOW);
@@ -130,14 +127,12 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
     3,
   );
   assert.equal(started.stateDigest, digestSessionSecret(started.state));
-  assert.equal(createdInputs[0]?.stateDigest, started.stateDigest);
-  assert.equal(
-    createdInputs[0]?.encryptedVerifier.includes(started.codeVerifier),
-    false,
-  );
+  const created = must(createdInputs[0], 'expected created attempt input');
+  assert.equal(created.stateDigest, started.stateDigest);
+  assert.equal(created.encryptedVerifier.includes(started.codeVerifier), false);
   assert.equal(
     decryptPkceVerifier(
-      createdInputs[0]!.encryptedVerifier,
+      created.encryptedVerifier,
       started.stateDigest,
       FLOW_KEY,
     ),
@@ -165,7 +160,7 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
   claimOutcome = {
     outcome: 'claimed',
     nonce: started.nonce,
-    encryptedVerifier: createdInputs[0]!.encryptedVerifier,
+    encryptedVerifier: created.encryptedVerifier,
     linkRevision: null,
     expiresAt: started.expiresAt,
   };
@@ -174,10 +169,8 @@ test('B18: GoogleAttemptService generates independent secrets, stores digests/ci
     contextDigest: 'ctx-digest',
   });
   assert.equal(claimed.outcome, 'claimed');
-  if (claimed.outcome === 'claimed') {
-    assert.equal(claimed.codeVerifier, started.codeVerifier);
-    assert.equal(claimed.nonce, started.nonce);
-  }
+  assert.equal(claimed.codeVerifier, started.codeVerifier);
+  assert.equal(claimed.nonce, started.nonce);
 
   for (const [outcome, status, code] of [
     [{ outcome: 'limit_exceeded' }, 429, 'GOOGLE_ATTEMPT_LIMIT'],
