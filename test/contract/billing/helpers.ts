@@ -113,7 +113,7 @@ export async function readBalance(
   pool: pg.Pool,
   userId: string,
 ): Promise<number | null> {
-  const result = await pool.query(
+  const result = await pool.query<{ balance: string | number }>(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
@@ -131,7 +131,12 @@ export async function readTransactions(
     referenceId: string | null;
   }>
 > {
-  const result = await pool.query(
+  const result = await pool.query<{
+    amount: string | number;
+    amount_cents: string | number | null;
+    reason: string;
+    reference_id: string | null;
+  }>(
     `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId],
@@ -139,7 +144,7 @@ export async function readTransactions(
   return result.rows.map((row) => ({
     amount: Number(row.amount),
     amountCents: row.amount_cents === null ? null : Number(row.amount_cents),
-    reason: row.reason as string,
-    referenceId: row.reference_id as string | null,
+    reason: row.reason,
+    referenceId: row.reference_id,
   }));
 }

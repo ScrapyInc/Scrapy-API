@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { z } from 'zod';
 
+import { must, readError, readJson } from '../../helpers/assert.ts';
 import {
   cleanupBillingTestData,
   createDeveloper,
@@ -13,6 +15,14 @@ import {
   readBalance,
   readTransactions,
 } from './helpers.ts';
+
+const TopUpSchema = z.object({
+  developer_id: z.string(),
+  previous_balance: z.number(),
+  added_credits: z.number(),
+  new_balance: z.number(),
+  transaction_id: z.string(),
+});
 
 const EMAIL_PREFIX = 'billing-test-';
 let emailCounter = 0;
@@ -38,7 +48,7 @@ function uniqueEmail(label: string): string {
   return `${EMAIL_PREFIX}${label}-${process.pid}-${emailCounter}@example.com`;
 }
 
-async function topUp(apiKey: string, payload: Record<string, unknown>) {
+async function topUp(apiKey: string, payload: { [key: string]: unknown }) {
   return app.inject({
     method: 'POST',
     url: '/v1/billing/credits/topup',
@@ -54,13 +64,7 @@ test('POST /v1/billing/credits/topup adds credits and records a ledger entry', a
   const response = await topUp(developer.apiKey, { pack_id: 'pack_10usd' });
 
   assert.equal(response.statusCode, 200);
-  const body = response.json<{
-    developer_id: string;
-    previous_balance: number;
-    added_credits: number;
-    new_balance: number;
-    transaction_id: string;
-  }>();
+  const body = readJson(response, TopUpSchema);
   assert.equal(body.developer_id, developer.userId);
   assert.equal(body.previous_balance, 0);
   assert.equal(body.added_credits, 10000);
@@ -71,10 +75,11 @@ test('POST /v1/billing/credits/topup adds credits and records a ledger entry', a
   assert.equal(await readBalance(servicePool, developer.userId), 10000);
   const transactions = await readTransactions(servicePool, developer.userId);
   assert.equal(transactions.length, 1);
-  assert.equal(transactions[0]!.amount, 10000);
-  assert.equal(transactions[0]!.amountCents, 1000);
-  assert.equal(transactions[0]!.reason, 'topup');
-  assert.ok(transactions[0]!.referenceId?.startsWith('pack_10usd:'));
+  const firstTx = must(transactions[0], 'expected first transaction');
+  assert.equal(firstTx.amount, 10000);
+  assert.equal(firstTx.amountCents, 1000);
+  assert.equal(firstTx.reason, 'topup');
+  assert.ok(firstTx.referenceId?.startsWith('pack_10usd:'));
 });
 
 test('POST /v1/billing/credits/topup requires an API key', async () => {
@@ -94,10 +99,7 @@ test('POST /v1/billing/credits/topup rejects an unknown pack without changing th
   const response = await topUp(developer.apiKey, { pack_id: 'pack_999usd' });
 
   assert.equal(response.statusCode, 400);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'INVALID_PACK',
-  );
+  assert.equal(readError(response).error.code, 'INVALID_PACK');
   assert.equal(await readBalance(servicePool, developer.userId), null);
   assert.deepEqual(await readTransactions(servicePool, developer.userId), []);
 });
@@ -115,10 +117,7 @@ test('POST /v1/billing/credits/topup rejects credits that do not match the pack'
   });
 
   assert.equal(response.statusCode, 400);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'INVALID_CREDITS',
-  );
+  assert.equal(readError(response).error.code, 'INVALID_CREDITS');
   assert.equal(await readBalance(servicePool, developer.userId), null);
   assert.deepEqual(await readTransactions(servicePool, developer.userId), []);
 });
@@ -131,10 +130,7 @@ test('POST /v1/billing/credits/topup credits only the API key owner', async () =
   const response = await topUp(owner.apiKey, { pack_id: 'pack_10usd' });
 
   assert.equal(response.statusCode, 200);
-  assert.equal(
-    response.json<{ developer_id: string }>().developer_id,
-    owner.userId,
-  );
+  assert.equal(readJson(response, TopUpSchema).developer_id, owner.userId);
   assert.equal(await readBalance(servicePool, owner.userId), 10000);
   assert.equal(await readBalance(servicePool, other.userId), null);
   assert.deepEqual(await readTransactions(servicePool, other.userId), []);
@@ -153,15 +149,13 @@ test('POST /v1/billing/credits/topup applies a replayed reference only once', as
 
   assert.equal(first.statusCode, 200);
   assert.equal(second.statusCode, 409);
-  assert.equal(
-    second.json<{ error: { code: string } }>().error.code,
-    'DUPLICATE_TRANSACTION',
-  );
+  assert.equal(readError(second).error.code, 'DUPLICATE_TRANSACTION');
   assert.equal(await readBalance(servicePool, developer.userId), 10000);
   const transactions = await readTransactions(servicePool, developer.userId);
   assert.equal(transactions.length, 1);
-  assert.equal(transactions[0]!.amount, 10000);
-  assert.equal(transactions[0]!.amountCents, 1000);
+  const firstTx = must(transactions[0], 'expected first transaction');
+  assert.equal(firstTx.amount, 10000);
+  assert.equal(firstTx.amountCents, 1000);
 });
 
 test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => {
@@ -176,18 +170,18 @@ test('POST /v1/billing/credits/topup accumulates repeat purchases', async () => 
 
   assert.equal(first.statusCode, 200);
   assert.equal(second.statusCode, 200);
-  assert.equal(
-    second.json<{ previous_balance: number }>().previous_balance,
-    10000,
-  );
-  assert.equal(second.json<{ new_balance: number }>().new_balance, 65000);
+  const secondBody = readJson(second, TopUpSchema);
+  assert.equal(secondBody.previous_balance, 10000);
+  assert.equal(secondBody.new_balance, 65000);
   assert.equal(await readBalance(servicePool, developer.userId), 65000);
   const transactions = await readTransactions(servicePool, developer.userId);
   assert.equal(transactions.length, 2);
-  assert.equal(transactions[0]!.amount, 10000);
-  assert.equal(transactions[0]!.amountCents, 1000);
-  assert.equal(transactions[1]!.amount, 55000);
-  assert.equal(transactions[1]!.amountCents, 5000);
+  const firstTx = must(transactions[0], 'expected first transaction');
+  const secondTx = must(transactions[1], 'expected second transaction');
+  assert.equal(firstTx.amount, 10000);
+  assert.equal(firstTx.amountCents, 1000);
+  assert.equal(secondTx.amount, 55000);
+  assert.equal(secondTx.amountCents, 5000);
 });
 
 test('POST /v1/billing/credits/topup resolves catalog cents server-side and preserves unpriced rows', async () => {
@@ -213,9 +207,11 @@ test('POST /v1/billing/credits/topup resolves catalog cents server-side and pres
   assert.equal(response.statusCode, 200);
   const transactions = await readTransactions(servicePool, developer.userId);
   assert.equal(transactions.length, 2);
-  assert.equal(transactions[0]!.referenceId, 'legacy-unpriced');
-  assert.equal(transactions[0]!.amount, 500);
-  assert.equal(transactions[0]!.amountCents, null);
-  assert.equal(transactions[1]!.amount, 115000);
-  assert.equal(transactions[1]!.amountCents, 10000);
+  const firstTx = must(transactions[0], 'expected legacy transaction');
+  const secondTx = must(transactions[1], 'expected catalog transaction');
+  assert.equal(firstTx.referenceId, 'legacy-unpriced');
+  assert.equal(firstTx.amount, 500);
+  assert.equal(firstTx.amountCents, null);
+  assert.equal(secondTx.amount, 115000);
+  assert.equal(secondTx.amountCents, 10000);
 });

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { z } from 'zod';
 
 import { SessionService } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import type { ApiKey, User } from '../../../src/db/service/types.ts';
+import { must, readJson, readJsonObject } from '../../helpers/assert.ts';
 import {
   cleanupBillingTestData,
   createTestApp,
@@ -12,6 +14,18 @@ import {
   createTestServicePool,
   createTestServiceStore,
 } from './helpers.ts';
+
+const KeyUsageSummarySchema = z.object({
+  period: z.string(),
+  as_of: z.string(),
+  keys: z.array(
+    z.object({
+      id: z.string(),
+      calls_count: z.number(),
+      credits_used: z.number(),
+    }),
+  ),
+});
 
 const config = createTestConfig();
 const pool = createTestServicePool(config);
@@ -95,7 +109,7 @@ before(async () => {
      WHERE user_id = $1 AND reference_id = 'recent' RETURNING id`,
     [owner.id, recent],
   );
-  recentTransactionId = rows[0]!.id;
+  recentTransactionId = must(rows[0], 'expected recent transaction').id;
 
   await pool.query(
     `INSERT INTO credit_transactions (user_id, api_key_id, amount, reason, created_at, reference_id)
@@ -138,7 +152,7 @@ test('key usage includes zero-call, expired and revoked keys and scopes usage to
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.deepEqual(response.json(), {
+  assert.deepEqual(readJsonObject(response), {
     period: '30d',
     as_of: asOf,
     keys: [
@@ -187,15 +201,9 @@ test('key usage includes zero-call, expired and revoked keys and scopes usage to
   });
   assert.equal(otherResponse.statusCode, 200);
   assert.deepEqual(
-    otherResponse
-      .json<{
-        keys: Array<{ id: string; calls_count: number; credits_used: number }>;
-      }>()
-      .keys.map(({ id, calls_count, credits_used }) => [
-        id,
-        calls_count,
-        credits_used,
-      ]),
+    readJson(otherResponse, KeyUsageSummarySchema).keys.map(
+      ({ id, calls_count, credits_used }) => [id, calls_count, credits_used],
+    ),
     [[otherKey.id, 1, 17]],
   );
 });
@@ -211,16 +219,15 @@ test('key usage applies period and as_of with inclusive start and exclusive end'
       headers: { cookie: ownerCookie },
     });
     assert.equal(response.statusCode, 200);
-    const body = response.json<{
-      period: string;
-      as_of: string;
-      keys: Array<{ id: string; calls_count: number; credits_used: number }>;
-    }>();
+    const body = readJson(response, KeyUsageSummarySchema);
     assert.equal(body.period, period);
     assert.equal(body.as_of, anchor);
-    const liveUsage = body.keys.find((key) => key.id === liveKey.id);
-    assert.equal(liveUsage?.calls_count, calls);
-    assert.equal(liveUsage?.credits_used, credits);
+    const liveUsage = must(
+      body.keys.find((key) => key.id === liveKey.id),
+      'expected live key usage',
+    );
+    assert.equal(liveUsage.calls_count, calls);
+    assert.equal(liveUsage.credits_used, credits);
   }
 });
 
@@ -231,7 +238,7 @@ test('transaction history retains its response shape for attributed deductions',
   });
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), {
+  assert.deepEqual(readJsonObject(response), {
     period: '30d',
     as_of: asOf,
     transactions: [
