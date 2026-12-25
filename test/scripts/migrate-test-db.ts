@@ -55,13 +55,13 @@ async function migrateTestDatabases(): Promise<void> {
       : { rejectUnauthorized: true },
   });
 
-  console.log('Dropping the disposable service schema...');
+  process.stdout.write('Dropping the disposable service schema...\n');
   const client = await servicePool.connect();
   try {
     await client.query(RESET_SQL);
-    console.log('Applying the fresh service schema...');
+    process.stdout.write('Applying the fresh service schema...\n');
     await client.query(schema);
-    console.log('Service database schema applied successfully.');
+    process.stdout.write('Service database schema applied successfully.\n');
   } catch (error) {
     console.error('Service database migration failed:', error);
     throw error;
@@ -84,13 +84,13 @@ function loadEnvFile(): void {
         }
       }
     }
-    console.log('Loaded .env file');
+    process.stdout.write('Loaded env file\n');
   } catch {
-    console.log('No .env file found, using process.env');
+    process.stdout.write('No env file found, using process.env\n');
   }
 }
 
-migrateTestDatabases().catch((error) => {
+migrateTestDatabases().catch((error: unknown) => {
   console.error('Migration failed:', error);
   process.exit(1);
 });

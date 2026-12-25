@@ -15,6 +15,7 @@ import type {
   UserSubscription,
 } from '../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
+import { createStubPaddleStore } from '../helpers/store-stubs.ts';
 
 export const NOW = new Date('2026-04-10T12:00:00.000Z');
 export const PERIOD_START = new Date('2026-04-01T00:00:00.000Z');
@@ -59,24 +60,11 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
   let upgrade: PaddleUpgrade | null = null;
   let downgrade: PaddleDowngrade | null = null;
   let lock = Promise.resolve();
-  const paddleStore: Pick<
-    PaddleStore,
-    | 'getSubscriptionByUserId'
-    | 'withUserSubscriptionLock'
-    | 'applyProjectedSubscription'
-    | 'scheduleSubscriptionReconciliation'
-    | 'getOpenCheckoutIntent'
-    | 'getUpgradeByUserId'
-    | 'upsertUpgrade'
-    | 'updateUpgradeStatus'
-    | 'getDowngradeByUserId'
-    | 'upsertDowngrade'
-    | 'updateDowngradeStatus'
-  > = {
-    async getSubscriptionByUserId(userId) {
-      return userId === USER_ID ? subscription : null;
+  const paddleStore: PaddleStore = createStubPaddleStore({
+    getSubscriptionByUserId(userId) {
+      return Promise.resolve(userId === USER_ID ? subscription : null);
     },
-    async withUserSubscriptionLock<T>(
+    withUserSubscriptionLock<T>(
       userId: string,
       fn: (
         row: UserSubscription,
@@ -84,18 +72,18 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
       ) => Promise<T>,
     ): Promise<T> {
       assert.equal(userId, USER_ID);
-      const locked = lock.then(() =>
-        fn(subscription, paddleStore as PaddleStore),
-      );
+      const locked = lock.then(() => fn(subscription, paddleStore));
       lock = locked.then(
         () => undefined,
         () => undefined,
       );
       return locked;
     },
-    async applyProjectedSubscription(userId, version, projection) {
+    applyProjectedSubscription(userId, version, projection) {
       assert.equal(userId, USER_ID);
-      if (version !== subscription.projectionVersion) return null;
+      if (version !== subscription.projectionVersion) {
+        return Promise.resolve(null);
+      }
       subscription = {
         ...projection,
         userId,
@@ -103,9 +91,9 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
         projectionVersion: version + 1,
       };
       user.tierId = subscription.tierId;
-      return subscription;
+      return Promise.resolve(subscription);
     },
-    async scheduleSubscriptionReconciliation(userId, at) {
+    scheduleSubscriptionReconciliation(userId, at) {
       assert.equal(userId, USER_ID);
       const previous = subscription.reconcileAt;
       const reconcileAt = previous && previous < at ? previous : at;
@@ -114,51 +102,54 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
         reconcileAt,
         projectionVersion: subscription.projectionVersion + 1,
       };
+      return Promise.resolve();
     },
-    async getOpenCheckoutIntent() {
-      return null;
+    getOpenCheckoutIntent() {
+      return Promise.resolve(null);
     },
-    async getUpgradeByUserId(userId) {
-      return upgrade?.userId === userId ? upgrade : null;
+    getUpgradeByUserId(userId) {
+      return Promise.resolve(upgrade?.userId === userId ? upgrade : null);
     },
-    async upsertUpgrade(input) {
+    upsertUpgrade(input) {
       upgrade = { ...input, createdAt: now, updatedAt: now };
-      return upgrade;
+      return Promise.resolve(upgrade);
     },
-    async updateUpgradeStatus(userId, id, status, expected) {
+    updateUpgradeStatus(userId, id, status, expected) {
       if (
         upgrade?.userId !== userId ||
         upgrade.id !== id ||
         (expected && upgrade.status !== expected)
-      )
-        return null;
+      ) {
+        return Promise.resolve(null);
+      }
       upgrade = { ...upgrade, status, updatedAt: now };
-      return upgrade;
+      return Promise.resolve(upgrade);
     },
-    async getDowngradeByUserId(userId) {
-      return downgrade?.userId === userId ? downgrade : null;
+    getDowngradeByUserId(userId) {
+      return Promise.resolve(downgrade?.userId === userId ? downgrade : null);
     },
-    async upsertDowngrade(input) {
+    upsertDowngrade(input) {
       downgrade = {
         ...input,
         requestedAt: input.requestedAt ?? now,
         updatedAt: now,
       };
-      return downgrade;
+      return Promise.resolve(downgrade);
     },
-    async updateDowngradeStatus(userId, id, status, expected) {
+    updateDowngradeStatus(userId, id, status, expected) {
       if (
         downgrade?.userId !== userId ||
         downgrade.id !== id ||
         (expected && downgrade.status !== expected)
-      )
-        return null;
+      ) {
+        return Promise.resolve(null);
+      }
       downgrade = { ...downgrade, status, updatedAt: now };
-      return downgrade;
+      return Promise.resolve(downgrade);
     },
-  };
+  });
 
-  const user = { id: USER_ID, tierId: tier as string };
+  const user: { id: string; tierId: string } = { id: USER_ID, tierId: tier };
   const period = {
     starts_at: PERIOD_START.toISOString(),
     ends_at: PERIOD_END.toISOString(),
@@ -194,25 +185,25 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
     ...createPaddleHttpClient('sandbox', 'sandbox-test-key', {
       fetch: () => assert.fail('Unexpected Paddle request'),
     }),
-    async getSubscription(id) {
+    getSubscription(id) {
       assert.equal(id, provider.id);
-      return structuredClone(provider);
+      return Promise.resolve(structuredClone(provider));
     },
-    async listTransactions() {
-      return structuredClone(transactions);
+    listTransactions() {
+      return Promise.resolve(structuredClone(transactions));
     },
-    async previewSubscriptionUpdate(id, update) {
+    previewSubscriptionUpdate(id, update) {
       assert.equal(id, provider.id);
       previews.push(update);
-      return {
+      return Promise.resolve({
         customer_id: provider.customer_id,
         next_billed_at: provider.next_billed_at,
         immediate_transaction: { details: { totals: { ...immediateTotals } } },
         next_transaction: { details: { totals: { ...nextTotals } } },
         recurring_transaction_details: { totals: { ...recurringTotals } },
-      };
+      });
     },
-    async updateSubscription(id, update) {
+    updateSubscription(id, update) {
       assert.equal(id, provider.id);
       updates.push(update);
       provider.items = (update.items ?? []).map(({ price_id, quantity }) => ({
@@ -238,7 +229,7 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
           updated_at: now.toISOString(),
         });
       }
-      return structuredClone(provider);
+      return Promise.resolve(structuredClone(provider));
     },
   };
   const logger = createLoggerFactory({
@@ -250,7 +241,7 @@ export function createChangeFixture(tier: PaddlePaidTier = 'paid_starter') {
 
   return {
     config: CHANGE_CONFIG,
-    paddleStore: paddleStore as PaddleStore,
+    paddleStore,
     paddleHttp,
     logger,
     now: () => now,
