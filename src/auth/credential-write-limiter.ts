@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
-import type { RedisInstance } from '../db/redis.ts';
 import { HttpError } from '../http/errors.ts';
+
+interface CredentialWriteRedis {
+  eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
+}
 
 const CREDENTIAL_WRITE_KEY_PREFIX = 'scrapy:auth:{write:v1}:ip:';
 export const CREDENTIAL_WRITE_LIMIT = 12;
@@ -31,11 +34,11 @@ export function credentialWriteKey(ip: string): string {
 }
 
 export class CredentialWriteLimiter {
-  private readonly redis: RedisInstance;
+  private readonly redis: CredentialWriteRedis;
   private readonly options: Required<CredentialWriteLimiterOptions>;
 
   constructor(
-    redis: RedisInstance,
+    redis: CredentialWriteRedis,
     options: CredentialWriteLimiterOptions = {},
   ) {
     this.redis = redis;

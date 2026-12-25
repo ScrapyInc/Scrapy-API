@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type pg from 'pg';
 import { z } from 'zod';
 import { decodeWithSchema } from '../contracts/decode.ts';
+import type { SqlPool } from '../db/rows.ts';
 import { createServiceStore } from '../db/service/index.ts';
 import type { Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
@@ -25,7 +25,7 @@ const BalanceValueSchema = z.union([
 ]);
 
 export interface MeteringDeps {
-  servicePool: pg.Pool;
+  servicePool: SqlPool;
   redis: MeteringRedis;
   logger: Logger;
   now?: () => Date;

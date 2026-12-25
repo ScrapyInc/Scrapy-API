@@ -1,4 +1,3 @@
-import type pg from 'pg';
 import { z } from 'zod';
 
 import { GOOGLE_CANONICAL_ISSUER } from '../../auth/google-oidc.ts';
@@ -9,7 +8,8 @@ import {
   PgIntSchema,
   PgNullableIntSchema,
   PgTimestampSchema,
-  type UnknownPgRow,
+  type SqlClient,
+  type SqlPool,
 } from '../rows.ts';
 import { PgReader } from './reader.ts';
 import {
@@ -206,16 +206,16 @@ function isUuid(value: string): boolean {
 }
 
 export class PgServiceStore implements ServiceStore {
-  private readonly pool: pg.Pool;
+  private readonly pool: SqlPool;
   private readonly logger: Logger;
 
-  constructor(pool: pg.Pool, logger: Logger) {
+  constructor(pool: SqlPool, logger: Logger) {
     this.pool = pool;
     this.logger = logger;
   }
 
   async withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -232,7 +232,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async createUser(email: string, passwordHash: string | null): Promise<User> {
-    const result = await this.pool.query<UnknownPgRow>(
+    const result = await this.pool.query(
       `INSERT INTO users (email, password_hash) VALUES ($1, $2)
        RETURNING ${USER_COLUMNS}`,
       [email, passwordHash],
@@ -241,7 +241,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -260,7 +260,7 @@ export class PgServiceStore implements ServiceStore {
         }
       }
 
-      const inserted = await client.query<UnknownPgRow>(
+      const inserted = await client.query(
         `INSERT INTO users (email, password_hash, full_name)
          VALUES ($1, $2, $3)
          ON CONFLICT (email) DO NOTHING
@@ -284,7 +284,7 @@ export class PgServiceStore implements ServiceStore {
         }
       }
 
-      const session = await client.query<UnknownPgRow>(
+      const session = await client.query(
         `INSERT INTO user_sessions
            (user_id, secret_digest, security_version, sign_in_method, created_at,
             last_activity_at, idle_expires_at, absolute_expires_at, device_label)
@@ -319,7 +319,7 @@ export class PgServiceStore implements ServiceStore {
   async findUserByEmail(email: string): Promise<User | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<UnknownPgRow>(
+      const result = await this.pool.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
         [email],
       );
@@ -330,7 +330,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -349,7 +349,7 @@ export class PgServiceStore implements ServiceStore {
         }
       }
 
-      const locked = await client.query<UnknownPgRow>(
+      const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE email = $1 FOR UPDATE`,
         [input.email],
       );
@@ -410,13 +410,13 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<UnknownPgRow>(
+      const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );
@@ -464,13 +464,13 @@ export class PgServiceStore implements ServiceStore {
   async changePassword(
     input: ChangePasswordInput,
   ): Promise<ChangePasswordOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<UnknownPgRow>(
+      const locked = await client.query(
         `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );
@@ -623,7 +623,7 @@ export class PgServiceStore implements ServiceStore {
 
     const started = Date.now();
     try {
-      const result = await this.pool.query<UnknownPgRow>(
+      const result = await this.pool.query(
         `UPDATE api_keys
          SET ${assignments.join(', ')}
          WHERE id = $1 AND user_id = $2
@@ -648,13 +648,13 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<RotateOwnedApiKeyResult> {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<UnknownPgRow>(
+      const locked = await client.query(
         `SELECT key_type, expires_at::text AS expiry_to_inherit, expires_at <= $3 AS is_expired,
                 label, description
          FROM api_keys
@@ -712,7 +712,7 @@ export class PgServiceStore implements ServiceStore {
     amountCents: number | null = null,
   ): Promise<CreditTransaction> {
     assertValidAmountCents(amountCents);
-    const result = await this.pool.query<UnknownPgRow>(
+    const result = await this.pool.query(
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
@@ -725,7 +725,7 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
   ): Promise<CreditBalance> {
-    const result = await this.pool.query<UnknownPgRow>(
+    const result = await this.pool.query(
       `INSERT INTO credit_balances (user_id, balance, updated_at)
        VALUES ($1, $2, now())
        ON CONFLICT (user_id) DO UPDATE SET
@@ -745,7 +745,7 @@ export class PgServiceStore implements ServiceStore {
     amountCents: number | null = null,
   ): Promise<CreditMutationResult> {
     assertValidAmountCents(amountCents);
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -758,14 +758,14 @@ export class PgServiceStore implements ServiceStore {
         [userId],
       );
 
-      const balance = await client.query<UnknownPgRow>(
+      const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
       const previousBalance = readBalanceValue(balance.rows[0], 0);
 
       if (referenceId !== null) {
-        const duplicate = await client.query<UnknownPgRow>(
+        const duplicate = await client.query(
           `SELECT id, amount, amount_cents FROM credit_transactions
            WHERE user_id = $1 AND reason = $2 AND reference_id = $3 LIMIT 1`,
           [userId, reason, referenceId],
@@ -793,14 +793,14 @@ export class PgServiceStore implements ServiceStore {
         }
       }
 
-      const transaction = await client.query<UnknownPgRow>(
+      const transaction = await client.query(
         `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
         [userId, amount, reason, referenceId, amountCents],
       );
 
-      const updated = await client.query<UnknownPgRow>(
+      const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()
          WHERE user_id = $1
          RETURNING user_id, balance, updated_at`,
@@ -832,7 +832,7 @@ export class PgServiceStore implements ServiceStore {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid metering cost');
     }
 
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -845,7 +845,7 @@ export class PgServiceStore implements ServiceStore {
         [userId],
       );
 
-      const balance = await client.query<UnknownPgRow>(
+      const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
@@ -875,7 +875,7 @@ export class PgServiceStore implements ServiceStore {
         [userId, -amount, referenceId, apiKeyId],
       );
 
-      const updated = await client.query<UnknownPgRow>(
+      const updated = await client.query(
         `UPDATE credit_balances SET balance = balance - $2, updated_at = now()
          WHERE user_id = $1
          RETURNING user_id, balance, updated_at`,
@@ -898,7 +898,7 @@ export class PgServiceStore implements ServiceStore {
   async applyMockPayment(
     request: MockPaymentRequest,
   ): Promise<MockPaymentResult> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -910,13 +910,13 @@ export class PgServiceStore implements ServiceStore {
          ON CONFLICT (user_id) DO NOTHING`,
         [request.userId],
       );
-      const balance = await client.query<UnknownPgRow>(
+      const balance = await client.query(
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [request.userId],
       );
       const currentBalance = readBalanceValue(balance.rows[0], 0);
 
-      const previous = await client.query<UnknownPgRow>(
+      const previous = await client.query(
         `SELECT pack_id, credits, status, previous_balance, new_balance
          FROM sandbox_payments WHERE user_id = $1 AND reference_id = $2`,
         [request.userId, request.referenceId],
@@ -983,7 +983,7 @@ export class PgServiceStore implements ServiceStore {
           request.amountCents,
         ],
       );
-      const updated = await client.query<UnknownPgRow>(
+      const updated = await client.query(
         `UPDATE credit_balances SET balance = balance + $2, updated_at = now()
          WHERE user_id = $1
          RETURNING balance`,
@@ -1123,7 +1123,7 @@ export class PgServiceStore implements ServiceStore {
     reason: SessionRevocationReason,
     now: Date,
   ): Promise<void> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1190,7 +1190,7 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<UnknownPgRow>(
+      const result = await this.pool.query(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2`,
@@ -1232,7 +1232,7 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<UnknownPgRow>(
+      const result = await this.pool.query(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1`,
@@ -1267,7 +1267,7 @@ export class PgServiceStore implements ServiceStore {
   async createGoogleAttempt(
     input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1292,11 +1292,11 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async createSignInGoogleAttempt(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: CreateGoogleAttemptInput,
     binding: Extract<CreateGoogleAttemptInput['binding'], { kind: 'sign_in' }>,
   ): Promise<CreateGoogleAttemptOutcome> {
-    const context = await client.query<UnknownPgRow>(
+    const context = await client.query(
       `SELECT expires_at FROM pre_auth_contexts
        WHERE secret_digest = $1 AND expires_at > $2
        FOR UPDATE`,
@@ -1314,7 +1314,7 @@ export class PgServiceStore implements ServiceStore {
       Math.min(input.expiresAt.getTime(), bindingExpiry),
     );
 
-    const count = await client.query<UnknownPgRow>(
+    const count = await client.query(
       `SELECT COUNT(*)::int AS count FROM google_attempts
        WHERE context_digest = $1 AND expires_at > $2`,
       [binding.contextDigest, input.now],
@@ -1343,11 +1343,11 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async createLinkGoogleAttempt(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: CreateGoogleAttemptInput,
     binding: Extract<CreateGoogleAttemptInput['binding'], { kind: 'link' }>,
   ): Promise<CreateGoogleAttemptOutcome> {
-    const userRes = await client.query<UnknownPgRow>(
+    const userRes = await client.query(
       `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
       [binding.userId],
     );
@@ -1360,7 +1360,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'session_invalid' };
     }
 
-    const sessionRes = await client.query<UnknownPgRow>(
+    const sessionRes = await client.query(
       `SELECT idle_expires_at, absolute_expires_at FROM user_sessions
        WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
          AND idle_expires_at > $3 AND absolute_expires_at > $3
@@ -1385,7 +1385,7 @@ export class PgServiceStore implements ServiceStore {
       ),
     );
 
-    const count = await client.query<UnknownPgRow>(
+    const count = await client.query(
       `SELECT COUNT(*)::int AS count FROM google_attempts
        WHERE session_id = $1 AND expires_at > $2`,
       [binding.sessionId, input.now],
@@ -1417,7 +1417,7 @@ export class PgServiceStore implements ServiceStore {
   async claimGoogleAttempt(
     input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1442,7 +1442,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async claimSignInGoogleAttempt(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: ClaimGoogleAttemptInput,
     binding: Extract<ClaimGoogleAttemptInput['binding'], { kind: 'sign_in' }>,
   ): Promise<ClaimGoogleAttemptOutcome> {
@@ -1456,7 +1456,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'invalid' };
     }
 
-    const attempt = await client.query<UnknownPgRow>(
+    const attempt = await client.query(
       `SELECT nonce, encrypted_verifier, expires_at
        FROM google_attempts
        WHERE state_digest = $1 AND context_digest = $2 AND expires_at > $3
@@ -1488,11 +1488,11 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async claimLinkGoogleAttempt(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: ClaimGoogleAttemptInput,
     binding: Extract<ClaimGoogleAttemptInput['binding'], { kind: 'link' }>,
   ): Promise<ClaimGoogleAttemptOutcome> {
-    const userRes = await client.query<UnknownPgRow>(
+    const userRes = await client.query(
       `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
       [binding.userId],
     );
@@ -1514,7 +1514,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'session_invalid' };
     }
 
-    const attempt = await client.query<UnknownPgRow>(
+    const attempt = await client.query(
       `SELECT link_revision, nonce, encrypted_verifier, expires_at
        FROM google_attempts
        WHERE state_digest = $1 AND session_id = $2 AND expires_at > $3
@@ -1555,7 +1555,7 @@ export class PgServiceStore implements ServiceStore {
   async publishGoogleCompletion(
     input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1578,7 +1578,7 @@ export class PgServiceStore implements ServiceStore {
 
       let observedLink: GoogleCompletionProof['observedLink'] = null;
       if (input.observeLink) {
-        const linked = await client.query<UnknownPgRow>(
+        const linked = await client.query(
           `SELECT g.user_id, u.google_link_revision
            FROM google_identities g
            JOIN users u ON u.id = g.user_id
@@ -1599,7 +1599,7 @@ export class PgServiceStore implements ServiceStore {
         identity: input.identity,
         observedLink,
       };
-      const updated = await client.query<UnknownPgRow>(
+      const updated = await client.query(
         `UPDATE google_attempts
          SET completion_digest = $2,
              completion_proof = $3::jsonb,
@@ -1630,7 +1630,7 @@ export class PgServiceStore implements ServiceStore {
   async consumeGoogleCompletion(
     input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1663,7 +1663,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async consumeSignInGoogleCompletion(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: ConsumeGoogleCompletionInput,
     binding: Extract<
       ConsumeGoogleCompletionInput['binding'],
@@ -1680,7 +1680,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'invalid' };
     }
 
-    const deleted = await client.query<UnknownPgRow>(
+    const deleted = await client.query(
       `DELETE FROM google_attempts
        WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
        RETURNING completion_proof`,
@@ -1698,11 +1698,11 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async consumeLinkGoogleCompletion(
-    client: pg.PoolClient,
+    client: SqlClient,
     input: ConsumeGoogleCompletionInput,
     binding: Extract<ConsumeGoogleCompletionInput['binding'], { kind: 'link' }>,
   ): Promise<ConsumeGoogleCompletionOutcome> {
-    const userRes = await client.query<UnknownPgRow>(
+    const userRes = await client.query(
       `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
       [binding.userId],
     );
@@ -1727,7 +1727,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'session_invalid' };
     }
 
-    const attempt = await client.query<UnknownPgRow>(
+    const attempt = await client.query(
       `SELECT state_digest, link_revision, completion_proof
        FROM google_attempts
        WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
@@ -1767,13 +1767,13 @@ export class PgServiceStore implements ServiceStore {
   async completeGoogleSignIn(
     input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const context = await client.query<UnknownPgRow>(
+      const context = await client.query(
         `SELECT expires_at FROM pre_auth_contexts WHERE secret_digest = $1 FOR UPDATE`,
         [input.contextDigest],
       );
@@ -1789,7 +1789,7 @@ export class PgServiceStore implements ServiceStore {
         return { outcome: 'context_expired' };
       }
 
-      const deleted = await client.query<UnknownPgRow>(
+      const deleted = await client.query(
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
          RETURNING completion_proof`,
@@ -1823,7 +1823,7 @@ export class PgServiceStore implements ServiceStore {
       }
       await client.query('RELEASE SAVEPOINT google_complete_account');
 
-      const sessionRes = await client.query<UnknownPgRow>(
+      const sessionRes = await client.query(
         `INSERT INTO user_sessions
            (user_id, secret_digest, security_version, sign_in_method, created_at,
             last_activity_at, idle_expires_at, absolute_expires_at, device_label)
@@ -1864,14 +1864,14 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async resolveObservedGoogleSignIn(
-    client: pg.PoolClient,
+    client: SqlClient,
     proof: GoogleCompletionProof,
     observedLink: NonNullable<GoogleCompletionProof['observedLink']>,
   ): Promise<
     | { outcome: 'signed_in'; user: User }
     | { outcome: 'abort'; result: 'flow_invalid' }
   > {
-    const userRes = await client.query<UnknownPgRow>(
+    const userRes = await client.query(
       `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
       [observedLink.userId],
     );
@@ -1895,7 +1895,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   private async registerNewGoogleAccount(
-    client: pg.PoolClient,
+    client: SqlClient,
     proof: GoogleCompletionProof,
   ): Promise<
     | { outcome: 'signed_up'; user: User }
@@ -1919,7 +1919,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'abort', result: 'email_required' };
     }
 
-    const insertedUser = await client.query<UnknownPgRow>(
+    const insertedUser = await client.query(
       `INSERT INTO users (email, password_hash, google_link_revision, full_name, avatar_url)
        VALUES ($1, NULL, 1, $2, $3)
        ON CONFLICT (email) DO NOTHING
@@ -1959,13 +1959,13 @@ export class PgServiceStore implements ServiceStore {
   async completeGoogleLink(
     input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const userRes = await client.query<UnknownPgRow>(
+      const userRes = await client.query(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );
@@ -1993,7 +1993,7 @@ export class PgServiceStore implements ServiceStore {
         return { outcome: 'session_invalid' };
       }
 
-      const deleted = await client.query<UnknownPgRow>(
+      const deleted = await client.query(
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
          RETURNING link_revision, completion_proof`,
@@ -2015,7 +2015,7 @@ export class PgServiceStore implements ServiceStore {
       }
 
       const proof = row.completion_proof;
-      const existingForUser = await client.query<UnknownPgRow>(
+      const existingForUser = await client.query(
         `SELECT issuer, subject FROM google_identities WHERE user_id = $1`,
         [input.userId],
       );
@@ -2063,13 +2063,13 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const userRes = await client.query<UnknownPgRow>(
+      const userRes = await client.query(
         `SELECT password_hash, security_version FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );

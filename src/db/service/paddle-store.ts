@@ -1,4 +1,3 @@
-import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { HttpError } from '../../http/errors.ts';
@@ -6,7 +5,9 @@ import {
   PgIntSchema,
   PgNullableTimestampSchema,
   PgTimestampSchema,
-  type UnknownPgRow,
+  type SqlClient,
+  type SqlPool,
+  type SqlQueryable,
 } from '../rows.ts';
 import type {
   PaddleCheckoutIntent,
@@ -308,19 +309,19 @@ const DOWNGRADE_COLUMNS = `
   status, updated_at AS "updatedAt"`;
 
 export class PgPaddleStore implements PaddleStore {
-  private readonly pool: Pool;
-  private client?: PoolClient;
+  private readonly pool: SqlPool;
+  private client?: SqlClient;
 
-  constructor(pool: Pool) {
+  constructor(pool: SqlPool) {
     this.pool = pool;
   }
 
-  private get db(): Pool | PoolClient {
+  private get db(): SqlQueryable {
     return this.client ?? this.pool;
   }
 
   private async transaction<T>(
-    fn: (client: PoolClient) => Promise<T>,
+    fn: (client: SqlClient) => Promise<T>,
   ): Promise<T> {
     if (this.client) return fn(this.client);
 
@@ -346,7 +347,7 @@ export class PgPaddleStore implements PaddleStore {
   async getSubscriptionByUserId(
     userId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1`,
       [userId],
     );
@@ -374,7 +375,7 @@ export class PgPaddleStore implements PaddleStore {
     environment: PaddleEnvironment,
     customerId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND customer_id = $2`,
       [environment, customerId],
     );
@@ -385,7 +386,7 @@ export class PgPaddleStore implements PaddleStore {
     environment: PaddleEnvironment,
     subscriptionId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND subscription_id = $2`,
       [environment, subscriptionId],
     );
@@ -404,7 +405,7 @@ export class PgPaddleStore implements PaddleStore {
       store.client = client;
       await store.insertSubscriptionIfMissing(userId);
 
-      const { rows } = await client.query<UnknownPgRow>(
+      const { rows } = await client.query(
         `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
@@ -421,7 +422,7 @@ export class PgPaddleStore implements PaddleStore {
     projection: SubscriptionProjection,
   ): Promise<UserSubscription | null> {
     return this.transaction(async (client) => {
-      const { rows } = await client.query<UnknownPgRow>(
+      const { rows } = await client.query(
         `UPDATE user_subscriptions
          SET tier_id = $3, environment = $4, customer_id = $5, subscription_id = $6, provider_status = $7,
              payment_id = $8, paid_tier_id = $9, paid_from = $10, paid_through = $11, access_until = $12,
@@ -472,7 +473,7 @@ export class PgPaddleStore implements PaddleStore {
     limit: number,
     environment?: PaddleEnvironment,
   ): Promise<UserSubscription[]> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions
        WHERE reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
        ORDER BY reconcile_at, user_id LIMIT $2`,
@@ -509,7 +510,7 @@ export class PgPaddleStore implements PaddleStore {
   async getOpenCheckoutIntent(
     userId: string,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents WHERE user_id = $1 AND closed_at IS NULL`,
       [userId],
     );
@@ -519,7 +520,7 @@ export class PgPaddleStore implements PaddleStore {
   async createCheckoutIntent(
     input: NewCheckoutIntent,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_checkout_intents (user_id, environment, price_id, provider_reference, customer_id, reconcile_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id) WHERE closed_at IS NULL DO NOTHING
@@ -555,7 +556,7 @@ export class PgPaddleStore implements PaddleStore {
       values.push(value);
       assignments.push(`${column} = $${values.length}`);
     }
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_checkout_intents SET ${assignments.join(', ')}
        WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
       values,
@@ -568,7 +569,7 @@ export class PgPaddleStore implements PaddleStore {
     id: string,
     now: Date,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_checkout_intents
        SET closed_at = $3, reconcile_at = NULL, updated_at = $3
        WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
@@ -582,7 +583,7 @@ export class PgPaddleStore implements PaddleStore {
     limit: number,
     environment?: PaddleEnvironment,
   ): Promise<PaddleCheckoutIntent[]> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents
        WHERE closed_at IS NULL AND reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
        ORDER BY reconcile_at, id LIMIT $2`,
@@ -605,7 +606,7 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${UPGRADE_COLUMNS} FROM paddle_upgrades WHERE user_id = $1`,
       [userId],
     );
@@ -613,7 +614,7 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async upsertUpgrade(input: NewPaddleUpgrade): Promise<PaddleUpgrade> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_upgrades (
          user_id, id, environment, customer_id, subscription_id, from_price_id, to_price_id,
          period_start, period_end, due_now_cents, next_total_cents, recurring_total_cents, expires_at, status
@@ -656,7 +657,7 @@ export class PgPaddleStore implements PaddleStore {
     status: PaddleUpgradeStatus,
     expectedStatus?: PaddleUpgradeStatus,
   ): Promise<PaddleUpgrade | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_upgrades SET status = $3, updated_at = now()
        WHERE user_id = $1 AND id = $2 AND ($4::text IS NULL OR status = $4) RETURNING ${UPGRADE_COLUMNS}`,
       [userId, id, status, expectedStatus],
@@ -665,7 +666,7 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async getDowngradeByUserId(userId: string): Promise<PaddleDowngrade | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `SELECT ${DOWNGRADE_COLUMNS} FROM paddle_downgrades WHERE user_id = $1`,
       [userId],
     );
@@ -673,7 +674,7 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async upsertDowngrade(input: NewPaddleDowngrade): Promise<PaddleDowngrade> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_downgrades (
          user_id, id, environment, customer_id, subscription_id, target_price_id, effective_at, requested_at, status
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $9)
@@ -709,7 +710,7 @@ export class PgPaddleStore implements PaddleStore {
     status: PaddleDowngradeStatus,
     expectedStatus?: PaddleDowngradeStatus,
   ): Promise<PaddleDowngrade | null> {
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_downgrades SET status = $3, updated_at = now()
        WHERE user_id = $1 AND id = $2 AND ($4::text IS NULL OR status = $4) RETURNING ${DOWNGRADE_COLUMNS}`,
       [userId, id, status, expectedStatus],
@@ -754,7 +755,7 @@ export class PgPaddleStore implements PaddleStore {
       );
     }
 
-    const { rows } = await this.db.query<UnknownPgRow>(
+    const { rows } = await this.db.query(
       `WITH due AS (
          SELECT environment, event_id FROM paddle_event_inbox
          WHERE processed_at IS NULL AND available_at <= $1

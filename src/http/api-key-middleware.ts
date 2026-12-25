@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type pg from 'pg';
 import { parseApiKey, validateApiKey } from '../auth/api-keys.ts';
+import type { SqlPool } from '../db/rows.ts';
 import { createServiceStore } from '../db/service/index.ts';
 import type { ServiceStore } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
@@ -23,7 +23,7 @@ declare module 'fastify' {
 export type ApiKeyMiddleware = ReturnType<typeof createApiKeyMiddleware>;
 
 export function createApiKeyMiddleware(
-  servicePool: pg.Pool,
+  servicePool: SqlPool,
   logger: Logger,
   options?: {
     lastUsedSpacerMs?: number;

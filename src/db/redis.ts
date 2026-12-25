@@ -21,9 +21,9 @@ export function createRedisClient(redisUrl: string): RedisInstance {
   return client;
 }
 
-export async function validateRedisConnection(
-  client: RedisInstance,
-): Promise<boolean> {
+export async function validateRedisConnection(client: {
+  ping(): Promise<string>;
+}): Promise<boolean> {
   try {
     const result: string = await client.ping();
     return result === 'PONG';

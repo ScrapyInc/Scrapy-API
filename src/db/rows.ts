@@ -4,6 +4,23 @@ export interface UnknownPgRow {
   [column: string]: unknown;
 }
 
+export interface SqlQueryResult {
+  rows: readonly UnknownPgRow[];
+  rowCount: number | null;
+}
+
+export interface SqlQueryable {
+  query(text: string, values?: readonly unknown[]): Promise<SqlQueryResult>;
+}
+
+export interface SqlClient extends SqlQueryable {
+  release(err?: Error | boolean): void;
+}
+
+export interface SqlPool extends SqlQueryable {
+  connect(): Promise<SqlClient>;
+}
+
 export const PgTimestampSchema = z
   .union([z.date(), z.string().transform((value) => new Date(value))])
   .refine((date) => !Number.isNaN(date.getTime()));

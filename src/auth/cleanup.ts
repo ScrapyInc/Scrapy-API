@@ -1,5 +1,4 @@
-import type pg from 'pg';
-
+import type { SqlPool } from '../db/rows.ts';
 import type { Logger } from '../logger/types.ts';
 
 export const SESSION_CLEANUP_INTERVAL_MS = 60_000;
@@ -36,7 +35,7 @@ WHERE state_digest IN (
 )`;
 
 export async function cleanupExpiredAuthRows(
-  pool: pg.Pool,
+  pool: SqlPool,
   now: Date = new Date(),
 ): Promise<void> {
   const client = await pool.connect();
@@ -54,7 +53,7 @@ export async function cleanupExpiredAuthRows(
   }
 }
 
-export function startSessionCleanup(pool: pg.Pool, logger: Logger): () => void {
+export function startSessionCleanup(pool: SqlPool, logger: Logger): () => void {
   const timer = setInterval(() => {
     void cleanupExpiredAuthRows(pool).catch((error: unknown) => {
       const logged =

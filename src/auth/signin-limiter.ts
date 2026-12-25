@@ -2,8 +2,12 @@ import { createHmac, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
 
-import type { RedisInstance } from '../db/redis.ts';
 import { HttpError } from '../http/errors.ts';
+
+interface SignInRedis {
+  eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
+  zrem(key: string, ...members: string[]): Promise<number>;
+}
 
 export const SIGNIN_KEY_PREFIX = 'scrapy:auth:{signin:v1}';
 const SIGNIN_WINDOW_MS = 5 * 60 * 1000;
@@ -69,12 +73,12 @@ export function signInIpKey(ip: string): string {
 }
 
 export class SignInLimiter {
-  private readonly redis: RedisInstance;
+  private readonly redis: SignInRedis;
   private readonly keySecret: string;
   private readonly options: Required<SignInLimiterOptions>;
 
   constructor(
-    redis: RedisInstance,
+    redis: SignInRedis,
     keySecret: string,
     options: SignInLimiterOptions = {},
   ) {

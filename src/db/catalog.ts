@@ -1,4 +1,3 @@
-import type pg from 'pg';
 import { z } from 'zod';
 
 import type { CountryCode } from '../contracts/chains.ts';
@@ -21,7 +20,12 @@ import {
 } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
-import { PgIntSchema, toCamelCase, type UnknownPgRow } from './rows.ts';
+import {
+  PgIntSchema,
+  type SqlClient,
+  type SqlPool,
+  toCamelCase,
+} from './rows.ts';
 
 const StoredProductRowSchema = z.looseObject({
   chain_id: z.string(),
@@ -154,10 +158,10 @@ export interface LocalVectorResolution {
 }
 
 export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
-  private readonly pool: pg.Pool;
+  private readonly pool: SqlPool;
   private readonly logger: Logger;
 
-  constructor(pool: pg.Pool, logger: Logger) {
+  constructor(pool: SqlPool, logger: Logger) {
     this.pool = pool;
     this.logger = logger;
   }
@@ -165,7 +169,7 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
   async withSnapshot<T>(
     fn: (reader: VectorCatalogReader) => Promise<T>,
   ): Promise<T> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -202,10 +206,10 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
 }
 
 class PgReader implements VectorCatalogReader {
-  private readonly client: pg.PoolClient;
+  private readonly client: SqlClient;
   private readonly logger: Logger;
 
-  constructor(client: pg.PoolClient, logger: Logger) {
+  constructor(client: SqlClient, logger: Logger) {
     this.client = client;
     this.logger = logger;
   }
@@ -214,7 +218,7 @@ class PgReader implements VectorCatalogReader {
     itemCode: string,
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
-    const result = await this.client.query<UnknownPgRow>(SKU_SQL, [
+    const result = await this.client.query(SKU_SQL, [
       itemCode,
       scope.country,
       scope.chainIds,
@@ -226,7 +230,7 @@ class PgReader implements VectorCatalogReader {
     query: string,
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
-    const result = await this.client.query<UnknownPgRow>(NAME_CANDIDATE_SQL, [
+    const result = await this.client.query(NAME_CANDIDATE_SQL, [
       query.trim(),
       normalizeQuery(query),
       tokenize(query),
@@ -247,7 +251,7 @@ class PgReader implements VectorCatalogReader {
       const trimmed = phrase.trim();
       values.push(trimmed, normalizeQuery(trimmed), tokenize(trimmed));
     }
-    const result = await this.client.query<UnknownPgRow>(sql, values);
+    const result = await this.client.query(sql, values);
     const groups = phrases.map(
       (phrase): { phrase: string; products: StoredProduct[] } => ({
         phrase,
@@ -271,10 +275,11 @@ class PgReader implements VectorCatalogReader {
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
     if (documentIds.length === 0) return [];
-    const result = await this.client.query<UnknownPgRow>(
-      READY_VECTOR_PRODUCTS_SQL,
-      [documentIds, scope.country, scope.chainIds],
-    );
+    const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [
+      documentIds,
+      scope.country,
+      scope.chainIds,
+    ]);
     return result.rows.map((row) => decodeStoredProduct(row, this.logger));
   }
 
@@ -299,10 +304,13 @@ class PgReader implements VectorCatalogReader {
     if (documentIds.length === 0) {
       return requests.map(({ phrase }) => ({ phrase, products: [] }));
     }
-    const result = await this.client.query<UnknownPgRow>(
-      READY_VECTOR_PRODUCTS_BATCH_SQL,
-      [documentIds, phraseIndexes, hitIndexes, scope.country, scope.chainIds],
-    );
+    const result = await this.client.query(READY_VECTOR_PRODUCTS_BATCH_SQL, [
+      documentIds,
+      phraseIndexes,
+      hitIndexes,
+      scope.country,
+      scope.chainIds,
+    ]);
     for (const row of result.rows) {
       const parsed = VectorBatchRowSchema.safeParse(row);
       if (!parsed.success) {
@@ -331,7 +339,7 @@ class PgReader implements VectorCatalogReader {
   }
 
   async readSnapshotIdentity(): Promise<string | null> {
-    const result = await this.client.query<UnknownPgRow>(
+    const result = await this.client.query(
       'SELECT pg_current_snapshot()::text AS snapshot',
     );
     const parsed = SnapshotRowSchema.safeParse(result.rows[0]);
