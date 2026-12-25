@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { z } from 'zod';
 
 import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
@@ -20,7 +21,72 @@ import {
 } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
-import { camelizeRow } from './rows.ts';
+import { PgIntSchema, toCamelCase, type UnknownPgRow } from './rows.ts';
+
+const StoredProductRowSchema = z.looseObject({
+  chain_id: z.string(),
+  item_code: z.string(),
+  item_name: z.string().nullable().optional(),
+  manufacture_name: z.string().nullable().optional(),
+  name_tokens: z.array(z.string()),
+});
+
+const NameBatchRowSchema = StoredProductRowSchema.extend({
+  phrase_idx: PgIntSchema,
+});
+
+const VectorBatchRowSchema = StoredProductRowSchema.extend({
+  phrase_idx: PgIntSchema,
+  hit_idx: PgIntSchema,
+});
+
+const SnapshotRowSchema = z.object({
+  snapshot: z.string().nullable(),
+});
+
+const RESERVED_PRODUCT_COLUMNS = new Set([
+  'chain_id',
+  'item_code',
+  'item_name',
+  'manufacture_name',
+  'name_tokens',
+  'phrase_idx',
+  'hit_idx',
+]);
+
+function materializeStoredProduct(
+  data: z.infer<typeof StoredProductRowSchema>,
+): StoredProduct {
+  const product: StoredProduct = {
+    chainId: data.chain_id,
+    itemCode: data.item_code,
+    itemName: data.item_name ?? null,
+    manufactureName: data.manufacture_name ?? null,
+    nameTokens: data.name_tokens,
+  };
+  for (const [column, value] of Object.entries(data)) {
+    if (!RESERVED_PRODUCT_COLUMNS.has(column)) {
+      product[toCamelCase(column)] = value;
+    }
+  }
+  return product;
+}
+
+function invalidCatalogRow(logger: Logger): never {
+  logger.error('Invalid catalog row shape', {
+    flow: 'search',
+    step: 'catalog_row_decode',
+  });
+  throw new HttpError(503, 'UNAVAILABLE', 'Database unavailable', undefined, 5);
+}
+
+function decodeStoredProduct(row: unknown, logger: Logger): StoredProduct {
+  const parsed = StoredProductRowSchema.safeParse(row);
+  if (!parsed.success) {
+    return invalidCatalogRow(logger);
+  }
+  return materializeStoredProduct(parsed.data);
+}
 
 export interface CatalogReader {
   findBySku(itemCode: string, scope: CatalogScope): Promise<StoredProduct[]>;
@@ -104,7 +170,7 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
     try {
       client = await this.pool.connect();
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-      const result = await fn(new PgReader(client));
+      const result = await fn(new PgReader(client, this.logger));
       await client.query('COMMIT');
       return result;
     } catch (error) {
@@ -137,35 +203,37 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
 
 class PgReader implements VectorCatalogReader {
   private readonly client: pg.PoolClient;
+  private readonly logger: Logger;
 
-  constructor(client: pg.PoolClient) {
+  constructor(client: pg.PoolClient, logger: Logger) {
     this.client = client;
+    this.logger = logger;
   }
 
   async findBySku(
     itemCode: string,
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
-    const result = await this.client.query(SKU_SQL, [
+    const result = await this.client.query<UnknownPgRow>(SKU_SQL, [
       itemCode,
       scope.country,
       scope.chainIds,
     ]);
-    return result.rows.map(asStoredProduct);
+    return result.rows.map((row) => decodeStoredProduct(row, this.logger));
   }
 
   async findNameCandidates(
     query: string,
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
-    const result = await this.client.query(NAME_CANDIDATE_SQL, [
+    const result = await this.client.query<UnknownPgRow>(NAME_CANDIDATE_SQL, [
       query.trim(),
       normalizeQuery(query),
       tokenize(query),
       scope.country,
       scope.chainIds,
     ]);
-    return result.rows.map(asStoredProduct);
+    return result.rows.map((row) => decodeStoredProduct(row, this.logger));
   }
 
   async findNameCandidatesBatch(
@@ -179,14 +247,21 @@ class PgReader implements VectorCatalogReader {
       const trimmed = phrase.trim();
       values.push(trimmed, normalizeQuery(trimmed), tokenize(trimmed));
     }
-    const result = await this.client.query(sql, values);
-    const groups = phrases.map((phrase) => ({
-      phrase,
-      products: [] as StoredProduct[],
-    }));
+    const result = await this.client.query<UnknownPgRow>(sql, values);
+    const groups = phrases.map(
+      (phrase): { phrase: string; products: StoredProduct[] } => ({
+        phrase,
+        products: [],
+      }),
+    );
     for (const row of result.rows) {
-      const { phrase_idx, ...productRow } = row;
-      groups[Number(phrase_idx)]?.products.push(asStoredProduct(productRow));
+      const parsed = NameBatchRowSchema.safeParse(row);
+      if (!parsed.success) {
+        return invalidCatalogRow(this.logger);
+      }
+      groups[parsed.data.phrase_idx]?.products.push(
+        materializeStoredProduct(parsed.data),
+      );
     }
     return groups;
   }
@@ -196,12 +271,11 @@ class PgReader implements VectorCatalogReader {
     scope: CatalogScope,
   ): Promise<StoredProduct[]> {
     if (documentIds.length === 0) return [];
-    const result = await this.client.query(READY_VECTOR_PRODUCTS_SQL, [
-      documentIds,
-      scope.country,
-      scope.chainIds,
-    ]);
-    return result.rows.map(asStoredProduct);
+    const result = await this.client.query<UnknownPgRow>(
+      READY_VECTOR_PRODUCTS_SQL,
+      [documentIds, scope.country, scope.chainIds],
+    );
+    return result.rows.map((row) => decodeStoredProduct(row, this.logger));
   }
 
   async findByDocumentIdsBatch(
@@ -225,37 +299,46 @@ class PgReader implements VectorCatalogReader {
     if (documentIds.length === 0) {
       return requests.map(({ phrase }) => ({ phrase, products: [] }));
     }
-    const result = await this.client.query(READY_VECTOR_PRODUCTS_BATCH_SQL, [
-      documentIds,
-      phraseIndexes,
-      hitIndexes,
-      scope.country,
-      scope.chainIds,
-    ]);
+    const result = await this.client.query<UnknownPgRow>(
+      READY_VECTOR_PRODUCTS_BATCH_SQL,
+      [documentIds, phraseIndexes, hitIndexes, scope.country, scope.chainIds],
+    );
     for (const row of result.rows) {
-      const { phrase_idx, hit_idx, ...productRow } = row;
-      const phraseIndex = Number(phrase_idx);
-      const hitIndex = Number(hit_idx);
-      if (!Number.isInteger(phraseIndex) || !Number.isInteger(hitIndex))
+      const parsed = VectorBatchRowSchema.safeParse(row);
+      if (!parsed.success) {
+        return invalidCatalogRow(this.logger);
+      }
+      const phraseIndex = parsed.data.phrase_idx;
+      const hitIndex = parsed.data.hit_idx;
+      if (!Number.isInteger(phraseIndex) || !Number.isInteger(hitIndex)) {
         continue;
+      }
       const phraseSlots = slots[phraseIndex];
-      if (!phraseSlots || hitIndex < 0 || hitIndex >= phraseSlots.length)
+      if (!phraseSlots || hitIndex < 0 || hitIndex >= phraseSlots.length) {
         continue;
-      phraseSlots[hitIndex] = asStoredProduct(productRow);
+      }
+      phraseSlots[hitIndex] = materializeStoredProduct(parsed.data);
     }
-    return requests.map(({ phrase }, index) => ({
-      phrase,
-      products: slots[index]!.filter(
-        (product): product is StoredProduct => product !== undefined,
-      ),
-    }));
+    return requests.map(({ phrase }, index) => {
+      const products: StoredProduct[] = [];
+      for (const product of slots[index] ?? []) {
+        if (product !== undefined) {
+          products.push(product);
+        }
+      }
+      return { phrase, products };
+    });
   }
 
   async readSnapshotIdentity(): Promise<string | null> {
-    const result = await this.client.query<{ snapshot: string | null }>(
+    const result = await this.client.query<UnknownPgRow>(
       'SELECT pg_current_snapshot()::text AS snapshot',
     );
-    const snapshot = result.rows[0]?.snapshot;
+    const parsed = SnapshotRowSchema.safeParse(result.rows[0]);
+    if (!parsed.success) {
+      return null;
+    }
+    const snapshot = parsed.data.snapshot;
     return typeof snapshot === 'string' && snapshot.trim().length > 0
       ? snapshot
       : null;
@@ -453,8 +536,4 @@ async function readSnapshotIdentity(
 
 function productKey(product: StoredProduct): string {
   return JSON.stringify([product.chainId, product.itemCode]);
-}
-
-function asStoredProduct(row: Record<string, unknown>): StoredProduct {
-  return camelizeRow(row) as StoredProduct;
 }

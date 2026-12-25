@@ -1,3 +1,30 @@
+import { z } from 'zod';
+
+export interface UnknownPgRow {
+  [column: string]: unknown;
+}
+
+export const PgTimestampSchema = z
+  .union([z.date(), z.string().transform((value) => new Date(value))])
+  .refine((date) => !Number.isNaN(date.getTime()));
+
+export const PgNullableTimestampSchema = PgTimestampSchema.nullable()
+  .optional()
+  .transform((value) => value ?? null);
+
+export const PgIntSchema = z.union([
+  z.number(),
+  z
+    .string()
+    .regex(/^-?\d+$/)
+    .transform(Number)
+    .pipe(z.number()),
+]);
+
+export const PgNullableIntSchema = PgIntSchema.nullable()
+  .optional()
+  .transform((value) => value ?? null);
+
 export function toCamelCase(column: string): string {
   const parts = column.split('_').filter((part) => part.length > 0);
   const [first, ...rest] = parts;

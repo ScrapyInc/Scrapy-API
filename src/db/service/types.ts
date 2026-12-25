@@ -237,7 +237,7 @@ export type ChangePasswordOutcome =
   | { outcome: 'password_changed' }
   | { outcome: 'session_changed' };
 
-export interface GoogleObservedLink {
+interface GoogleObservedLink {
   userId: string;
   revision: number;
 }
