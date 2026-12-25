@@ -3,19 +3,19 @@ import { test } from 'node:test';
 
 import { PaddleHttpError } from '../../../src/billing/paddle-http.ts';
 import { createSubscriptionDowngradeService } from '../../../src/billing/subscription-downgrade.ts';
-import type { ServiceReader } from '../../../src/db/service/types.ts';
 import {
   createChangeFixture,
   PERIOD_END,
   USER_ID,
 } from '../../fixtures/subscription-changes.ts';
+import { createStubServiceReader } from '../../helpers/store-stubs.ts';
 
 test('downgrade rechecks the renewal lock after Paddle responds', async () => {
   const h = createChangeFixture('paid_pro');
   const lockedAt = +PERIOD_END - 30 * 60_000;
   h.setNow(new Date(lockedAt - 1));
-  const getSource = h.paddleHttp.getSubscription;
-  h.paddleHttp.getSubscription = async (id) => {
+  const getSource = h.paddleHttp.getSubscription.bind(h.paddleHttp);
+  h.paddleHttp.getSubscription = (id) => {
     h.setNow(new Date(lockedAt));
     return getSource(id);
   };
@@ -59,14 +59,14 @@ test('downgrade refuses provider cancellation and provider renewal drift', async
 
 test('concurrent downgrade requests claim one provider write', async () => {
   const h = createChangeFixture('paid_pro');
-  const reader = {
-    findUserById: async () => null,
-    findAllTiers: async () => [],
-  };
+  const reader = createStubServiceReader({
+    findUserById: () => Promise.resolve(null),
+    findAllTiers: () => Promise.resolve([]),
+  });
   const service = createSubscriptionDowngradeService({
     ...h,
     serviceStore: {
-      withSnapshot: (fn) => fn(reader as unknown as ServiceReader),
+      withSnapshot: (fn) => fn(reader),
     },
   });
   const results = await Promise.allSettled([
@@ -92,9 +92,8 @@ test('a definite Paddle rejection fails the downgrade without changing the tier'
     ...h,
     serviceStore: { withSnapshot: () => assert.fail() },
   });
-  h.paddleHttp.updateSubscription = async () => {
-    throw new PaddleHttpError(400);
-  };
+  h.paddleHttp.updateSubscription = () =>
+    Promise.reject(new PaddleHttpError(400));
 
   await assert.rejects(service.schedule(USER_ID, PERIOD_END), {
     statusCode: 503,

@@ -7,6 +7,7 @@ import type {
   PaddleEnvironment,
   UserSubscription,
 } from '../../../src/db/service/types.ts';
+import { HttpError } from '../../../src/http/errors.ts';
 
 const token = 'test-bearer-link-token';
 const settings = {
@@ -68,13 +69,13 @@ function fixture({
       checkoutEnvironment: environment,
       [environment]: settings,
     },
-    paddleStore: { getSubscriptionByUserId: async () => row },
+    paddleStore: { getSubscriptionByUserId: () => Promise.resolve(row) },
     paddleHttp: {
       environment,
-      async createCustomerPortalSession(...args) {
+      createCustomerPortalSession(...args) {
         calls.push(args);
-        if (requestError) throw requestError;
-        return (
+        if (requestError) return Promise.reject(requestError);
+        return Promise.resolve(
           response ?? {
             customer_id: 'ctm_a',
             urls: {
@@ -92,7 +93,7 @@ function fixture({
                 },
               ],
             },
-          }
+          },
         );
       },
     },
@@ -101,9 +102,16 @@ function fixture({
 }
 
 function isRedactedPortalError(error: unknown): boolean {
-  assert.ok(error instanceof Error);
+  assert.ok(error instanceof HttpError);
   assert.deepEqual(
-    { ...error, message: error.message },
+    {
+      name: error.name,
+      statusCode: error.statusCode,
+      code: error.code,
+      details: error.details,
+      retryAfterSeconds: error.retryAfterSeconds,
+      message: error.message,
+    },
     {
       name: 'HttpError',
       statusCode: 503,

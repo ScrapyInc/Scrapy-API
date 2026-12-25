@@ -13,6 +13,7 @@ import {
 } from '../../../src/billing/paddle-reader.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
 import type { PaddleDowngrade } from '../../../src/db/service/types.ts';
+import { must } from '../../helpers/assert.ts';
 
 const config: PaddleConfig = {
   checkoutEnvironment: 'sandbox',
@@ -64,11 +65,13 @@ function client(
 ) {
   return {
     environment: 'sandbox' as const,
-    getSubscription: async () => subscription,
-    listSubscriptionsByCustomer: async () => subscriptions,
-    getTransaction: async () => transaction,
-    listTransactions: async (filter: { status?: string }) =>
-      recent.filter((row) => !filter.status || row.status === filter.status),
+    getSubscription: () => Promise.resolve(subscription),
+    listSubscriptionsByCustomer: () => Promise.resolve(subscriptions),
+    getTransaction: () => Promise.resolve(transaction),
+    listTransactions: (filter: { status?: string }) =>
+      Promise.resolve(
+        recent.filter((row) => !filter.status || row.status === filter.status),
+      ),
   };
 }
 
@@ -157,11 +160,9 @@ test('reads only this subscription’s completed payment and first recurring fai
     [completed.id],
   );
   assert.equal(snapshot.renewalFailures.length, 1);
-  assert.equal(snapshot.renewalFailures[0]?.id, failed.id);
-  assert.equal(
-    snapshot.renewalFailures[0]?.failedAt.toISOString(),
-    '2026-02-02T00:00:00.000Z',
-  );
+  const failure = must(snapshot.renewalFailures[0], 'expected renewal failure');
+  assert.equal(failure.id, failed.id);
+  assert.equal(failure.failedAt.toISOString(), '2026-02-02T00:00:00.000Z');
 });
 
 test('reads native scheduled cancellation and the provider-confirmed next-renewal downgrade', async () => {
@@ -229,9 +230,10 @@ test('normalizes an upgrade payment with both the new charge and the old price c
     client(updated, { recent: [upgrade, unrelated] }),
   );
   const state = await reader.readSubscription({ subscriptionId: sub.id });
-  assert.equal(state?.upgradeReference, 'upgrade');
+  assert.ok(state);
+  assert.equal(state.upgradeReference, 'upgrade');
   assert.deepEqual(
-    state?.payments.map(({ id, tierId, upgradeReference }) => [
+    state.payments.map(({ id, tierId, upgradeReference }) => [
       id,
       tierId,
       upgradeReference,

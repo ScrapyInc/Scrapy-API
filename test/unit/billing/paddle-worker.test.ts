@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
-
 import { createPaddleProjector } from '../../../src/billing/paddle-projection.ts';
 import type { PaddleSubscriptionSnapshot } from '../../../src/billing/paddle-reader.ts';
 import {
   type BillingWorkerDeps,
   runBillingWorkerTick,
 } from '../../../src/billing/paddle-worker.ts';
+import type { SqlPool, UnknownPgRow } from '../../../src/db/rows.ts';
 import { PgPaddleStore } from '../../../src/db/service/paddle-store.ts';
 import type {
   PaddleCheckoutIntent,
@@ -16,6 +15,7 @@ import type {
 } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import { must } from '../../helpers/assert.ts';
 
 const now = new Date('2026-04-01T12:00:00Z');
 const started = new Date('2026-03-01T00:00:00Z');
@@ -90,7 +90,7 @@ function setup(events: PaddleEventInboxRow[] = []) {
   >[0][] = [];
   const tokens = new Set<string>();
   const store: BillingWorkerDeps['store'] = {
-    async leaseDuePaddleEvents(limit, token, duration, at, environment) {
+    leaseDuePaddleEvents: (limit, token, duration, at, environment) => {
       assert.ok(!tokens.has(token));
       tokens.add(token);
       assert.ok(duration > 0);
@@ -108,17 +108,21 @@ function setup(events: PaddleEventInboxRow[] = []) {
         row.leaseUntil = new Date(at.getTime() + duration);
         row.attempts += 1;
       }
-      return due;
+      return Promise.resolve(due);
     },
-    async findSubscriptionBySubscriptionId(environment, id) {
+    findSubscriptionBySubscriptionId: (environment, id) => {
       assert.equal(environment, 'sandbox');
-      return id === subscription.subscriptionId ? subscription : null;
+      return Promise.resolve(
+        id === subscription.subscriptionId ? subscription : null,
+      );
     },
-    async findSubscriptionByCustomerId(environment, id) {
+    findSubscriptionByCustomerId: (environment, id) => {
       assert.equal(environment, 'sandbox');
-      return id === subscription.customerId ? subscription : null;
+      return Promise.resolve(
+        id === subscription.customerId ? subscription : null,
+      );
     },
-    async markPaddleEventProcessed(environment, id, token, when) {
+    markPaddleEventProcessed: (environment, id, token, when) => {
       const row = events.find(
         (candidate) =>
           candidate.environment === environment && candidate.eventId === id,
@@ -128,9 +132,9 @@ function setup(events: PaddleEventInboxRow[] = []) {
       row.processedAt = when;
       row.leaseToken = null;
       row.leaseUntil = null;
-      return true;
+      return Promise.resolve(true);
     },
-    async releasePaddleEventForRetry(environment, id, token, when) {
+    releasePaddleEventForRetry: (environment, id, token, when) => {
       const row = events.find(
         (candidate) =>
           candidate.environment === environment && candidate.eventId === id,
@@ -140,20 +144,12 @@ function setup(events: PaddleEventInboxRow[] = []) {
       row.availableAt = when;
       row.leaseToken = null;
       row.leaseUntil = null;
-      return true;
+      return Promise.resolve(true);
     },
-    async listDueSubscriptionReconciliations() {
-      return [];
-    },
-    async listDueCheckoutIntentReconciliations() {
-      return [];
-    },
-    async claimDueSubscriptionReconciliation() {
-      return true;
-    },
-    async claimDueCheckoutIntentReconciliation() {
-      return true;
-    },
+    listDueSubscriptionReconciliations: () => Promise.resolve([]),
+    listDueCheckoutIntentReconciliations: () => Promise.resolve([]),
+    claimDueSubscriptionReconciliation: () => Promise.resolve(true),
+    claimDueCheckoutIntentReconciliation: () => Promise.resolve(true),
   };
   const deps: BillingWorkerDeps = {
     environment: 'sandbox',
@@ -161,9 +157,9 @@ function setup(events: PaddleEventInboxRow[] = []) {
     logger,
     now: () => clock,
     projector: {
-      async reconcileUserSubscription(input) {
+      reconcileUserSubscription: (input) => {
         calls.push(input);
-        return null;
+        return Promise.resolve(null);
       },
     },
   };
@@ -217,17 +213,19 @@ test('releases transient failures with exponential backoff and logs no raw error
   const row = event();
   const succeedingRow = event({ eventId: 'evt_success' });
   const { deps, calls, transport, advanceTo } = setup([row, succeedingRow]);
-  const reconcile = deps.projector.reconcileUserSubscription;
+  const reconcile = deps.projector.reconcileUserSubscription.bind(
+    deps.projector,
+  );
   const sensitive = 'response with credentials and private payload';
   let failures = 0;
-  deps.projector.reconcileUserSubscription = async (input) => {
+  deps.projector.reconcileUserSubscription = (input) => {
     if (
       input.transactionId === 'txn_completed' &&
       row.leaseToken &&
       failures < 2
     ) {
       failures += 1;
-      throw new Error(sensitive);
+      return Promise.reject(new Error(sensitive));
     }
     return reconcile(input);
   };
@@ -260,27 +258,24 @@ test('releases transient failures with exponential backoff and logs no raw error
 test('polls due subscriptions and checkout intents and only reconciles claimed rows', async () => {
   const { deps, calls } = setup();
   const unclaimed = { ...subscription, userId: 'already-claimed' };
-  deps.store.listDueSubscriptionReconciliations = async (
-    at,
-    limit,
-    environment,
-  ) => {
+  deps.store.listDueSubscriptionReconciliations = (at, limit, environment) => {
     assert.equal(at, now);
     assert.ok(limit > 0);
     assert.equal(environment, 'sandbox');
-    return [unclaimed, subscription];
+    return Promise.resolve([unclaimed, subscription]);
   };
-  deps.store.listDueCheckoutIntentReconciliations = async () => [checkout];
-  deps.store.claimDueSubscriptionReconciliation = async (row, at, until) => {
+  deps.store.listDueCheckoutIntentReconciliations = () =>
+    Promise.resolve([checkout]);
+  deps.store.claimDueSubscriptionReconciliation = (row, at, until) => {
     assert.equal(at, now);
     assert.ok(until > at);
-    return row !== unclaimed;
+    return Promise.resolve(row !== unclaimed);
   };
-  deps.store.claimDueCheckoutIntentReconciliation = async (row, at, until) => {
+  deps.store.claimDueCheckoutIntentReconciliation = (row, at, until) => {
     assert.equal(row, checkout);
     assert.equal(at, now);
     assert.ok(until > at);
-    return true;
+    return Promise.resolve(true);
   };
   await runBillingWorkerTick(deps);
   assert.deepEqual(calls, [
@@ -298,11 +293,11 @@ test('shutdown settles in-flight work and leaves subsequent rows unleased', asyn
   const first = event();
   const second = event({ eventId: 'evt_second' });
   const { deps } = setup([first, second]);
-  deps.projector.reconcileUserSubscription = async () => {
+  deps.projector.reconcileUserSubscription = () => {
     controller.abort();
-    return null;
+    return Promise.resolve(null);
   };
-  deps.store.listDueSubscriptionReconciliations = async () =>
+  deps.store.listDueSubscriptionReconciliations = () =>
     assert.fail('Worker still polling after shutdown');
   await runBillingWorkerTick(deps, controller.signal);
   assert.equal(first.processedAt, now);
@@ -316,35 +311,44 @@ test('commits both tiers atomically through the real projector before settling t
     payload: { id: 'sub_user' },
   });
   const { deps } = setup([row]);
-  const queries: Array<{ sql: string; values: unknown[]; connection: string }> =
-    [];
-  const projected = {
+  const queries: Array<{
+    sql: string;
+    values: readonly unknown[];
+    connection: string;
+  }> = [];
+  const projected: UnknownPgRow = {
     ...subscription,
     tierId: 'paid_starter',
     projectionVersion: 2,
   };
+  const subscriptionRow: UnknownPgRow = { ...subscription };
   const query =
     (connection: string) =>
-    async (sql: string, values: unknown[] = []) => {
-      sql = sql.replace(/\s+/g, ' ').trim();
-      queries.push({ sql, values, connection });
-      if (sql.startsWith('SELECT') && sql.includes('FROM user_subscriptions'))
-        return { rows: [subscription] };
-      if (sql.startsWith('UPDATE user_subscriptions'))
-        return { rows: [projected] };
-      return { rows: [], rowCount: 1 };
+    (sql: string, values: readonly unknown[] = []) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      queries.push({ sql: normalized, values, connection });
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM user_subscriptions')
+      ) {
+        return Promise.resolve({ rows: [subscriptionRow], rowCount: 1 });
+      }
+      if (normalized.startsWith('UPDATE user_subscriptions')) {
+        return Promise.resolve({ rows: [projected], rowCount: 1 });
+      }
+      return Promise.resolve({ rows: [], rowCount: 1 });
     };
-  const store = new PgPaddleStore({
+  const mockPool: SqlPool = {
     query: query('pool'),
-    async connect() {
-      return {
+    connect: () =>
+      Promise.resolve({
         query: query('transaction'),
         release() {
           return undefined;
         },
-      };
-    },
-  } as unknown as Pool);
+      }),
+  };
+  const store = new PgPaddleStore(mockPool);
   const snapshot: PaddleSubscriptionSnapshot = {
     environment: 'sandbox',
     customerId: 'ctm_user',
@@ -377,16 +381,16 @@ test('commits both tiers atomically through the real projector before settling t
     now: () => now,
     reader: {
       environment: 'sandbox',
-      async readSubscription(scope) {
+      readSubscription: (scope) => {
         assert.equal(scope.subscriptionId, 'sub_user');
-        return snapshot;
+        return Promise.resolve(snapshot);
       },
-      async readCheckout() {
+      readCheckout: () => {
         assert.fail('No open checkout');
       },
     },
   });
-  const markProcessed = deps.store.markPaddleEventProcessed;
+  const markProcessed = deps.store.markPaddleEventProcessed.bind(deps.store);
   deps.store.markPaddleEventProcessed = (...args) => {
     assert.equal(queries.at(-1)?.sql, 'COMMIT');
     return markProcessed(...args);
@@ -397,12 +401,11 @@ test('commits both tiers atomically through the real projector before settling t
     ({ connection }) => connection === 'transaction',
   );
   assert.equal(transaction[0]?.sql, 'BEGIN');
-  assert.deepEqual(
-    transaction
-      .find(({ sql }) => sql.startsWith('UPDATE user_subscriptions'))
-      ?.values.slice(0, 3),
-    [userId, 1, 'paid_starter'],
+  const updateSub = must(
+    transaction.find(({ sql }) => sql.startsWith('UPDATE user_subscriptions')),
+    'expected update user_subscriptions query',
   );
+  assert.deepEqual(updateSub.values.slice(0, 3), [userId, 1, 'paid_starter']);
   assert.deepEqual(
     transaction.find(({ sql }) => sql.startsWith('UPDATE users'))?.values,
     [userId, 'paid_starter'],

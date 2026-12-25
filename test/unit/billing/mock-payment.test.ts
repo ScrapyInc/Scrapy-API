@@ -9,18 +9,16 @@ import {
 import type {
   MockPaymentRequest,
   MockPaymentResult,
-  ServiceStore,
 } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
+import { createStubServiceStore } from '../../helpers/store-stubs.ts';
 
 function createStore(result?: Partial<MockPaymentResult>) {
   const calls: MockPaymentRequest[] = [];
-  const store = {
-    async applyMockPayment(
-      request: MockPaymentRequest,
-    ): Promise<MockPaymentResult> {
+  const store = createStubServiceStore({
+    applyMockPayment: (request) => {
       calls.push(request);
-      return {
+      return Promise.resolve({
         outcome: request.outcome,
         referenceId: request.referenceId,
         packId: request.packId,
@@ -28,9 +26,9 @@ function createStore(result?: Partial<MockPaymentResult>) {
         previousBalance: 0,
         newBalance: request.credits,
         ...result,
-      };
+      });
     },
-  } as unknown as ServiceStore;
+  });
   return { store, calls };
 }
 
@@ -154,11 +152,12 @@ test('mock payment returns the stored prior result on replay and propagates conf
     new_balance: 55100,
   });
 
-  const conflictStore = {
-    async applyMockPayment(): Promise<MockPaymentResult> {
-      throw new HttpError(409, 'PAYMENT_REFERENCE_CONFLICT', 'conflict');
-    },
-  } as unknown as ServiceStore;
+  const conflictStore = createStubServiceStore({
+    applyMockPayment: () =>
+      Promise.reject(
+        new HttpError(409, 'PAYMENT_REFERENCE_CONFLICT', 'conflict'),
+      ),
+  });
   await assert.rejects(
     () =>
       createMockPaymentService(conflictStore).pay({

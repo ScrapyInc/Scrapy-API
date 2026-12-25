@@ -11,6 +11,7 @@ import {
   tierForPaddlePrice,
 } from '../../../src/billing/paddle-prices.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
+import { fetchInputUrl, must } from '../../helpers/assert.ts';
 
 const sandbox = {
   apiKey: 'test-key',
@@ -72,9 +73,44 @@ test('maps both paid tiers in the active environment and rejects foreign state',
 
 test('uses the correct API host, methods, request headers and JSON bodies', async () => {
   const requests: { url: URL; init?: RequestInit }[] = [];
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    requests.push({ url: new URL(String(input)), init });
-    return Response.json({ data: { id: 'sub_a' } });
+  const makeSubscription = (id: string) => ({
+    id,
+    customer_id: 'ctm_a',
+    status: 'active',
+    items: [{ price: { id: 'pri_starter' }, quantity: 1 }],
+    current_billing_period: null,
+    scheduled_change: null,
+    canceled_at: null,
+    next_billed_at: null,
+    custom_data: null,
+  });
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const url = new URL(fetchInputUrl(input));
+    requests.push({ url, init });
+    if (url.pathname.endsWith('/preview')) {
+      return Promise.resolve(
+        Response.json({
+          data: {
+            customer_id: 'ctm_a',
+            next_billed_at: null,
+            immediate_transaction: null,
+            next_transaction: null,
+            recurring_transaction_details: null,
+          },
+        }),
+      );
+    }
+    if (url.pathname.endsWith('/portal-sessions')) {
+      return Promise.resolve(
+        Response.json({
+          data: {
+            customer_id: 'ctm_a',
+            urls: { general: { overview: 'https://paddle.example/overview' } },
+          },
+        }),
+      );
+    }
+    return Promise.resolve(Response.json({ data: makeSubscription('sub_a') }));
   };
   const sandboxClient = createPaddleHttpClient('sandbox', sandbox.apiKey, {
     fetch,
@@ -99,13 +135,14 @@ test('uses the correct API host, methods, request headers and JSON bodies', asyn
       ['api.paddle.com', 'POST', '/customers/ctm_a/portal-sessions'],
     ],
   );
-  assert.deepEqual(requests[0]?.init?.headers, {
+  const firstInit = must(must(requests[0], 'request 0').init, 'init 0');
+  assert.deepEqual(firstInit.headers, {
     Authorization: 'Bearer test-key',
     'Paddle-Version': '1',
     'Content-Type': 'application/json',
   });
-  assert.equal(requests[0]?.init?.redirect, 'error');
-  assert.ok(requests[0]?.init?.signal);
+  assert.equal(firstInit.redirect, 'error');
+  assert.ok(firstInit.signal);
   assert.equal(requests[2]?.init?.body, '{"scheduled_change":null}');
   assert.equal(
     requests[3]?.init?.body,
@@ -120,20 +157,36 @@ test('uses the correct API host, methods, request headers and JSON bodies', asyn
 
 test('uses only the pagination cursor and keeps requests scoped to the configured host and customer', async () => {
   const requests: URL[] = [];
-  const fetch: typeof globalThis.fetch = async (input) => {
-    const url = new URL(String(input));
+  const makeSubscription = (id: string) => ({
+    id,
+    customer_id: 'ctm_a',
+    status: 'active',
+    items: [{ price: { id: 'pri_starter' }, quantity: 1 }],
+    current_billing_period: null,
+    scheduled_change: null,
+    canceled_at: null,
+    next_billed_at: null,
+    custom_data: null,
+  });
+  const fetch: typeof globalThis.fetch = (input) => {
+    const url = new URL(fetchInputUrl(input));
     requests.push(url);
-    if (url.searchParams.has('after'))
-      return Response.json({ data: [{ id: 'sub_a' }] });
-    return Response.json({
-      data: [{ id: 'sub_b' }],
-      meta: {
-        pagination: {
-          has_more: true,
-          next: 'https://example.com/?customer_id=ctm_b&after=sub_b',
+    if (url.searchParams.has('after')) {
+      return Promise.resolve(
+        Response.json({ data: [makeSubscription('sub_a')] }),
+      );
+    }
+    return Promise.resolve(
+      Response.json({
+        data: [makeSubscription('sub_b')],
+        meta: {
+          pagination: {
+            has_more: true,
+            next: 'https://example.com/?customer_id=ctm_b&after=sub_b',
+          },
         },
-      },
-    });
+      }),
+    );
   };
   const client = createPaddleHttpClient('sandbox', sandbox.apiKey, { fetch });
   assert.deepEqual(
@@ -152,7 +205,7 @@ test('uses only the pagination cursor and keeps requests scoped to the configure
 test('sanitizes Paddle errors, transport failures and malformed successful responses', async () => {
   const body = { error: { code: sandbox.apiKey, detail: 'portal-token' } };
   const failing = createPaddleHttpClient('sandbox', sandbox.apiKey, {
-    fetch: async () => Response.json(body, { status: 429 }),
+    fetch: () => Promise.resolve(Response.json(body, { status: 429 })),
   });
   await assert.rejects(failing.getSubscription('sub_a'), (error) => {
     assert.ok(error instanceof PaddleHttpError);
@@ -162,9 +215,7 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
     return true;
   });
   const transport = createPaddleHttpClient('sandbox', sandbox.apiKey, {
-    fetch: async () => {
-      throw new Error(sandbox.apiKey);
-    },
+    fetch: () => Promise.reject(new Error(sandbox.apiKey)),
   });
   await assert.rejects(transport.getSubscription('sub_a'), (error) => {
     assert.ok(error instanceof Error);
@@ -173,7 +224,7 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
     return true;
   });
   const malformed = createPaddleHttpClient('sandbox', sandbox.apiKey, {
-    fetch: async () => new Response('portal-token'),
+    fetch: () => Promise.resolve(new Response('portal-token')),
   });
   await assert.rejects(malformed.getSubscription('sub_a'), {
     message: 'Invalid Paddle response',
@@ -183,17 +234,19 @@ test('sanitizes Paddle errors, transport failures and malformed successful respo
 test('times out an outstanding Paddle request', async () => {
   const client = createPaddleHttpClient('sandbox', sandbox.apiKey, {
     timeoutMs: 5,
-    fetch: async (_input, init) =>
+    fetch: (_input, init) =>
       new Promise<Response>((resolve, reject) => {
-        const fallback = setTimeout(
-          () => resolve(Response.json({ data: {} })),
-          1000,
-        );
+        const fallback = setTimeout(() => {
+          resolve(Response.json({ data: {} }));
+        }, 1000);
         init?.signal?.addEventListener(
           'abort',
           () => {
             clearTimeout(fallback);
-            reject(init.signal?.reason);
+            const reason: unknown = init.signal?.reason;
+            reject(
+              reason instanceof Error ? reason : new Error('Request aborted'),
+            );
           },
           { once: true },
         );

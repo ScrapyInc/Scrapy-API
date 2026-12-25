@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import type pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
 import { generateSessionSecret } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
+import type { SqlPool } from '../../../src/db/rows.ts';
 import type {
   CreditMutationResult,
   CreditTransactionReason,
   ResolvedSession,
-  ServiceStore,
   User,
   UserSession,
 } from '../../../src/db/service/types.ts';
@@ -19,8 +19,22 @@ import { HttpError } from '../../../src/http/errors.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
+import { must, readError, readJson } from '../../helpers/assert.ts';
+import { createStubServiceStore } from '../../helpers/store-stubs.ts';
 
 const NOW = new Date('2026-12-14T10:00:00.000Z');
+const PacksFlagSchema = z.object({ mock_topup_enabled: z.boolean() });
+const TopUpResponseSchema = z.object({
+  developer_id: z.string(),
+  previous_balance: z.number(),
+  added_credits: z.number(),
+  new_balance: z.number(),
+  transaction_id: z.string(),
+});
+const unusedPool: SqlPool = {
+  query: () => Promise.reject(new Error('Unexpected pool query')),
+  connect: () => Promise.reject(new Error('Unexpected pool connect')),
+};
 
 interface MockTopUpHarness {
   app: ReturnType<typeof buildApp>;
@@ -93,20 +107,16 @@ function createHarness(
     referenceId: string | null;
   }> = [];
 
-  const store = {
-    async resolveSession(): Promise<ResolvedSession | null> {
-      return resolved;
-    },
-    async renewSession(): Promise<UserSession | null> {
-      return session;
-    },
-    async applyCreditTransaction(
+  const store = createStubServiceStore({
+    resolveSession: () => Promise.resolve(resolved),
+    renewSession: () => Promise.resolve(session),
+    applyCreditTransaction: (
       userId: string,
       amount: number,
       reason: CreditTransactionReason,
       referenceId: string | null,
       amountCents: number | null = null,
-    ): Promise<CreditMutationResult> {
+    ): Promise<CreditMutationResult> => {
       applyCalls.push({ userId, amount, amountCents, reason, referenceId });
       if (referenceId !== null) {
         const existing = seenRefs.get(referenceId);
@@ -115,23 +125,27 @@ function createHarness(
             existing.amount !== amount ||
             existing.amountCents !== amountCents
           ) {
-            throw new HttpError(
-              409,
-              'PAYMENT_REFERENCE_CONFLICT',
-              'Reference was already used for a different purchase',
+            return Promise.reject(
+              new HttpError(
+                409,
+                'PAYMENT_REFERENCE_CONFLICT',
+                'Reference was already used for a different purchase',
+              ),
             );
           }
-          throw new HttpError(
-            409,
-            'DUPLICATE_TRANSACTION',
-            'Duplicate credit transaction',
+          return Promise.reject(
+            new HttpError(
+              409,
+              'DUPLICATE_TRANSACTION',
+              'Duplicate credit transaction',
+            ),
           );
         }
         seenRefs.set(referenceId, { amount, amountCents });
       }
       const previousBalance = balance;
       balance += amount;
-      return {
+      return Promise.resolve({
         transaction: {
           id: `tx-${randomUUID()}`,
           userId,
@@ -144,9 +158,9 @@ function createHarness(
         },
         previousBalance,
         newBalance: balance,
-      };
+      });
     },
-  } as unknown as ServiceStore;
+  });
 
   const logger = createLoggerFactory({
     level: 'error',
@@ -158,7 +172,7 @@ function createHarness(
   const app = buildApp({
     config,
     logger,
-    servicePool: {} as pg.Pool,
+    servicePool: unusedPool,
     serviceStore: store,
     now: () => NOW,
   });
@@ -183,10 +197,7 @@ test('POST /v1/billing/credits/mock-topup returns 401 without a session', async 
     });
 
     assert.equal(response.statusCode, 401);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'UNAUTHORIZED',
-    );
+    assert.equal(readError(response).error.code, 'UNAUTHORIZED');
   } finally {
     await app.close();
   }
@@ -206,10 +217,7 @@ test('POST /v1/billing/credits/mock-topup returns 403 when CSRF token is missing
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'FORBIDDEN',
-    );
+    assert.equal(readError(response).error.code, 'FORBIDDEN');
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -235,10 +243,7 @@ test('POST /v1/billing/credits/mock-topup returns 403 MOCK_TOPUP_DISABLED when f
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'MOCK_TOPUP_DISABLED',
-    );
+    assert.equal(readError(response).error.code, 'MOCK_TOPUP_DISABLED');
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -259,7 +264,7 @@ test('POST /v1/billing/credits/mock-topup is blocked in live production even whe
     });
     assert.equal(packsResponse.statusCode, 200);
     assert.equal(
-      packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      readJson(packsResponse, PacksFlagSchema).mock_topup_enabled,
       false,
     );
 
@@ -275,10 +280,7 @@ test('POST /v1/billing/credits/mock-topup is blocked in live production even whe
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'MOCK_TOPUP_DISABLED',
-    );
+    assert.equal(readError(response).error.code, 'MOCK_TOPUP_DISABLED');
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -297,7 +299,7 @@ test('POST /v1/billing/credits/mock-topup is allowed in staging when explicitly 
     });
     assert.equal(packsResponse.statusCode, 200);
     assert.equal(
-      packsResponse.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
+      readJson(packsResponse, PacksFlagSchema).mock_topup_enabled,
       true,
     );
 
@@ -334,10 +336,7 @@ test('POST /v1/billing/credits/mock-topup returns 400 INVALID_PACK for unknown p
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'INVALID_PACK',
-    );
+    assert.equal(readError(response).error.code, 'INVALID_PACK');
     assert.equal(getApplyCalls().length, 0);
   } finally {
     await app.close();
@@ -369,10 +368,7 @@ test('POST /v1/billing/credits/mock-topup rejects bad reference_id before callin
       });
 
       assert.equal(response.statusCode, 400);
-      assert.equal(
-        response.json<{ error: { code: string } }>().error.code,
-        'INVALID_REFERENCE_ID',
-      );
+      assert.equal(readError(response).error.code, 'INVALID_REFERENCE_ID');
     }
     assert.equal(getApplyCalls().length, 0);
   } finally {
@@ -396,13 +392,7 @@ test('POST /v1/billing/credits/mock-topup succeeds when reference_id is omitted 
     });
 
     assert.equal(response.statusCode, 200);
-    const body = response.json<{
-      developer_id: string;
-      previous_balance: number;
-      added_credits: number;
-      new_balance: number;
-      transaction_id: string;
-    }>();
+    const body = readJson(response, TopUpResponseSchema);
 
     assert.equal(body.developer_id, 'user-1');
     assert.equal(body.previous_balance, 0);
@@ -413,9 +403,10 @@ test('POST /v1/billing/credits/mock-topup succeeds when reference_id is omitted 
 
     const calls = getApplyCalls();
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.reason, 'mock_topup');
-    assert.equal(calls[0]!.amountCents, 1000);
-    assert.match(calls[0]!.referenceId ?? '', /^mock:[0-9a-f-]{36}$/);
+    const call = must(calls[0], 'expected apply call');
+    assert.equal(call.reason, 'mock_topup');
+    assert.equal(call.amountCents, 1000);
+    assert.match(call.referenceId ?? '', /^mock:[0-9a-f-]{36}$/);
   } finally {
     await app.close();
   }
@@ -450,10 +441,7 @@ test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION o
     });
 
     assert.equal(replay.statusCode, 409);
-    assert.equal(
-      replay.json<{ error: { code: string } }>().error.code,
-      'DUPLICATE_TRANSACTION',
-    );
+    assert.equal(readError(replay).error.code, 'DUPLICATE_TRANSACTION');
     assert.equal(getBalance(), 10000);
 
     const conflict = await app.inject({
@@ -468,10 +456,7 @@ test('POST /v1/billing/credits/mock-topup propagates 409 DUPLICATE_TRANSACTION o
     });
 
     assert.equal(conflict.statusCode, 409);
-    assert.equal(
-      conflict.json<{ error: { code: string } }>().error.code,
-      'PAYMENT_REFERENCE_CONFLICT',
-    );
+    assert.equal(readError(conflict).error.code, 'PAYMENT_REFERENCE_CONFLICT');
     assert.equal(getBalance(), 10000);
   } finally {
     await app.close();
