@@ -122,7 +122,6 @@ test('sign-in inserts a password session and consumes the context', async () => 
     signinInput(user.email, context.digest),
   );
   assert.equal(result.outcome, 'signed_in');
-  if (result.outcome !== 'signed_in') return;
 
   assert.equal(result.user.id, user.id);
   assert.equal(result.session.userId, user.id);
