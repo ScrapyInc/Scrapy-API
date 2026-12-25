@@ -1,10 +1,13 @@
+import { z } from 'zod';
+
 import type { RedisInstance } from '../db/redis.ts';
 import { HttpError } from '../http/errors.ts';
 
-export const CREDENTIAL_WRITE_KEY_PREFIX = 'scrapy:auth:{write:v1}:ip:';
+const CREDENTIAL_WRITE_KEY_PREFIX = 'scrapy:auth:{write:v1}:ip:';
 export const CREDENTIAL_WRITE_LIMIT = 12;
-export const CREDENTIAL_WRITE_WINDOW_MS = 60 * 1000;
+const CREDENTIAL_WRITE_WINDOW_MS = 60 * 1000;
 const COMMAND_TIMEOUT_MS = 1_000;
+const TakeReplySchema = z.number().int();
 
 const TAKE_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
@@ -64,7 +67,8 @@ export class CredentialWriteLimiter {
       );
     }
 
-    if (result !== 1) {
+    const parsed = TakeReplySchema.safeParse(result);
+    if (!parsed.success || parsed.data !== 1) {
       throw new HttpError(
         429,
         'RATE_LIMIT_EXCEEDED',
@@ -83,10 +87,9 @@ async function withTimeout<T>(
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Redis command timed out')),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          reject(new Error('Redis command timed out'));
+        }, timeoutMs);
       }),
     ]);
   } finally {

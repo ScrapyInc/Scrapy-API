@@ -1,13 +1,16 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
+import { z } from 'zod';
+
 import type { RedisInstance } from '../db/redis.ts';
 import { HttpError } from '../http/errors.ts';
 
 export const SIGNIN_KEY_PREFIX = 'scrapy:auth:{signin:v1}';
-export const SIGNIN_WINDOW_MS = 5 * 60 * 1000;
-export const SIGNIN_ACCOUNT_LIMIT = 10;
-export const SIGNIN_IP_LIMIT = 60;
+const SIGNIN_WINDOW_MS = 5 * 60 * 1000;
+const SIGNIN_ACCOUNT_LIMIT = 10;
+const SIGNIN_IP_LIMIT = 60;
 const COMMAND_TIMEOUT_MS = 1_000;
+const ReserveReplySchema = z.number().int();
 
 const RESERVE_SCRIPT = `
 local now = tonumber(ARGV[1])
@@ -116,7 +119,8 @@ export class SignInLimiter {
       throw signInUnavailable();
     }
 
-    if (result !== 1) throw tooManySignInAttempts();
+    const parsed = ReserveReplySchema.safeParse(result);
+    if (!parsed.success || parsed.data !== 1) throw tooManySignInAttempts();
     return { accountKey, ipKey, attemptId };
   }
 
@@ -143,7 +147,7 @@ export function signInUnavailable(): HttpError {
   );
 }
 
-export function tooManySignInAttempts(): HttpError {
+function tooManySignInAttempts(): HttpError {
   return new HttpError(
     429,
     'RATE_LIMIT_EXCEEDED',
@@ -160,10 +164,9 @@ async function withTimeout<T>(
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Redis command timed out')),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          reject(new Error('Redis command timed out'));
+        }, timeoutMs);
       }),
     ]);
   } finally {

@@ -9,7 +9,7 @@ import type {
   UserSession,
 } from '../db/service/types.ts';
 
-export const SESSION_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const SESSION_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
 export const SESSION_RENEWAL_THROTTLE_MS = 5 * 60 * 1000;
