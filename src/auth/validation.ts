@@ -96,7 +96,8 @@ function isKeyExpiryTimestamp(value: string): boolean {
   if (!ISO_TIME_HMS.test(value.slice(11, 19))) return false;
   let offsetStart = 19;
   if (value[offsetStart] === '.') {
-    const endIdx = value.search(/[Zz+-]/);
+    const relativeEnd = value.slice(offsetStart + 1).search(/[Zz+-]/);
+    const endIdx = relativeEnd === -1 ? -1 : offsetStart + 1 + relativeEnd;
     const frac =
       endIdx > offsetStart ? value.slice(offsetStart + 1, endIdx) : '';
     if (!DIGITS_ONLY.test(frac)) return false;
