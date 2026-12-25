@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type pg from 'pg';
 
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { RefreshStore } from '../../src/refresh/store.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { readError } from '../helpers/assert.ts';
 
 function config(): AppConfig {
   return createTestConfig();
 }
 
-function fakeServicePool(): pg.Pool {
+function fakeServicePool(): SqlPool {
   const client = {
-    async query(sql: string) {
+    query(sql: string) {
       if (sql.replace(/\s+/g, ' ').includes('FROM tiers')) {
-        return {
+        return Promise.resolve({
           rows: [
             {
               id: 'free',
@@ -27,53 +28,39 @@ function fakeServicePool(): pg.Pool {
               daily_search_cap: 100,
               monthly_search_cap: null,
               credit_per_search: 1,
+              monthly_price_cents: 0,
               created_at: new Date(),
             },
           ],
-        };
+          rowCount: 1,
+        });
       }
-      return { rows: [] };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
     release() {
       return undefined;
     },
   };
   return {
-    async connect() {
-      return client;
-    },
-    async query(sql: string) {
-      return client.query(sql);
-    },
-  } as unknown as pg.Pool;
+    connect: () => Promise.resolve(client),
+    query: (sql: string) => client.query(sql),
+  };
 }
 
 const catalog: CatalogStore = {
-  async withSnapshot(fn) {
-    return fn({
-      async findBySku() {
-        return [];
-      },
-      async findNameCandidates() {
-        return [];
-      },
-    });
-  },
+  withSnapshot: (fn) =>
+    fn({
+      findBySku: () => Promise.resolve([]),
+      findNameCandidates: () => Promise.resolve([]),
+    }),
 };
 
 const refreshStore: RefreshStore = {
-  async admit() {
-    return { runId: '00000000-0000-4000-8000-000000000001' };
-  },
-  recordDispatch() {
-    return Promise.resolve();
-  },
-  async getRun() {
-    return null;
-  },
-  async listChains() {
-    return [];
-  },
+  admit: () =>
+    Promise.resolve({ runId: '00000000-0000-4000-8000-000000000001' }),
+  recordDispatch: () => Promise.resolve(),
+  getRun: () => Promise.resolve(null),
+  listChains: () => Promise.resolve([]),
 };
 
 test('gated endpoints require an API key while public endpoints stay open', async () => {
@@ -108,10 +95,7 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
       401,
       `${request.method} ${request.url} should be gated`,
     );
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'UNAUTHORIZED',
-    );
+    assert.equal(readError(response).error.code, 'UNAUTHORIZED');
   }
 
   const health = await app.inject({ method: 'GET', url: '/health/live' });
@@ -138,10 +122,7 @@ test('gated endpoints require an API key while public endpoints stay open', asyn
       404,
       `${request.method} ${request.url} is removed`,
     );
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'NOT_FOUND',
-    );
+    assert.equal(readError(response).error.code, 'NOT_FOUND');
   }
 
   const tiers = await app.inject({ method: 'GET', url: '/v1/billing/tiers' });
