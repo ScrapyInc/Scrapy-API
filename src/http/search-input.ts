@@ -1,4 +1,4 @@
-import { type CountryCode, isCountryCode } from '../contracts/chains.ts';
+import { type CountryCode, parseCountryCode } from '../contracts/chains.ts';
 import type { MarketRegistry } from '../contracts/markets.ts';
 import type { SearchQuery } from '../search/rank.ts';
 import { HttpError, UnsupportedCountryError } from './errors.ts';
@@ -8,8 +8,8 @@ export function parseSearchCountry(
   markets: MarketRegistry,
 ): CountryCode {
   if (typeof value === 'string' && /^[A-Za-z]{2}$/.test(value)) {
-    const country = value.toUpperCase();
-    if (isCountryCode(country)) {
+    const country = parseCountryCode(value.toUpperCase());
+    if (country !== undefined) {
       if (markets.supportedCountries.includes(country)) return country;
       throw new UnsupportedCountryError(markets.supportedCountries);
     }

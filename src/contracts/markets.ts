@@ -1,13 +1,20 @@
 import { z } from 'zod';
 
-import { type CountryCode, isCountryCode } from './chains.ts';
+import { type CountryCode, parseCountryCode } from './chains.ts';
 
 type SourceKind = 'local' | 'live';
 export type SourceAdapters = Readonly<Record<string, SourceKind>>;
 export const LOCAL_CATALOG_ADAPTER = 'catalog';
 
 const IdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
-const CountryCodeSchema = z.custom<CountryCode>(isCountryCode);
+const CountryCodeSchema = z.string().transform((value, ctx): CountryCode => {
+  const parsed = parseCountryCode(value);
+  if (parsed === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Invalid country code' });
+    return z.NEVER;
+  }
+  return parsed;
+});
 
 const CatalogIdentityManifestSchema = z.object({
   schemaVersion: z.literal(1),

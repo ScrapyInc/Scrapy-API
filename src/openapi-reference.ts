@@ -1,4 +1,8 @@
+import { z } from 'zod';
+
 type JsonObject = Record<string, unknown>;
+
+const JsonObjectSchema = z.record(z.string(), z.unknown());
 
 const httpMethods = [
   'get',
@@ -105,7 +109,7 @@ export function documentedOpenApiOperations(
     const pathItem = asJsonObject(pathItemValue);
     for (const method of httpMethods) {
       const operationValue = pathItem[method];
-      if (!isJsonObject(operationValue)) {
+      if (readJsonObject(operationValue) === undefined) {
         continue;
       }
       entries.push({ method, path });
@@ -329,8 +333,8 @@ function renderResponses(
 }
 
 function renderMediaSchema(lines: string[], media: JsonObject): void {
-  const schema = media.schema;
-  const ref = isJsonObject(schema) ? readString(schema.$ref) : undefined;
+  const schema = readJsonObject(media.schema);
+  const ref = schema !== undefined ? readString(schema.$ref) : undefined;
   if (ref) {
     lines.push('');
     lines.push(`Schema: ${describeSchema(schema)}`);
@@ -512,10 +516,11 @@ function describeSecurityRequirement(
   requirement: unknown,
   schemes: JsonObject,
 ): string {
-  if (!isJsonObject(requirement)) {
+  const record = readJsonObject(requirement);
+  if (record === undefined) {
     return 'unknown';
   }
-  const names = Object.keys(requirement);
+  const names = Object.keys(record);
   if (names.length === 0) {
     return 'public (no authentication)';
   }
@@ -537,14 +542,15 @@ function describeSecurityScheme(name: string, scheme: JsonObject): string {
 
 function hasCsrfParameter(operation: JsonObject): boolean {
   for (const rawParameter of readArray(operation.parameters)) {
-    if (!isJsonObject(rawParameter)) {
+    const parameter = readJsonObject(rawParameter);
+    if (parameter === undefined) {
       continue;
     }
-    const ref = readString(rawParameter.$ref);
+    const ref = readString(parameter.$ref);
     if (ref && componentName(ref) === 'CsrfToken') {
       return true;
     }
-    if (readString(rawParameter.name) === 'X-CSRF-Token') {
+    if (readString(parameter.name) === 'X-CSRF-Token') {
       return true;
     }
   }
@@ -594,18 +600,19 @@ function resolveParameter(
   document: JsonObject,
   rawParameter: unknown,
 ): JsonObject {
-  if (!isJsonObject(rawParameter)) {
+  const parameter = readJsonObject(rawParameter);
+  if (parameter === undefined) {
     return {};
   }
-  const ref = readString(rawParameter.$ref);
+  const ref = readString(parameter.$ref);
   if (!ref) {
-    return rawParameter;
+    return parameter;
   }
-  const resolved = resolveRef(document, ref);
-  if (isJsonObject(resolved)) {
+  const resolved = readJsonObject(resolveRef(document, ref));
+  if (resolved !== undefined) {
     return resolved;
   }
-  return rawParameter;
+  return parameter;
 }
 
 function describeParameter(parameter: JsonObject): string {
@@ -711,16 +718,17 @@ function collectSchemaDetails(schemaValue: JsonObject): string[] {
 }
 
 function describeSchema(schemaValue: unknown): string {
-  if (!isJsonObject(schemaValue)) {
+  const schema = readJsonObject(schemaValue);
+  if (schema === undefined) {
     return '`unspecified`';
   }
-  const ref = readString(schemaValue.$ref);
+  const ref = readString(schema.$ref);
   if (ref) {
     const name = componentName(ref);
     return name ? `\`${name}\`` : `\`${ref}\``;
   }
-  const details = collectSchemaDetails(schemaValue);
-  const typeText = schemaTypeText(schemaValue);
+  const details = collectSchemaDetails(schema);
+  const typeText = schemaTypeText(schema);
   if (details.length === 0) {
     return typeText;
   }
@@ -769,7 +777,7 @@ function schemaTypeText(schema: JsonObject): string {
   if (inferredEnum !== null) {
     return inferredEnum;
   }
-  if (isJsonObject(schema.properties)) {
+  if (readJsonObject(schema.properties) !== undefined) {
     return '`object`';
   }
   if (schema.items !== undefined) {
@@ -839,43 +847,44 @@ function exampleForSchema(
   if (depth > 8) {
     return null;
   }
-  if (!isJsonObject(schemaValue)) {
+  const schema = readJsonObject(schemaValue);
+  if (schema === undefined) {
     return null;
   }
-  const ref = readString(schemaValue.$ref);
+  const ref = readString(schema.$ref);
   if (ref) {
     const resolved = resolveRef(document, ref);
     return exampleForSchema(resolved, document, depth + 1);
   }
-  const allOf = readArray(schemaValue.allOf);
+  const allOf = readArray(schema.allOf);
   if (allOf.length > 0) {
     return exampleForAllOf(allOf, document, depth);
   }
-  const enumValues = readArray(schemaValue.enum);
+  const enumValues = readArray(schema.enum);
   if (enumValues.length > 0) {
     return enumValues[0];
   }
-  if (schemaValue.const !== undefined) {
-    return schemaValue.const;
+  if (schema.const !== undefined) {
+    return schema.const;
   }
-  if (schemaValue.default !== undefined) {
-    return schemaValue.default;
+  if (schema.default !== undefined) {
+    return schema.default;
   }
-  const type = primarySchemaType(schemaValue);
+  const type = primarySchemaType(schema);
   if (type === 'object') {
-    return exampleForObject(schemaValue, document, depth);
+    return exampleForObject(schema, document, depth);
   }
   if (type === 'array') {
-    return [exampleForSchema(schemaValue.items, document, depth + 1)];
+    return [exampleForSchema(schema.items, document, depth + 1)];
   }
   if (type === 'integer' || type === 'number') {
-    return exampleNumber(schemaValue);
+    return exampleNumber(schema);
   }
   if (type === 'boolean') {
     return false;
   }
   if (type === 'string') {
-    return exampleString(schemaValue);
+    return exampleString(schema);
   }
   return null;
 }
@@ -888,10 +897,11 @@ function exampleForAllOf(
   let merged: JsonObject = {};
   for (const part of parts) {
     const partExample = exampleForSchema(part, document, depth + 1);
-    if (!isJsonObject(partExample)) {
+    const partObject = readJsonObject(partExample);
+    if (partObject === undefined) {
       return partExample;
     }
-    merged = { ...merged, ...partExample };
+    merged = { ...merged, ...partObject };
   }
   return merged;
 }
@@ -956,7 +966,7 @@ function primarySchemaType(schema: JsonObject): string | undefined {
     }
   }
   if (
-    isJsonObject(schema.properties) ||
+    readJsonObject(schema.properties) !== undefined ||
     schema.additionalProperties !== undefined
   ) {
     return 'object';
@@ -973,11 +983,12 @@ function resolveRef(document: JsonObject, ref: string): unknown {
   }
   let current: unknown = document;
   for (const segment of ref.slice(2).split('/')) {
-    if (!isJsonObject(current)) {
+    const record = readJsonObject(current);
+    if (record === undefined) {
       return undefined;
     }
     const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
-    current = current[key];
+    current = record[key];
   }
   return current;
 }
@@ -998,12 +1009,13 @@ function sortKeysDeep(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => sortKeysDeep(entry));
   }
-  if (!isJsonObject(value)) {
+  const record = readJsonObject(value);
+  if (record === undefined) {
     return value;
   }
   const sorted: JsonObject = {};
-  for (const key of Object.keys(value).sort()) {
-    sorted[key] = sortKeysDeep(value[key]);
+  for (const key of Object.keys(record).sort()) {
+    sorted[key] = sortKeysDeep(record[key]);
   }
   return sorted;
 }
@@ -1051,15 +1063,13 @@ function flattenText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function readJsonObject(value: unknown): JsonObject | undefined {
+  const parsed = JsonObjectSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function asJsonObject(value: unknown): JsonObject {
-  if (isJsonObject(value)) {
-    return value;
-  }
-  return {};
+  return readJsonObject(value) ?? {};
 }
 
 function readString(value: unknown): string | undefined {

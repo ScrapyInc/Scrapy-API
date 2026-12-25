@@ -31,7 +31,11 @@ export function createLogger(
   state: LevelState,
   stamp: Stamp,
 ): Logger {
-  const write = (level: LogLevel, first?: unknown, second?: unknown): void => {
+  const write = (
+    level: LogLevel,
+    first: string | Error | LogMeta,
+    second?: string | LogMeta,
+  ): void => {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[state.min]) return;
     const normalized = normalizeArgs(first, second);
     const meta = {
@@ -72,33 +76,24 @@ interface NormalizedArgs {
   meta: LogMeta;
 }
 
-function normalizeArgs(first: unknown, second: unknown): NormalizedArgs {
+function normalizeArgs(
+  first: string | Error | LogMeta,
+  second?: string | LogMeta,
+): NormalizedArgs {
   if (first instanceof Error) {
     return {
       message: first.message,
-      meta: { ...(isMeta(second) ? second : {}), err: first },
+      meta: { ...(typeof second === 'object' ? second : {}), err: first },
     };
   }
-  let message: string | undefined;
   if (typeof first === 'string') {
-    message = first;
-  } else if (typeof second === 'string') {
-    message = second;
+    return {
+      message: first,
+      meta: typeof second === 'object' ? second : {},
+    };
   }
-  let meta: LogMeta = {};
-  if (isMeta(first)) {
-    meta = first;
-  } else if (isMeta(second)) {
-    meta = second;
-  }
-  return { message, meta };
-}
-
-function isMeta(value: unknown): value is LogMeta {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !(value instanceof Error)
-  );
+  return {
+    ...(typeof second === 'string' ? { message: second } : {}),
+    meta: first,
+  };
 }

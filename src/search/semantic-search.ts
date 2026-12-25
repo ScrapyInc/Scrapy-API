@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { type CountryCode, isCountryCode } from '../contracts/chains.ts';
+import { type CountryCode, parseCountryCode } from '../contracts/chains.ts';
 import type { QueryEmbedder } from './query-embedder.ts';
 
 const VECTOR_FIELD = 'vector';
@@ -48,7 +48,7 @@ export function createSemanticSearch(
     country: CountryCode,
     phraseIndex?: number,
   ): Promise<VectorHit[]> => {
-    if (!isCountryCode(country))
+    if (parseCountryCode(country) === undefined)
       throw new Error('Invalid vector search country');
     const signal = AbortSignal.timeout(config.timeoutMs);
     const embeddingStarted = performance.now();

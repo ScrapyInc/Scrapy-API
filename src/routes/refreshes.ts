@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
 import type { AppConfig } from '../config.ts';
-import { CHAIN_IDS, type ChainId, isChainId } from '../contracts/chains.ts';
+import { CHAIN_IDS, type ChainId, parseChainId } from '../contracts/chains.ts';
 import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import { HttpError } from '../http/errors.ts';
 import {
@@ -159,12 +159,13 @@ function parseChains(body: unknown): ChainId[] {
   }
   const selected: ChainId[] = [];
   for (const [index, value] of record.chains.entries()) {
-    if (typeof value !== 'string' || !isChainId(value)) {
+    const chainId = parseChainId(value);
+    if (chainId === undefined) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'unknown chain id', [
         { path: `chains.${index}` },
       ]);
     }
-    if (!selected.includes(value)) selected.push(value);
+    if (!selected.includes(chainId)) selected.push(chainId);
   }
   return selected.sort((left, right) => left.localeCompare(right));
 }

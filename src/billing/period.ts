@@ -57,17 +57,16 @@ export function parseBillingWindow(
 
 function parseBillingPeriod(value: unknown): BillingPeriod {
   if (value === undefined) return DEFAULT_BILLING_PERIOD;
-  if (typeof value === 'string' && isBillingPeriod(value)) return value;
+  if (typeof value === 'string') {
+    const matched = BILLING_PERIODS.find((period) => period === value);
+    if (matched !== undefined) return matched;
+  }
   throw new HttpError(
     400,
     'INVALID_PERIOD',
     'period must be one of 30d, 60d, 90d, ytd',
     [{ path: 'period' }],
   );
-}
-
-function isBillingPeriod(value: string): value is BillingPeriod {
-  return BILLING_PERIODS.some((period) => period === value);
 }
 
 function parseAsOf(value: unknown, now: Date): Date {

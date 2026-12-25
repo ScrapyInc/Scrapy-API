@@ -6,6 +6,11 @@ import security from 'eslint-plugin-security';
 import sonarjs from 'eslint-plugin-sonarjs';
 import tseslint from 'typescript-eslint';
 
+const explicitTypePredicate = {
+  selector: 'TSTypePredicate[asserts=false]',
+  message: 'Use inferred type narrowing instead of an explicit type predicate.',
+};
+
 export default defineConfig(
   globalIgnores([
     '**/dist/',
@@ -25,6 +30,7 @@ export default defineConfig(
     },
     rules: {
       'no-empty-function': 'error',
+      'no-restricted-syntax': ['error', explicitTypePredicate],
     },
   },
   {
@@ -69,6 +75,7 @@ export default defineConfig(
         },
       ],
       '@typescript-eslint/switch-exhaustiveness-check': 'error',
+      'no-restricted-syntax': ['error', explicitTypePredicate],
     },
   },
   {
@@ -79,6 +86,7 @@ export default defineConfig(
     rules: {
       'no-restricted-syntax': [
         'error',
+        explicitTypePredicate,
         {
           selector: 'Program[comments.length>0]',
           message: 'Comments are forbidden in src/ and scripts/.',

@@ -262,6 +262,8 @@ export function loadConfig(
     invalid,
   );
 
+  const databaseSslRootCert = nonEmptyString(env.DATABASE_SSLROOTCERT);
+
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
     host: '0.0.0.0',
@@ -280,9 +282,7 @@ export function loadConfig(
     serviceDatabaseUrl: serviceDatabaseUrl ?? '',
     redisUrl: redisUrl ?? '',
     apiKeyPepper: apiKeyPepper ?? '',
-    ...(present(env.DATABASE_SSLROOTCERT)
-      ? { databaseSslRootCert: env.DATABASE_SSLROOTCERT }
-      : {}),
+    ...(databaseSslRootCert !== undefined ? { databaseSslRootCert } : {}),
     githubRepository: github.repository,
     githubWorkflowId: github.workflowId,
     githubRef: github.ref,
@@ -384,12 +384,15 @@ function readSemanticSearchSettings(
     invalid,
   );
   const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
-  const zillizUri = env.ZILLIZ_URI;
-  const collection = env.ZILLIZ_COLLECTION;
-  if (present(zillizUri) && !isClusterUrl(zillizUri)) {
+  const zillizUri = nonEmptyString(env.ZILLIZ_URI);
+  const collection = nonEmptyString(env.ZILLIZ_COLLECTION);
+  if (zillizUri !== undefined && !isClusterUrl(zillizUri)) {
     invalid.push('ZILLIZ_URI');
   }
-  if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)) {
+  if (
+    collection !== undefined &&
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)
+  ) {
     invalid.push('ZILLIZ_COLLECTION');
   }
   if (!embeddingApiKey || !zillizToken || !collection || !zillizUri) {
@@ -594,8 +597,12 @@ function parseJson(value: string): unknown {
   return parsed.ok ? parsed.value : undefined;
 }
 
-function present(value: string | undefined): value is string {
-  return value !== undefined && value.trim() !== '';
+function nonEmptyString(value: string | undefined): string | undefined {
+  return value !== undefined && value.trim() !== '' ? value : undefined;
+}
+
+function present(value: string | undefined): boolean {
+  return nonEmptyString(value) !== undefined;
 }
 
 function readSandboxPayments(
@@ -796,14 +803,10 @@ function readAuthConfig(
       invalid,
     ) ?? '';
 
-  if (!present(env.GOOGLE_CLIENT_ID)) missing.push('GOOGLE_CLIENT_ID');
-  const googleClientId = present(env.GOOGLE_CLIENT_ID)
-    ? env.GOOGLE_CLIENT_ID
-    : '';
-  if (!present(env.GOOGLE_CLIENT_SECRET)) missing.push('GOOGLE_CLIENT_SECRET');
-  const googleClientSecret = present(env.GOOGLE_CLIENT_SECRET)
-    ? env.GOOGLE_CLIENT_SECRET
-    : '';
+  const googleClientId = nonEmptyString(env.GOOGLE_CLIENT_ID) ?? '';
+  if (googleClientId === '') missing.push('GOOGLE_CLIENT_ID');
+  const googleClientSecret = nonEmptyString(env.GOOGLE_CLIENT_SECRET) ?? '';
+  if (googleClientSecret === '') missing.push('GOOGLE_CLIENT_SECRET');
   const googleOAuthFlowKey = readGoogleFlowKey(
     env.GOOGLE_OAUTH_FLOW_KEY,
     missing,
@@ -1097,14 +1100,15 @@ function readAppOrigin(
   missing: string[],
   invalid: string[],
 ): string {
-  if (!present(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) {
     if (!production) return 'http://localhost:5173';
     missing.push('APP_ORIGIN');
     return '';
   }
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push('APP_ORIGIN');
     return '';
@@ -1118,7 +1122,7 @@ function readAppOrigin(
     url.pathname !== '/' ||
     url.search !== '' ||
     url.hash !== '' ||
-    url.origin !== value
+    url.origin !== raw
   ) {
     invalid.push('APP_ORIGIN');
     return '';
@@ -1143,16 +1147,17 @@ function readGoogleFlowKey(
   missing: string[],
   invalid: string[],
 ): Buffer {
-  if (!present(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) {
     missing.push('GOOGLE_OAUTH_FLOW_KEY');
     return Buffer.alloc(0);
   }
-  if (/^[0-9a-fA-F]{64}$/.test(value)) {
-    return Buffer.from(value, 'hex');
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, 'hex');
   }
-  if (/^[A-Za-z0-9_-]{43}$/.test(value)) {
-    const decoded = Buffer.from(value, 'base64url');
-    if (decoded.length === 32 && decoded.toString('base64url') === value) {
+  if (/^[A-Za-z0-9_-]{43}$/.test(raw)) {
+    const decoded = Buffer.from(raw, 'base64url');
+    if (decoded.length === 32 && decoded.toString('base64url') === raw) {
       return decoded;
     }
   }
@@ -1166,12 +1171,13 @@ function readSecret(
   minLength: number,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
-  if (value.length < minLength || /\s/.test(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
+  if (raw.length < minLength || /\s/.test(raw)) {
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }
 
 function readPattern(
@@ -1180,11 +1186,13 @@ function readPattern(
   pattern: RegExp,
   invalid: string[],
 ): string {
-  if (!present(value) || !pattern.test(value)) {
-    if (present(value)) invalid.push(name);
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return '';
+  if (!pattern.test(raw)) {
+    invalid.push(name);
     return '';
   }
-  return value;
+  return raw;
 }
 
 function readBounded(
@@ -1194,11 +1202,13 @@ function readBounded(
   pattern: RegExp,
   invalid: string[],
 ): string {
-  if (!present(value) || value.length > max || !pattern.test(value)) {
-    if (present(value)) invalid.push(name);
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return '';
+  if (raw.length > max || !pattern.test(raw)) {
+    invalid.push(name);
     return '';
   }
-  return value;
+  return raw;
 }
 
 function readOptionalDatabaseUrl(
@@ -1219,10 +1229,11 @@ function readDatabaseUrl(
   name: string,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push(name);
     return undefined;
@@ -1244,7 +1255,7 @@ function readDatabaseUrl(
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }
 
 function readRedisUrl(
@@ -1252,10 +1263,11 @@ function readRedisUrl(
   name: string,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push(name);
     return undefined;
@@ -1273,5 +1285,5 @@ function readRedisUrl(
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }
