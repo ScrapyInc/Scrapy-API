@@ -1,6 +1,142 @@
 import pg from 'pg';
+import type { SqlClient, SqlPool } from './rows.ts';
 
 const { Pool } = pg;
+
+interface PoolOptions {
+  max?: number;
+  connectionTimeoutMillis?: number;
+}
+
+type DatabaseErrorKind =
+  | 'concurrency_limit'
+  | 'queue_timeout'
+  | 'connect_timeout'
+  | 'statement_timeout'
+  | 'connection_error'
+  | 'query_error';
+
+interface DatabaseTimings {
+  phase: 'admission' | 'connect' | 'query';
+  admissionWaitMs: number;
+  connectMs: number;
+  queryMs: number;
+}
+
+interface DatabaseErrorMeta extends DatabaseTimings {
+  errorKind: DatabaseErrorKind;
+  databaseCode: string;
+}
+
+const databaseErrors = new WeakMap<object, DatabaseErrorMeta>();
+const connectionErrorCodes = new Set([
+  '53300',
+  '08000',
+  '08001',
+  '08002',
+  '08003',
+  '08004',
+  '08005',
+  '08006',
+  '57P01',
+  '57P02',
+  '57P03',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+]);
+
+export function attachDatabaseErrorMeta(
+  error: unknown,
+  meta: DatabaseErrorMeta,
+): void {
+  if (typeof error === 'object' && error !== null) {
+    databaseErrors.set(error, meta);
+  }
+}
+
+export function readDatabaseErrorMeta(
+  error: unknown,
+): DatabaseErrorMeta | undefined {
+  if (typeof error === 'object' && error !== null) {
+    return databaseErrors.get(error);
+  }
+  return undefined;
+}
+
+function databaseCode(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    /^[A-Z0-9_]{1,64}$/.test(error.code)
+  ) {
+    return error.code;
+  }
+  return 'UNKNOWN';
+}
+
+export function classifyDatabaseError(error: unknown): DatabaseErrorKind {
+  const tagged = readDatabaseErrorMeta(error)?.errorKind;
+  if (tagged === 'concurrency_limit' || tagged === 'queue_timeout')
+    return tagged;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    error.message === 'timeout exceeded when trying to connect'
+  ) {
+    return 'connect_timeout';
+  }
+  const code = databaseCode(error);
+  if (code === '57014') return 'statement_timeout';
+  if (connectionErrorCodes.has(code)) return 'connection_error';
+  return 'query_error';
+}
+
+function describeDatabaseError(
+  error: unknown,
+  timings: DatabaseTimings,
+): DatabaseErrorMeta {
+  return {
+    ...timings,
+    errorKind: classifyDatabaseError(error),
+    databaseCode: databaseCode(error),
+  };
+}
+
+export async function queryPool(
+  pool: Pick<SqlPool, 'connect'>,
+  text: string,
+  values?: readonly unknown[],
+) {
+  const started = performance.now();
+  let client: SqlClient | undefined;
+  let connected: number | undefined;
+  let failed = false;
+  try {
+    client = await pool.connect();
+    connected = performance.now();
+    return await client.query(text, values);
+  } catch (error) {
+    failed = true;
+    const ended = performance.now();
+    attachDatabaseErrorMeta(
+      error,
+      describeDatabaseError(error, {
+        phase: connected === undefined ? 'connect' : 'query',
+        admissionWaitMs: 0,
+        connectMs: (connected ?? ended) - started,
+        queryMs: ended - (connected ?? ended),
+      }),
+    );
+    throw error;
+  } finally {
+    client?.release(failed);
+  }
+}
 
 function isLocalDatabase(connectionString: string): boolean {
   const url = new URL(connectionString);
@@ -26,6 +162,7 @@ export function createPool(
   connectionString: string,
   statementTimeoutMs: number,
   sslRootCert?: string,
+  options: PoolOptions = {},
 ): pg.Pool {
   const url = new URL(connectionString);
   if (!isLocalDatabase(connectionString)) {
@@ -34,8 +171,8 @@ export function createPool(
   }
   const pool = new Pool({
     connectionString: url.toString(),
-    max: 4,
-    connectionTimeoutMillis: 5_000,
+    max: options.max ?? 5,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
     statement_timeout: statementTimeoutMs,
     ssl: isLocalDatabase(connectionString)
       ? undefined
@@ -47,18 +184,20 @@ export function createPool(
 export function createServicePool(
   connectionString: string,
   statementTimeoutMs: number,
-  connectionTimeoutMs = 5_000,
+  options: PoolOptions | number = {},
 ): pg.Pool {
+  const poolOptions =
+    typeof options === 'number'
+      ? { connectionTimeoutMillis: options }
+      : options;
   const url = new URL(connectionString);
   if (!isLocalDatabase(connectionString)) {
-    if (!url.searchParams.has('sslmode')) {
-      url.searchParams.set('sslmode', 'verify-full');
-    }
+    url.searchParams.set('sslmode', 'verify-full');
   }
   const pool = new Pool({
     connectionString: url.toString(),
-    max: 4,
-    connectionTimeoutMillis: connectionTimeoutMs,
+    max: poolOptions.max ?? 4,
+    connectionTimeoutMillis: poolOptions.connectionTimeoutMillis ?? 5_000,
     statement_timeout: statementTimeoutMs,
     ssl: isLocalDatabase(connectionString)
       ? undefined

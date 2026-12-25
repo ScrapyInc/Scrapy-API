@@ -9,9 +9,13 @@ import pg from 'pg';
 import { z } from 'zod';
 
 import {
+  attachDatabaseErrorMeta,
+  classifyDatabaseError,
   createEvalsPool,
   createPool,
   createServicePool,
+  queryPool,
+  readDatabaseErrorMeta,
 } from '../../src/db/pool.ts';
 import { must } from '../helpers/assert.ts';
 
@@ -100,7 +104,7 @@ test('createServicePool has correct pool options for Neon free tier', async () =
 
 test('createServicePool uses SSL for remote connections', async () => {
   const pool = createServicePool(
-    'postgresql://app:password@db.example:5432/service_db?sslmode=require',
+    'postgresql://app:password@db.example:5432/service_db?sslmode=no-verify',
     15000,
   );
   try {
@@ -111,6 +115,116 @@ test('createServicePool uses SSL for remote connections', async () => {
   } finally {
     await pool.end();
   }
+});
+
+test('catalog and service pools accept sizing overrides and keep their defaults', async () => {
+  const url = 'postgresql://app@localhost/catalog';
+  const catalog = createPool(url, 15_000);
+  const options = { max: 12, connectionTimeoutMillis: 900 };
+  const customCatalog = createPool(url, 15_000, undefined, options);
+  const customService = createServicePool(url, 15_000, options);
+  const legacyService = createServicePool(url, 15_000, 700);
+  try {
+    assert.equal(catalog.options.max, 5);
+    assert.equal(catalog.options.connectionTimeoutMillis, 5_000);
+    for (const pool of [customCatalog, customService]) {
+      assert.equal(pool.options.max, 12);
+      assert.equal(pool.options.connectionTimeoutMillis, 900);
+    }
+    assert.equal(legacyService.options.connectionTimeoutMillis, 700);
+  } finally {
+    await Promise.all([
+      catalog.end(),
+      customCatalog.end(),
+      customService.end(),
+      legacyService.end(),
+    ]);
+  }
+});
+
+test('queryPool preserves the result and releases the client', async () => {
+  const result = { rows: [{ value: 1 }], rowCount: 1 };
+  const query = test.mock.fn(() => Promise.resolve(result));
+  const release = test.mock.fn();
+  const pool = { connect: () => Promise.resolve({ query, release }) };
+  assert.equal(await queryPool(pool, 'SELECT $1', [1]), result);
+  assert.deepEqual(query.mock.calls[0]?.arguments, ['SELECT $1', [1]]);
+  assert.deepEqual(release.mock.calls[0]?.arguments, [false]);
+});
+
+test('queryPool records connect and query failures on the original errors', async () => {
+  const acquireError = Object.assign(
+    new Error('timeout exceeded when trying to connect'),
+    { code: 'ETIMEDOUT' },
+  );
+  const queryError = Object.assign(new Error('private database detail'), {
+    code: '57014',
+  });
+  const release = test.mock.fn();
+  await assert.rejects(
+    queryPool(
+      {
+        connect: () => Promise.reject(acquireError),
+      },
+      'SELECT 1',
+    ),
+    (error: unknown) => error === acquireError,
+  );
+  await assert.rejects(
+    queryPool(
+      {
+        connect: () =>
+          Promise.resolve({
+            query: () => Promise.reject(queryError),
+            release,
+          }),
+      },
+      'SELECT 1',
+    ),
+    (error: unknown) => error === queryError,
+  );
+  assert.deepEqual(release.mock.calls[0]?.arguments, [true]);
+  const acquireMeta = must(readDatabaseErrorMeta(acquireError));
+  assert.equal(acquireMeta.phase, 'connect');
+  assert.equal(acquireMeta.errorKind, 'connect_timeout');
+  assert.equal(acquireMeta.queryMs, 0);
+  const queryMeta = must(readDatabaseErrorMeta(queryError));
+  assert.equal(queryMeta.phase, 'query');
+  assert.equal(queryMeta.errorKind, 'statement_timeout');
+  assert.equal(queryMeta.databaseCode, '57014');
+  assert.ok(queryMeta.connectMs >= 0 && queryMeta.queryMs >= 0);
+});
+
+test('database error classification uses gate tags and SQLSTATE precedence', () => {
+  const error = Object.assign(
+    new Error('timeout exceeded when trying to connect'),
+    { code: '57014' },
+  );
+  assert.equal(classifyDatabaseError(error), 'connect_timeout');
+  for (const errorKind of ['concurrency_limit', 'queue_timeout'] as const) {
+    attachDatabaseErrorMeta(error, {
+      phase: 'admission',
+      errorKind,
+      databaseCode: 'UNKNOWN',
+      admissionWaitMs: 0,
+      connectMs: 0,
+      queryMs: 0,
+    });
+    assert.equal(classifyDatabaseError(error), errorKind);
+  }
+  for (const code of [
+    '53300',
+    '08006',
+    '57P03',
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+  ]) {
+    assert.equal(classifyDatabaseError({ code }), 'connection_error');
+  }
+  assert.equal(classifyDatabaseError({ code: 'XX000' }), 'query_error');
+  assert.equal(classifyDatabaseError('db failure'), 'query_error');
 });
 
 test('createEvalsPool uses small dedicated pool limits and local SSL disabled', async () => {
