@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyRequest } from 'fastify';
 import {
   allowedOrigins,
   assertAllowedOrigin,
@@ -8,16 +7,21 @@ import {
   normalizeOrigin,
 } from '../../../src/http/request-origin.ts';
 import { createTestAuthConfig } from '../../fixtures/config.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const DEV = createTestAuthConfig({ appOrigin: 'http://localhost:5173' });
 const PROD = createTestAuthConfig({
   appOrigin: 'https://scrapy-dev.pages.dev',
 });
 
-function requestWithOrigin(origin: string | undefined): FastifyRequest {
-  return {
-    headers: origin === undefined ? {} : { origin },
-  } as unknown as FastifyRequest;
+async function checkAllowedOrigin(origin: string | undefined) {
+  const { error } = await runWithFastify(
+    { headers: origin === undefined ? {} : { origin } },
+    (request) => {
+      assertAllowedOrigin(request, PROD);
+    },
+  );
+  return error;
 }
 
 test('the configured origin is allowed exactly and nothing else', () => {
@@ -80,18 +84,15 @@ test('normalizeOrigin rejects everything that is not a bare origin', () => {
   assert.equal(normalizeOrigin(undefined), null);
 });
 
-test('missing or foreign origins fail with 403 FORBIDDEN', () => {
-  assert.doesNotThrow(() =>
-    assertAllowedOrigin(
-      requestWithOrigin('https://scrapy-dev.pages.dev'),
-      PROD,
-    ),
+test('missing or foreign origins fail with 403 FORBIDDEN', async () => {
+  assert.equal(
+    await checkAllowedOrigin('https://scrapy-dev.pages.dev'),
+    undefined,
   );
   for (const origin of [undefined, 'https://evil.example', 'null']) {
-    assert.throws(
-      () => assertAllowedOrigin(requestWithOrigin(origin), PROD),
-      (error: unknown) =>
-        error instanceof Error &&
+    const error = await checkAllowedOrigin(origin);
+    assert.ok(
+      error instanceof Error &&
         'statusCode' in error &&
         error.statusCode === 403 &&
         'code' in error &&

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyRequest } from 'fastify';
 
 import {
   CONTEXT_TTL_MS,
@@ -13,11 +12,20 @@ import {
   readCookieSecret,
   serializeCookie,
 } from '../../../src/http/cookies.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const SECRET = 'a'.repeat(43);
 
-function requestWithCookie(cookie: string): FastifyRequest {
-  return { headers: { cookie } } as unknown as FastifyRequest;
+async function readSecret(
+  cookie: string,
+  name: string,
+): Promise<string | null> {
+  const { result, error } = await runWithFastify(
+    { headers: { cookie } },
+    (request) => readCookieSecret(request, name),
+  );
+  assert.equal(error, undefined);
+  return result ?? null;
 }
 
 test('cookie names follow the origin security boundary', () => {
@@ -67,35 +75,24 @@ test('parseCookieHeader rejects duplicates and malformed values', () => {
   );
 });
 
-test('readCookieSecret requires exactly one 43-character base64url value', () => {
+test('readCookieSecret requires exactly one 43-character base64url value', async () => {
   assert.equal(COOKIE_SECRET_PATTERN.test(SECRET), true);
   assert.equal(
-    readCookieSecret(
-      requestWithCookie(`scrapy-session-local=${SECRET}`),
-      'scrapy-session-local',
-    ),
+    await readSecret(`scrapy-session-local=${SECRET}`, 'scrapy-session-local'),
     SECRET,
   );
   assert.equal(
-    readCookieSecret(
-      requestWithCookie('scrapy-session-local=short'),
+    await readSecret('scrapy-session-local=short', 'scrapy-session-local'),
+    null,
+  );
+  assert.equal(
+    await readSecret(
+      `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
       'scrapy-session-local',
     ),
     null,
   );
-  assert.equal(
-    readCookieSecret(
-      requestWithCookie(
-        `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
-      ),
-      'scrapy-session-local',
-    ),
-    null,
-  );
-  assert.equal(
-    readCookieSecret(requestWithCookie(''), 'scrapy-session-local'),
-    null,
-  );
+  assert.equal(await readSecret('', 'scrapy-session-local'), null);
 });
 
 test('serializeCookie sets the shared attributes and optional security flags', () => {

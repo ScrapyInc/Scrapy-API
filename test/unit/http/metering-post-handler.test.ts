@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyReply, FastifyRequest } from 'fastify';
-import type pg from 'pg';
 
-import type { RedisInstance } from '../../../src/db/redis.ts';
+import type { SqlClient, SqlPool } from '../../../src/db/rows.ts';
 import type { Tier } from '../../../src/db/service/types.ts';
 import type {
   MeteringDeps,
@@ -12,6 +10,11 @@ import type {
 import { finalizeMetering } from '../../../src/http/metering-post-handler.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import type {
+  CounterPipeline,
+  MeteringRedis,
+} from '../../../src/metering/index.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const COUNTER_DATE = new Date('2026-11-07T12:00:00.000Z');
 
@@ -34,19 +37,35 @@ function testLogger() {
   }).create();
 }
 
-type TestRedis = RedisInstance & { value: number; commands: string[] };
+interface TestRedis extends MeteringRedis {
+  value: number;
+  commands: string[];
+}
 
 function createRedis(counterValue: number): TestRedis {
   let value = counterValue;
   const commands: string[] = [];
-  const pipeline = {
+  const pipeline: CounterPipeline = {
+    get() {
+      commands.push('get');
+      return pipeline;
+    },
+    incr() {
+      commands.push('incr');
+      return pipeline;
+    },
     decr() {
       commands.push('decr');
       return pipeline;
     },
-    async exec() {
+    expire() {
+      commands.push('expire');
+      return pipeline;
+    },
+    exec() {
       value -= 1;
-      return [[null, value] as [null, number]];
+      const reply: [Error | null, unknown][] = [[null, value]];
+      return Promise.resolve(reply);
     },
   };
   return {
@@ -55,37 +74,22 @@ function createRedis(counterValue: number): TestRedis {
       return value;
     },
     pipeline: () => pipeline,
-  } as unknown as TestRedis;
+  };
 }
 
 function createDeps(
   redis: TestRedis,
-  connect: () => Promise<unknown>,
+  connect: () => Promise<SqlClient>,
 ): MeteringDeps {
+  const servicePool: SqlPool = {
+    connect,
+    query: () => Promise.resolve({ rows: [], rowCount: 0 }),
+  };
   return {
-    servicePool: { connect } as unknown as pg.Pool,
+    servicePool,
     redis,
     logger: testLogger(),
   };
-}
-
-function createRequest(metering: MeteringRequestContext): FastifyRequest {
-  return { id: 'req-1', metering } as unknown as FastifyRequest;
-}
-
-function createReply(
-  statusCode: number,
-  initialHeaders: Record<string, string> = {},
-): { reply: FastifyReply; headers: Record<string, string> } {
-  const headers: Record<string, string> = { ...initialHeaders };
-  const reply = {
-    statusCode,
-    header(name: string, value: string | number) {
-      headers[name] = String(value);
-      return reply;
-    },
-  } as unknown as FastifyReply;
-  return { reply, headers };
 }
 
 function meteringContext(
@@ -106,28 +110,48 @@ function meteringContext(
   };
 }
 
+async function runFinalize(
+  deps: MeteringDeps,
+  metering: MeteringRequestContext | undefined,
+  statusCode: number,
+  initialHeaders: { [key: string]: string },
+  body: unknown,
+) {
+  const { result, error, response } = await runWithFastify(
+    {},
+    (request, reply) => {
+      request.metering = metering;
+      reply.code(statusCode);
+      for (const [name, value] of Object.entries(initialHeaders)) {
+        reply.header(name, value);
+      }
+      return finalizeMetering(deps, request, reply, body);
+    },
+  );
+  assert.equal(error, undefined);
+  return { payload: result, headers: response.headers };
+}
+
 test('successful responses pass the key ID through settlement to the ledger insert', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(200);
   const metering = meteringContext();
-  const query = t.mock.fn<
-    (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
-  >(async (sql) => {
-    if (sql.includes('SELECT balance')) return { rows: [{ balance: 10 }] };
-    if (sql.includes('UPDATE credit_balances'))
-      return { rows: [{ balance: 7 }] };
-    return { rows: [] };
+  const query = t.mock.fn<SqlClient['query']>((sql) => {
+    if (sql.includes('SELECT balance')) {
+      return Promise.resolve({ rows: [{ balance: 10 }], rowCount: 1 });
+    }
+    if (sql.includes('UPDATE credit_balances')) {
+      return Promise.resolve({ rows: [{ balance: 7 }], rowCount: 1 });
+    }
+    return Promise.resolve({ rows: [], rowCount: 0 });
   });
 
-  const payload = await finalizeMetering(
-    createDeps(redis, async () => ({
-      query,
-      release() {
-        return undefined;
-      },
-    })),
-    createRequest(metering),
-    reply,
+  const { payload, headers } = await runFinalize(
+    createDeps(redis, () =>
+      Promise.resolve({ query, release: () => undefined }),
+    ),
+    metering,
+    200,
+    {},
     'body',
   );
 
@@ -152,23 +176,14 @@ test('successful responses pass the key ID through settlement to the ledger inse
 
 test('successful quota-covered responses leave credits and counters untouched', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(200, {
-    'x-credits-remaining': '10',
-    'x-tier-cap-remaining': '4',
-  });
-  const connect = t.mock.fn(async () => {
-    throw new Error('Unexpected settlement');
-  });
-  const payload = await finalizeMetering(
+  const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
+    Promise.reject(new Error('Unexpected settlement')),
+  );
+  const { payload, headers } = await runFinalize(
     createDeps(redis, connect),
-    createRequest(
-      meteringContext({
-        cost: 0,
-        quotaCovered: true,
-        creditsRemaining: 10,
-      }),
-    ),
-    reply,
+    meteringContext({ cost: 0, quotaCovered: true, creditsRemaining: 10 }),
+    200,
+    { 'x-credits-remaining': '10', 'x-tier-cap-remaining': '4' },
     'body',
   );
 
@@ -176,28 +191,20 @@ test('successful quota-covered responses leave credits and counters untouched', 
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(redis.value, 10);
   assert.deepEqual(redis.commands, []);
-  assert.deepEqual(headers, {
-    'x-credits-remaining': '10',
-    'x-tier-cap-remaining': '4',
-  });
+  assert.equal(headers['x-credits-remaining'], '10');
+  assert.equal(headers['x-tier-cap-remaining'], '4');
 });
 
 test('failed quota-covered responses release the reservation and leave credits uncharged', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(503);
-  const connect = t.mock.fn(async () => {
-    throw new Error('Unexpected settlement');
-  });
-  const payload = await finalizeMetering(
+  const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
+    Promise.reject(new Error('Unexpected settlement')),
+  );
+  const { payload, headers } = await runFinalize(
     createDeps(redis, connect),
-    createRequest(
-      meteringContext({
-        cost: 0,
-        quotaCovered: true,
-        creditsRemaining: 10,
-      }),
-    ),
-    reply,
+    meteringContext({ cost: 0, quotaCovered: true, creditsRemaining: 10 }),
+    503,
+    {},
     { error: 'unavailable' },
   );
 
@@ -211,14 +218,14 @@ test('failed quota-covered responses release the reservation and leave credits u
 
 test('failed over-quota responses restore credits without releasing a counter reservation', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(503);
-  const connect = t.mock.fn(async () => {
-    throw new Error('Unexpected settlement');
-  });
-  const payload = await finalizeMetering(
+  const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
+    Promise.reject(new Error('Unexpected settlement')),
+  );
+  const { payload, headers } = await runFinalize(
     createDeps(redis, connect),
-    createRequest(meteringContext({ tierCapRemaining: 0 })),
-    reply,
+    meteringContext({ tierCapRemaining: 0 }),
+    503,
+    {},
     { error: 'unavailable' },
   );
 
@@ -232,23 +239,21 @@ test('failed over-quota responses restore credits without releasing a counter re
 
 test('429 responses leave unlimited tier caps at -1 and do not settle credits', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(429);
-  const connect = t.mock.fn(async () => {
-    throw new Error('Unexpected settlement');
-  });
+  const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
+    Promise.reject(new Error('Unexpected settlement')),
+  );
 
-  await finalizeMetering(
+  const { headers } = await runFinalize(
     createDeps(redis, connect),
-    createRequest(
-      meteringContext({
-        cost: 0,
-        quotaCovered: true,
-        creditsRemaining: 10,
-        tierCapRemaining: -1,
-        tier: { ...tier, dailySearchCap: null },
-      }),
-    ),
-    reply,
+    meteringContext({
+      cost: 0,
+      quotaCovered: true,
+      creditsRemaining: 10,
+      tierCapRemaining: -1,
+      tier: { ...tier, dailySearchCap: null },
+    }),
+    429,
+    {},
     { error: 'rate limited' },
   );
 
@@ -259,21 +264,21 @@ test('429 responses leave unlimited tier caps at -1 and do not settle credits', 
 
 test('requests without a metering context are left alone', async (t) => {
   const redis = createRedis(10);
-  const { reply, headers } = createReply(500);
-  const request = { id: 'req-1' } as unknown as FastifyRequest;
-  const connect = t.mock.fn(async () => {
-    throw new Error('Unexpected settlement');
-  });
+  const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
+    Promise.reject(new Error('Unexpected settlement')),
+  );
 
-  const payload = await finalizeMetering(
+  const { payload, headers } = await runFinalize(
     createDeps(redis, connect),
-    request,
-    reply,
+    undefined,
+    500,
+    {},
     'body',
   );
 
   assert.equal(payload, 'body');
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(redis.value, 10);
-  assert.deepEqual(headers, {});
+  assert.equal(headers['x-credits-remaining'], undefined);
+  assert.equal(headers['x-tier-cap-remaining'], undefined);
 });
