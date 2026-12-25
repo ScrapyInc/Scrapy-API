@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { Tier } from '../../../src/db/service/types.ts';
 import {
   decrementCounters,
@@ -16,9 +15,13 @@ import {
   getNextMonthlyReset,
   getSecondsUntilReset,
   incrementCounters,
+  type MeteringRedis,
 } from '../../../src/metering/redis-counters.ts';
 
-function createRedis(): RedisInstance & { ttls: Map<string, number> } {
+function createRedis(): MeteringRedis & {
+  ttls: Map<string, number>;
+  getValue(key: string): string | null;
+} {
   const values = new Map<string, string>();
   const ttls = new Map<string, number>();
   type Command = {
@@ -45,8 +48,8 @@ function createRedis(): RedisInstance & { ttls: Map<string, number> } {
       commands.push({ cmd: 'expire', key, value });
       return pipeline;
     },
-    async exec() {
-      const results: Array<[null, number | string | null]> = [];
+    exec() {
+      const results: Array<[Error | null, unknown]> = [];
       for (const command of commands) {
         if (command.cmd === 'incr') {
           const next = Number(values.get(command.key) ?? '0') + 1;
@@ -64,35 +67,15 @@ function createRedis(): RedisInstance & { ttls: Map<string, number> } {
         }
       }
       commands = [];
-      return results;
+      return Promise.resolve(results);
     },
   };
 
   return {
     ttls,
     pipeline: () => pipeline,
-    async incr(key: string) {
-      return Number(values.get(key) ?? '0') + 1;
-    },
-    async get(key: string) {
-      return values.get(key) ?? null;
-    },
-    async expire(key: string, value: number) {
-      ttls.set(key, value);
-      return 1;
-    },
-    async set(key: string, value: string) {
-      values.set(key, value);
-      return 'OK';
-    },
-    quit() {
-      return Promise.resolve();
-    },
-    on() {
-      return undefined;
-    },
-    options: { lazyConnect: true, retryStrategy: () => null },
-  } as unknown as RedisInstance & { ttls: Map<string, number> };
+    getValue: (key: string) => values.get(key) ?? null,
+  };
 }
 
 function createTier(overrides: Partial<Tier> = {}): Tier {
@@ -168,10 +151,7 @@ test('incrementCounters increments only active windows and sets their TTLs', asy
     createTier({ monthlySearchCap: null }),
     NOW,
   );
-  assert.equal(
-    await dailyRedis.get('metering:daily:user:key1:2026-11-07'),
-    '1',
-  );
+  assert.equal(dailyRedis.getValue('metering:daily:user:key1:2026-11-07'), '1');
   assert.equal(
     dailyRedis.ttls.get('metering:daily:user:key1:2026-11-07'),
     12 * 60 * 60,
@@ -185,7 +165,7 @@ test('incrementCounters increments only active windows and sets their TTLs', asy
     NOW,
   );
   assert.equal(
-    await monthlyRedis.get('metering:monthly:user:key1:2026-11'),
+    monthlyRedis.getValue('metering:monthly:user:key1:2026-11'),
     '1',
   );
   assert.ok(monthlyRedis.ttls.has('metering:monthly:user:key1:2026-11'));
@@ -201,8 +181,8 @@ test('decrementCounters releases the active windows that were reserved', async (
     dailyCount: 1,
     monthlyCount: 1,
   });
-  assert.equal(await redis.get('metering:daily:user:key1:2026-11-07'), '1');
-  assert.equal(await redis.get('metering:monthly:user:key1:2026-11'), '1');
+  assert.equal(redis.getValue('metering:daily:user:key1:2026-11-07'), '1');
+  assert.equal(redis.getValue('metering:monthly:user:key1:2026-11'), '1');
 
   const monthlyOnly = createRedis();
   const monthlyTier = createTier({
@@ -211,10 +191,7 @@ test('decrementCounters releases the active windows that were reserved', async (
   });
   await incrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
   await decrementCounters(monthlyOnly, 'key2', monthlyTier, NOW);
-  assert.equal(
-    await monthlyOnly.get('metering:monthly:user:key2:2026-11'),
-    '0',
-  );
+  assert.equal(monthlyOnly.getValue('metering:monthly:user:key2:2026-11'), '0');
 });
 
 test('decrementCounters leaves unlimited windows untouched', async () => {

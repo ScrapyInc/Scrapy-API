@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { Tier } from '../../../src/db/service/types.ts';
+import type { MeteringRedis } from '../../../src/metering/redis-counters.ts';
 import {
   calculateCost,
   checkAndIncrementCounters,
@@ -15,24 +15,28 @@ import {
 
 const NOW = new Date('2026-11-07T12:00:00.000Z');
 
-function createRedis(): RedisInstance {
+function createRedis(): MeteringRedis {
   const values = new Map<string, string>();
+  let commands: Array<{ cmd: string; key: string }> = [];
   const pipeline = {
     incr(key: string) {
       commands.push({ cmd: 'incr', key });
+      return pipeline;
+    },
+    decr(key: string) {
+      commands.push({ cmd: 'decr', key });
       return pipeline;
     },
     get(key: string) {
       commands.push({ cmd: 'get', key });
       return pipeline;
     },
-    expire(key: string, seconds: number) {
-      void seconds;
+    expire(key: string) {
       commands.push({ cmd: 'expire', key });
       return pipeline;
     },
-    async exec() {
-      const results: Array<[null, number | string | null]> = [];
+    exec() {
+      const results: Array<[Error | null, unknown]> = [];
       for (const command of commands) {
         if (command.cmd === 'incr') {
           const next = Number(values.get(command.key) ?? '0') + 1;
@@ -43,34 +47,13 @@ function createRedis(): RedisInstance {
         }
       }
       commands = [];
-      return results;
+      return Promise.resolve(results);
     },
   };
-  let commands: Array<{ cmd: string; key: string }> = [];
 
   return {
     pipeline: () => pipeline,
-    async incr(key: string) {
-      return Number(values.get(key) ?? '0') + 1;
-    },
-    async get(key: string) {
-      return values.get(key) ?? null;
-    },
-    async expire() {
-      return 1;
-    },
-    async set(key: string, value: string) {
-      values.set(key, value);
-      return 'OK';
-    },
-    quit() {
-      return Promise.resolve();
-    },
-    on() {
-      return undefined;
-    },
-    options: { lazyConnect: true, retryStrategy: () => null },
-  } as unknown as RedisInstance;
+  };
 }
 
 function createTier(overrides: Partial<Tier> = {}): Tier {

@@ -8,6 +8,7 @@ import Fastify, {
 export async function runWithFastify<T>(
   options: InjectOptions,
   handler: (request: FastifyRequest, reply: FastifyReply) => T | Promise<T>,
+  routePath = '/__test__',
 ): Promise<{
   result: T | undefined;
   error: unknown;
@@ -21,7 +22,7 @@ export async function runWithFastify<T>(
     threw: false,
   };
 
-  app.all('/__test__', async (request, reply) => {
+  app.all(routePath, async (request, reply) => {
     try {
       outcome.result = await handler(request, reply);
       if (!reply.sent) {
@@ -37,7 +38,7 @@ export async function runWithFastify<T>(
 
   const response = await app.inject({
     method: 'GET',
-    url: '/__test__',
+    url: routePath,
     ...options,
   });
   await app.close();
