@@ -104,37 +104,32 @@ function renewalFailure(
   return first;
 }
 
-export function projectPaddleEntitlement(
+function resolveInitialEntitlement(
   snapshot: PaddleSubscriptionSnapshot,
+  payment: PaddlePayment | null,
+  prior: UserSubscription | undefined,
   now: Date,
-  expectedEnvironment: PaddleEnvironment,
-  previous?: UserSubscription,
-): SubscriptionProjection {
-  assertPaddleEnvironment(snapshot.environment, expectedEnvironment);
-  assertPaddleEnvironment(previous?.environment, expectedEnvironment);
-  const prior =
-    previous?.subscriptionId === snapshot.subscriptionId &&
-    previous.customerId === snapshot.customerId
-      ? previous
-      : undefined;
-  const payment = selectPayment(snapshot, prior, now);
-  const failure = renewalFailure(snapshot, payment, prior, now);
-  const current = snapshot.billingPeriod;
+): { paidTier: PaddlePaidTier | null; accessUntil: Date | null } {
   const active = snapshot.status === 'active' || snapshot.status === 'trialing';
-  let paidTier: PaddlePaidTier | null = null;
-  let accessUntil: Date | null = null;
+  const current = snapshot.billingPeriod;
   if (active && current) {
-    paidTier = effectiveTier(snapshot, now);
+    const paidTier = effectiveTier(snapshot, now);
+    if (!paidTier) {
+      return { paidTier: null, accessUntil: null };
+    }
     const currentPayment =
-      payment &&
+      payment !== null &&
       payment.tierId === paidTier &&
       payment.period.startsAt >= current.startsAt &&
       payment.period.startsAt < current.endsAt;
-    if (paidTier)
-      accessUntil = currentPayment ? payment.period.endsAt : current.endsAt;
-  } else if (snapshot.status === 'past_due' || snapshot.status === 'canceled') {
-    paidTier = payment?.tierId ?? null;
-    accessUntil = payment?.period.endsAt ?? null;
+    return {
+      paidTier,
+      accessUntil: currentPayment ? payment.period.endsAt : current.endsAt,
+    };
+  }
+  if (snapshot.status === 'past_due' || snapshot.status === 'canceled') {
+    let paidTier = payment?.tierId ?? null;
+    let accessUntil = payment?.period.endsAt ?? null;
     if (
       (prior?.tierId === 'paid_starter' || prior?.tierId === 'paid_pro') &&
       prior.accessUntil &&
@@ -143,9 +138,19 @@ export function projectPaddleEntitlement(
       paidTier = prior.tierId;
       accessUntil = prior.accessUntil;
     }
+    return { paidTier, accessUntil };
   }
+  return { paidTier: null, accessUntil: null };
+}
 
+function applyEntitlementCaps(
+  snapshot: PaddleSubscriptionSnapshot,
+  prior: UserSubscription | undefined,
+  initialAccessUntil: Date | null,
+  now: Date,
+): { cancellationAt: Date | null; accessUntil: Date | null } {
   let cancellationAt = snapshot.cancellationAt;
+  let accessUntil = initialAccessUntil;
   const previousCancellation = prior?.cancellationAt;
   if (
     accessUntil &&
@@ -181,18 +186,27 @@ export function projectPaddleEntitlement(
   ) {
     accessUntil = snapshot.pendingDowngrade.effectiveAt;
   }
-  const hasStarted = !active || (current !== null && current.startsAt <= now);
-  const tierId =
-    hasStarted && paidTier && accessUntil && now < accessUntil
-      ? paidTier
-      : 'free';
+  return { cancellationAt, accessUntil };
+}
+
+function computeReconcileAt(
+  snapshot: PaddleSubscriptionSnapshot,
+  paidTier: PaddlePaidTier | null,
+  tierId: PaddlePaidTier | 'free',
+  accessUntil: Date | null,
+  cancellationAt: Date | null,
+  now: Date,
+): Date | null {
+  const active = snapshot.status === 'active' || snapshot.status === 'trialing';
   const transitions = [
     accessUntil,
     cancellationAt,
     snapshot.scheduledPauseAt,
     snapshot.pendingDowngrade?.effectiveAt,
   ];
-  if (active && paidTier) transitions.push(current?.startsAt);
+  if (active && paidTier) {
+    transitions.push(snapshot.billingPeriod?.startsAt);
+  }
   if (
     tierId === 'free' &&
     (snapshot.status === 'past_due' || (active && snapshot.tierId))
@@ -205,9 +219,54 @@ export function projectPaddleEntitlement(
       transition &&
       transition > now &&
       (!reconcileAt || transition < reconcileAt)
-    )
+    ) {
       reconcileAt = transition;
+    }
   }
+  return reconcileAt;
+}
+
+export function projectPaddleEntitlement(
+  snapshot: PaddleSubscriptionSnapshot,
+  now: Date,
+  expectedEnvironment: PaddleEnvironment,
+  previous?: UserSubscription,
+): SubscriptionProjection {
+  assertPaddleEnvironment(snapshot.environment, expectedEnvironment);
+  assertPaddleEnvironment(previous?.environment, expectedEnvironment);
+  const prior =
+    previous?.subscriptionId === snapshot.subscriptionId &&
+    previous.customerId === snapshot.customerId
+      ? previous
+      : undefined;
+  const payment = selectPayment(snapshot, prior, now);
+  const failure = renewalFailure(snapshot, payment, prior, now);
+  const active = snapshot.status === 'active' || snapshot.status === 'trialing';
+  const initial = resolveInitialEntitlement(snapshot, payment, prior, now);
+  const capped = applyEntitlementCaps(
+    snapshot,
+    prior,
+    initial.accessUntil,
+    now,
+  );
+  const hasStarted =
+    !active ||
+    (snapshot.billingPeriod !== null && snapshot.billingPeriod.startsAt <= now);
+  const tierId =
+    hasStarted &&
+    initial.paidTier &&
+    capped.accessUntil &&
+    now < capped.accessUntil
+      ? initial.paidTier
+      : 'free';
+  const reconcileAt = computeReconcileAt(
+    snapshot,
+    initial.paidTier,
+    tierId,
+    capped.accessUntil,
+    capped.cancellationAt,
+    now,
+  );
   return {
     tierId,
     environment: snapshot.environment,
@@ -218,8 +277,8 @@ export function projectPaddleEntitlement(
     paidTierId: payment?.tierId ?? null,
     paidFrom: payment?.period.startsAt ?? null,
     paidThrough: payment?.period.endsAt ?? null,
-    accessUntil,
-    cancellationAt,
+    accessUntil: capped.accessUntil,
+    cancellationAt: capped.cancellationAt,
     renewalFailureId: failure?.id ?? null,
     renewalFailedAt: failure?.failedAt ?? null,
     reconcileAt,

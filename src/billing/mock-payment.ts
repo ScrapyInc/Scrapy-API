@@ -2,10 +2,10 @@ import type { MockPaymentOutcome, ServiceStore } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import { getCreditPack } from './credit-packs.ts';
 
-export const MOCK_DECLINE_PREFIX = 'decline_';
-export const MOCK_FAILURE_PREFIX = 'fail_';
+const MOCK_DECLINE_PREFIX = 'decline_';
+const MOCK_FAILURE_PREFIX = 'fail_';
 
-export interface MockPaymentInput {
+interface MockPaymentInput {
   userId: string;
   packId: string;
   referenceId: string;

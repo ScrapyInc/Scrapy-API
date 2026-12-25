@@ -4,7 +4,7 @@ import type { ServiceStore, Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import { getCreditPack } from './credit-packs.ts';
 
-export interface TopUpRequest {
+interface TopUpRequest {
   userId: string;
   packId: string;
   amountUsd?: number;
@@ -12,7 +12,7 @@ export interface TopUpRequest {
   referenceId?: string | null;
 }
 
-export interface TopUpResult {
+interface TopUpResult {
   developer_id: string;
   previous_balance: number;
   added_credits: number;
@@ -20,7 +20,7 @@ export interface TopUpResult {
   transaction_id: string;
 }
 
-export interface MockTopUpRequest {
+interface MockTopUpRequest {
   userId: string;
   packId: string;
   referenceId?: string;

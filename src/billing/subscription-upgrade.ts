@@ -71,7 +71,9 @@ async function readTotals(
   scope: PaddleUpgradeScope,
   update: PaddleSubscriptionUpdate,
 ) {
-  let preview;
+  let preview: Awaited<
+    ReturnType<PaddleHttpClient['previewSubscriptionUpdate']>
+  >;
   try {
     preview = await http.previewSubscriptionUpdate(
       scope.subscriptionId,
@@ -81,8 +83,8 @@ async function readTotals(
     throw changeUnavailable();
   }
   if (preview.customer_id !== scope.customerId) throw changeUnavailable();
-  const immediate = preview.immediate_transaction?.details?.totals;
-  const next = preview.next_transaction?.details?.totals;
+  const immediate = preview.immediate_transaction?.details.totals;
+  const next = preview.next_transaction?.details.totals;
   const recurring = preview.recurring_transaction_details?.totals;
   const dueNowCents =
     preview.immediate_transaction === null
@@ -122,8 +124,8 @@ function upgradeUpdate(
 
 export function createSubscriptionUpgradeService(deps: SubscriptionChangeDeps) {
   const store = deps.paddleStore;
-  const { now, provider, readSource, reconcile } =
-    createSubscriptionChangeContext(deps);
+  const context = createSubscriptionChangeContext(deps);
+  const { now, provider } = context;
 
   return {
     async preview(userId: string) {
@@ -141,7 +143,7 @@ export function createSubscriptionUpgradeService(deps: SubscriptionChangeDeps) {
       if (!scope || isConfirming(existing, scope)) throw upgradeUnavailable();
 
       const id = randomUUID();
-      const source = await readSource(
+      const source = await context.readSource(
         http,
         scope,
         starterPriceId,
@@ -210,7 +212,12 @@ export function createSubscriptionUpgradeService(deps: SubscriptionChangeDeps) {
       ) {
         throw staleQuote();
       }
-      const source = await readSource(http, quote, starterPriceId, staleQuote);
+      const source = await context.readSource(
+        http,
+        quote,
+        starterPriceId,
+        staleQuote,
+      );
       const update = upgradeUpdate(quote.id, proPriceId, source.custom_data);
       const totals = await readTotals(http, quote, update);
       if (
@@ -252,7 +259,7 @@ export function createSubscriptionUpgradeService(deps: SubscriptionChangeDeps) {
           environment,
         });
       }
-      return reconcile(userId, environment);
+      return context.reconcile(userId, environment);
     },
   };
 }

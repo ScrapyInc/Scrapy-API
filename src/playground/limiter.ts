@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import type { PlaygroundConfig } from '../config.ts';
 
 const KEY_PREFIX = 'scrapy:playground:v1';
@@ -8,6 +9,10 @@ const TOKEN_TTL_SECONDS = 300;
 const TURNSTILE_DUMMY_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
 const UNAVAILABLE = { kind: 'unavailable', retryAfterSeconds: 5 } as const;
 const LIMIT_WINDOWS = ['global_minute', 'ip_minute', 'ip_day'] as const;
+const EvalCountReplySchema = z.tuple([
+  z.number().int().refine(Number.isSafeInteger),
+  z.number().int().nonnegative().refine(Number.isSafeInteger),
+]);
 
 const RESERVE_SCRIPT = `
 local global_count = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -164,24 +169,14 @@ export class PlaygroundLimiter {
       const result = await Promise.race([
         this.redis.eval(script, numKeys, ...args),
         new Promise<null>((resolve) => {
-          timer = setTimeout(
-            () => resolve(null),
-            this.options.timeoutMs ?? 1_000,
-          );
+          timer = setTimeout(() => {
+            resolve(null);
+          }, this.options.timeoutMs ?? 1_000);
         }),
       ]);
-      if (!Array.isArray(result) || result.length !== 2) return null;
-      const [status, dailyCount] = result as [unknown, unknown];
-      if (typeof status !== 'number' || !Number.isSafeInteger(status))
-        return null;
-      if (
-        typeof dailyCount !== 'number' ||
-        !Number.isSafeInteger(dailyCount) ||
-        dailyCount < 0
-      ) {
-        return null;
-      }
-      return [status, dailyCount];
+      const parsed = EvalCountReplySchema.safeParse(result);
+      if (!parsed.success) return null;
+      return parsed.data;
     } catch {
       return null;
     } finally {

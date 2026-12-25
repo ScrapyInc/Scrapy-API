@@ -32,8 +32,7 @@ export function requirePaddleEnvironment(
   }
   const settings = config[active];
   if (
-    !settings ||
-    !settings.apiKey.trim() ||
+    !settings?.apiKey.trim() ||
     !settings.clientToken.trim() ||
     !settings.webhookSecret.trim() ||
     !settings.starterPriceId.trim() ||

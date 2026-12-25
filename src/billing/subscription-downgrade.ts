@@ -52,8 +52,8 @@ export function createSubscriptionDowngradeService(
   deps: SubscriptionChangeDeps,
 ) {
   const store = deps.paddleStore;
-  const { now, provider, readSource, reconcile } =
-    createSubscriptionChangeContext(deps);
+  const context = createSubscriptionChangeContext(deps);
+  const { now, provider } = context;
 
   return {
     async schedule(userId: string, effectiveAt: Date) {
@@ -69,7 +69,7 @@ export function createSubscriptionDowngradeService(
         effectiveAt,
         requestedAt,
       );
-      const source = await readSource(
+      const source = await context.readSource(
         http,
         scope,
         proPriceId,
@@ -124,7 +124,7 @@ export function createSubscriptionDowngradeService(
           environment,
         });
       }
-      return reconcile(userId, environment);
+      return context.reconcile(userId, environment);
     },
   };
 }

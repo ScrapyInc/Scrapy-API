@@ -34,7 +34,7 @@ export interface PaddlePayment {
   period: BillingPeriod;
 }
 
-export interface PaddleRenewalFailure {
+interface PaddleRenewalFailure {
   id: string;
   tierId: PaddlePaidTier;
   failedAt: Date;
@@ -123,7 +123,7 @@ function singlePrice(items: PaddleSubscription['items']): string | null {
   if (!Array.isArray(items))
     throw new Error('Invalid Paddle subscription items');
   if (items.length !== 1 || items[0]?.quantity !== 1) return null;
-  const priceId = items[0].price?.id;
+  const priceId = items[0].price.id;
   if (typeof priceId !== 'string') throw new Error('Invalid Paddle price');
   return priceId;
 }
@@ -138,9 +138,9 @@ function upgradeItem(
     typeof reference !== 'string'
   )
     return null;
-  const toPriceId = row.items.find(({ quantity }) => quantity === 1)?.price?.id;
+  const toPriceId = row.items.find(({ quantity }) => quantity === 1)?.price.id;
   const fromPriceId = row.items.find(({ quantity }) => quantity === -1)?.price
-    ?.id;
+    .id;
   if (!toPriceId || !fromPriceId) return null;
   return { toPriceId, fromPriceId, reference };
 }
@@ -149,7 +149,7 @@ function matchesCustomer(
   rows: PaddleSubscription[],
   customerId: string,
 ): PaddleSubscription | null {
-  if (rows.some((row) => row?.customer_id !== customerId))
+  if (rows.some((row) => row.customer_id !== customerId))
     throw new Error('Paddle returned a different customer');
   const open = rows.filter(({ status }) => status !== 'canceled');
   if (open.length > 1)
@@ -237,16 +237,16 @@ export function createPaddleReader(
     return (
       rows.find(
         (row) =>
-          row?.customer_id === scope.customerId &&
+          row.customer_id === scope.customerId &&
           checkoutTransaction(row)?.reference === scope.checkoutReference,
       ) ?? null
     );
   }
 
-  async function readSubscription(
+  async function loadValidatedSubscription(
     scope: PaddleReadScope,
     transaction: PaddleTransaction | null,
-  ): Promise<PaddleSubscriptionSnapshot | null> {
+  ): Promise<PaddleSubscription | null> {
     if (
       transaction &&
       ((scope.customerId && scope.customerId !== transaction.customer_id) ||
@@ -263,15 +263,18 @@ export function createPaddleReader(
     let subscription: PaddleSubscription | null = null;
     if (subscriptionId) {
       subscription = await client.getSubscription(subscriptionId);
-      if (subscription.id !== subscriptionId)
+      if (subscription.id !== subscriptionId) {
         throw new Error('Paddle returned a different subscription');
+      }
     } else if (customerId && !scope.checkoutReference && !scope.transactionId) {
       subscription = matchesCustomer(
         await client.listSubscriptionsByCustomer(customerId),
         customerId,
       );
     }
-    if (!subscription) return null;
+    if (!subscription) {
+      return null;
+    }
     if (
       typeof subscription.id !== 'string' ||
       typeof subscription.customer_id !== 'string' ||
@@ -279,6 +282,136 @@ export function createPaddleReader(
       !providerStatuses.has(subscription.status)
     ) {
       throw new Error('Invalid Paddle subscription');
+    }
+    return subscription;
+  }
+
+  function resolvePaidTierForRow(row: PaddleTransaction): {
+    paidTier: PaddlePaidTier;
+    upgrade: ReturnType<typeof upgradeItem>;
+  } | null {
+    const upgrade =
+      row.origin === 'subscription_update' ? upgradeItem(row) : null;
+    if (
+      row.origin === 'subscription_update' &&
+      (!upgrade ||
+        tierForPaddlePrice(config, environment, upgrade.fromPriceId) !==
+          'paid_starter' ||
+        tierForPaddlePrice(config, environment, upgrade.toPriceId) !==
+          'paid_pro')
+    ) {
+      return null;
+    }
+    const itemPrice = upgrade ? upgrade.toPriceId : singlePrice(row.items);
+    const paidTier = tierForPaddlePrice(config, environment, itemPrice);
+    if (!paidTier) {
+      return null;
+    }
+    return { paidTier, upgrade };
+  }
+
+  function recordTransactionRow(
+    row: PaddleTransaction | null,
+    subscription: PaddleSubscription,
+    billingPeriod: BillingPeriod | null,
+    payments: PaddleSubscriptionSnapshot['payments'],
+    renewalFailures: PaddleRenewalFailure[],
+  ): void {
+    if (
+      !row ||
+      row.customer_id !== subscription.customer_id ||
+      row.subscription_id !== subscription.id
+    ) {
+      return;
+    }
+    const resolved = resolvePaidTierForRow(row);
+    if (!resolved) {
+      return;
+    }
+    const transactionPeriod = parsePeriod(row.billing_period);
+    appendPaymentEvent(
+      row,
+      resolved.paidTier,
+      resolved.upgrade,
+      transactionPeriod,
+      billingPeriod,
+      payments,
+    );
+    appendRenewalFailureEvent(
+      row,
+      resolved.paidTier,
+      transactionPeriod,
+      renewalFailures,
+    );
+  }
+
+  function appendPaymentEvent(
+    row: PaddleTransaction,
+    paidTier: PaddlePaidTier,
+    upgrade: ReturnType<typeof upgradeItem>,
+    transactionPeriod: BillingPeriod | null,
+    billingPeriod: BillingPeriod | null,
+    payments: PaddleSubscriptionSnapshot['payments'],
+  ): void {
+    if (row.status !== 'completed' || !paymentOrigins.has(row.origin)) {
+      return;
+    }
+    let period = transactionPeriod;
+    if (!period && billingPeriod && checkoutTransaction(row)) {
+      const completedAt = parseTimestamp(row.updated_at);
+      if (
+        billingPeriod.startsAt <= completedAt &&
+        completedAt < billingPeriod.endsAt
+      ) {
+        period = billingPeriod;
+      }
+    }
+    if (period && !payments.some(({ id }) => id === row.id)) {
+      payments.push({
+        id: row.id,
+        tierId: paidTier,
+        period,
+        origin: row.origin,
+        upgradeReference: upgrade?.reference,
+      });
+    }
+  }
+
+  function appendRenewalFailureEvent(
+    row: PaddleTransaction,
+    paidTier: PaddlePaidTier,
+    transactionPeriod: BillingPeriod | null,
+    renewalFailures: PaddleRenewalFailure[],
+  ): void {
+    if (
+      row.status !== 'past_due' ||
+      row.origin !== 'subscription_recurring' ||
+      !transactionPeriod ||
+      renewalFailures.some(({ id }) => id === row.id)
+    ) {
+      return;
+    }
+    const times = row.payments
+      .filter(({ status }) => status === 'error')
+      .map(({ created_at }) => parseTimestamp(created_at));
+    const failedAt = times.length
+      ? new Date(Math.min(...times.map(Number)))
+      : parseTimestamp(row.updated_at);
+    renewalFailures.push({
+      id: row.id,
+      tierId: paidTier,
+      period: transactionPeriod,
+      failedAt,
+    });
+  }
+
+  async function readSubscription(
+    scope: PaddleReadScope,
+    transaction: PaddleTransaction | null,
+  ): Promise<PaddleSubscriptionSnapshot | null> {
+    const subscription = await loadValidatedSubscription(scope, transaction);
+    if (!subscription) {
+      return null;
     }
     const matchingTransaction =
       transaction?.subscription_id === subscription.id &&
@@ -300,13 +433,6 @@ export function createPaddleReader(
         ? parsePeriod(subscription.items[0]?.trial_dates)
         : null;
     const billingPeriod = trialPeriod ?? currentPeriod;
-    const upgradeReference =
-      subscription.custom_data?.[PADDLE_UPGRADE_REFERENCE];
-    const scheduled = subscription.scheduled_change;
-    const canceledAt =
-      subscription.canceled_at == null
-        ? null
-        : parseTimestamp(subscription.canceled_at);
     const filters = {
       subscription_id: subscription.id,
       customer_id: subscription.customer_id,
@@ -324,72 +450,21 @@ export function createPaddleReader(
     const payments: PaddleSubscriptionSnapshot['payments'] = [];
     const renewalFailures: PaddleRenewalFailure[] = [];
     for (const row of [matchingTransaction, ...completed, ...failed]) {
-      if (
-        !row ||
-        row.customer_id !== subscription.customer_id ||
-        row.subscription_id !== subscription.id
-      )
-        continue;
-      const upgrade =
-        row.origin === 'subscription_update' ? upgradeItem(row) : null;
-      if (
-        row.origin === 'subscription_update' &&
-        (!upgrade ||
-          tierForPaddlePrice(config, environment, upgrade.fromPriceId) !==
-            'paid_starter' ||
-          tierForPaddlePrice(config, environment, upgrade.toPriceId) !==
-            'paid_pro')
-      ) {
-        continue;
-      }
-      const itemPrice = upgrade ? upgrade.toPriceId : singlePrice(row.items);
-      const paidTier = tierForPaddlePrice(config, environment, itemPrice);
-      if (!paidTier) continue;
-      const transactionPeriod = parsePeriod(row.billing_period);
-      if (row.status === 'completed' && paymentOrigins.has(row.origin)) {
-        let period = transactionPeriod;
-        if (!period && billingPeriod && checkoutTransaction(row)) {
-          const completedAt = parseTimestamp(row.updated_at);
-          if (
-            billingPeriod.startsAt <= completedAt &&
-            completedAt < billingPeriod.endsAt
-          )
-            period = billingPeriod;
-        }
-        if (period && !payments.some(({ id }) => id === row.id)) {
-          payments.push({
-            id: row.id,
-            tierId: paidTier,
-            period,
-            origin: row.origin,
-            upgradeReference: upgrade?.reference,
-          });
-        }
-      }
-      if (
-        row.status === 'past_due' &&
-        row.origin === 'subscription_recurring' &&
-        transactionPeriod
-      ) {
-        const attempts = row.payments.filter(
-          ({ status }) => status === 'error',
-        );
-        const times = attempts.map(({ created_at }) =>
-          parseTimestamp(created_at),
-        );
-        const failedAt = times.length
-          ? new Date(Math.min(...times.map(Number)))
-          : parseTimestamp(row.updated_at);
-        if (!renewalFailures.some(({ id }) => id === row.id)) {
-          renewalFailures.push({
-            id: row.id,
-            tierId: paidTier,
-            period: transactionPeriod,
-            failedAt,
-          });
-        }
-      }
+      recordTransactionRow(
+        row,
+        subscription,
+        billingPeriod,
+        payments,
+        renewalFailures,
+      );
     }
+    const upgradeReference =
+      subscription.custom_data?.[PADDLE_UPGRADE_REFERENCE];
+    const scheduled = subscription.scheduled_change;
+    const canceledAt =
+      subscription.canceled_at == null
+        ? null
+        : parseTimestamp(subscription.canceled_at);
     return {
       environment,
       customerId: subscription.customer_id,
