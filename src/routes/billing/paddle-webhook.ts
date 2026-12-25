@@ -30,7 +30,8 @@ function isOccurredAtTimestamp(value: string): boolean {
   }
   let offsetStart = 19;
   if (value[offsetStart] === '.') {
-    const endIdx = value.search(/[Z+-]/);
+    const relativeEnd = value.slice(offsetStart + 1).search(/[Z+-]/);
+    const endIdx = relativeEnd === -1 ? -1 : offsetStart + 1 + relativeEnd;
     const frac =
       endIdx > offsetStart ? value.slice(offsetStart + 1, endIdx) : '';
     if (!DIGITS_ONLY.test(frac)) return false;
