@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { SqlClient } from '../../../../src/db/rows.ts';
 import { PgReader } from '../../../../src/db/service/reader.ts';
+import { must } from '../../../helpers/assert.ts';
 
 interface MockUser {
   id: string;
@@ -138,6 +140,80 @@ function createMockClient() {
     };
   }
 
+  function rowResult(row: { [column: string]: unknown } | undefined) {
+    return Promise.resolve({
+      rows: row ? [row] : [],
+      rowCount: row ? 1 : 0,
+    });
+  }
+
+  function selectUser(normalizedSql: string, firstParam: unknown) {
+    let user: MockUser | undefined;
+    if (normalizedSql.includes('where email =')) {
+      user = [...users.values()].find((u) => u.email === firstParam);
+    } else if (typeof firstParam === 'string') {
+      user = users.get(firstParam);
+    }
+    return rowResult(user ? toDbUser(user) : undefined);
+  }
+
+  function selectApiKeys(normalizedSql: string, firstParam: unknown) {
+    if (normalizedSql.includes('where key_id =')) {
+      const key =
+        typeof firstParam === 'string'
+          ? apiKeysByKeyId.get(firstParam)
+          : undefined;
+      return rowResult(key ? toDbApiKey(key) : undefined);
+    }
+    const results = [...apiKeys.values()]
+      .filter((key) => key.userId === firstParam)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return Promise.resolve({
+      rows: results.map(toDbApiKey),
+      rowCount: results.length,
+    });
+  }
+
+  function selectTransactions(params: readonly unknown[]) {
+    const firstParam = params[0];
+    const limit = typeof params[1] === 'number' ? params[1] : 10;
+    const transactions =
+      typeof firstParam === 'string'
+        ? (creditTransactions.get(firstParam) ?? [])
+        : [];
+    const rows = [...transactions]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit)
+      .map(toDbCreditTransaction);
+    return Promise.resolve({ rows, rowCount: rows.length });
+  }
+
+  function handleSelect(normalizedSql: string, params: readonly unknown[]) {
+    const firstParam = params[0];
+    if (normalizedSql.includes('from users')) {
+      return selectUser(normalizedSql, firstParam);
+    }
+    if (normalizedSql.includes('from api_keys')) {
+      return selectApiKeys(normalizedSql, firstParam);
+    }
+    if (normalizedSql.includes('from tiers')) {
+      const tier =
+        typeof firstParam === 'string' ? tiers.get(firstParam) : undefined;
+      return rowResult(tier ? toDbTier(tier) : undefined);
+    }
+    if (normalizedSql.includes('from credit_balances')) {
+      const balance =
+        typeof firstParam === 'string'
+          ? creditBalances.get(firstParam)
+          : undefined;
+      return rowResult(balance ? toDbCreditBalance(balance) : undefined);
+    }
+    if (normalizedSql.includes('from credit_transactions')) {
+      return selectTransactions(params);
+    }
+    return Promise.resolve({ rows: [], rowCount: 0 });
+  }
+
   return {
     users,
     apiKeys,
@@ -145,103 +221,12 @@ function createMockClient() {
     tiers,
     creditBalances,
     creditTransactions,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    query(sql: string, params?: any[]) {
+    query(sql: string, params: readonly unknown[] = []) {
       const normalizedSql = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-
-      // SELECT users by email
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from users') &&
-        normalizedSql.includes('where email =')
-      ) {
-        const email = params?.[0];
-        for (const user of users.values()) {
-          if (user.email === email) {
-            return { rows: [toDbUser(user)] };
-          }
-        }
-        return { rows: [] };
+      if (!normalizedSql.includes('select')) {
+        return Promise.resolve({ rows: [], rowCount: 0 });
       }
-
-      // SELECT users by id
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from users') &&
-        normalizedSql.includes('where id =')
-      ) {
-        const id = params?.[0];
-        const user = users.get(id);
-        return { rows: user ? [toDbUser(user)] : [] };
-      }
-
-      // SELECT api_keys by key_id
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from api_keys') &&
-        normalizedSql.includes('where key_id =')
-      ) {
-        const keyId = params?.[0];
-        const key = apiKeysByKeyId.get(keyId);
-        return { rows: key ? [toDbApiKey(key)] : [] };
-      }
-
-      // SELECT api_keys by user_id
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from api_keys') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const results: MockApiKey[] = [];
-        for (const key of apiKeys.values()) {
-          if (key.userId === userId) {
-            results.push(key);
-          }
-        }
-        results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-        return { rows: results.map(toDbApiKey) };
-      }
-
-      // SELECT tiers by id
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from tiers') &&
-        normalizedSql.includes('where id =')
-      ) {
-        const id = params?.[0];
-        const tier = tiers.get(id);
-        return { rows: tier ? [toDbTier(tier)] : [] };
-      }
-
-      // SELECT credit_balances by user_id
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from credit_balances') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const balance = creditBalances.get(userId);
-        return { rows: balance ? [toDbCreditBalance(balance)] : [] };
-      }
-
-      // SELECT credit_transactions by user_id with limit
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from credit_transactions') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const limit = params?.[1] ?? 10;
-        const transactions = creditTransactions.get(userId) ?? [];
-        // Sort by created_at DESC (newest first)
-        const sorted = [...transactions].sort(
-          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-        );
-        return { rows: sorted.slice(0, limit).map(toDbCreditTransaction) };
-      }
-
-      return { rows: [] };
+      return handleSelect(normalizedSql, params);
     },
     release: () => undefined,
   };
@@ -262,21 +247,18 @@ test('PgReader.findUserByEmail finds user by email', async () => {
     updatedAt: new Date(),
   });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
-  const user = await reader.findUserByEmail('test@example.com');
+  const reader = new PgReader(mockClient);
+  const user = must(await reader.findUserByEmail('test@example.com'), 'user');
 
-  assert.ok(user);
-  assert.equal(user?.id, userId);
-  assert.equal(user?.email, 'test@example.com');
-  assert.ok(user?.passwordHash);
-  assert.equal(user?.securityVersion, 0);
+  assert.equal(user.id, userId);
+  assert.equal(user.email, 'test@example.com');
+  assert.ok(user.passwordHash);
+  assert.equal(user.securityVersion, 0);
 });
 
 test('PgReader.findUserByEmail returns null for non-existent email', async () => {
   const mockClient = createMockClient();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
+  const reader = new PgReader(mockClient);
   const user = await reader.findUserByEmail('nonexistent@example.com');
   assert.equal(user, null);
 });
@@ -296,17 +278,15 @@ test('PgReader.findUserById finds user by id', async () => {
     updatedAt: new Date(),
   });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
-  const user = await reader.findUserById(userId);
+  const reader = new PgReader(mockClient);
+  const user = must(await reader.findUserById(userId), 'user');
 
-  assert.ok(user);
-  assert.equal(user?.id, userId);
-  assert.equal(user?.email, 'test@example.com');
-  assert.equal(user?.securityVersion, 3);
-  assert.equal(user?.googleLinkRevision, 1);
-  assert.equal(user?.fullName, 'Test User');
-  assert.equal(user?.avatarUrl, 'https://example.com/avatar.png');
+  assert.equal(user.id, userId);
+  assert.equal(user.email, 'test@example.com');
+  assert.equal(user.securityVersion, 3);
+  assert.equal(user.googleLinkRevision, 1);
+  assert.equal(user.fullName, 'Test User');
+  assert.equal(user.avatarUrl, 'https://example.com/avatar.png');
 });
 
 test('PgReader.findApiKeyByKeyId finds api key by key_id', async () => {
@@ -330,14 +310,12 @@ test('PgReader.findApiKeyByKeyId finds api key by key_id', async () => {
   mockClient.apiKeys.set(apiKey.id, apiKey);
   mockClient.apiKeysByKeyId.set(keyId, apiKey);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
-  const key = await reader.findApiKeyByKeyId(keyId);
+  const reader = new PgReader(mockClient);
+  const key = must(await reader.findApiKeyByKeyId(keyId), 'api key');
 
-  assert.ok(key);
-  assert.equal(key?.keyId, keyId);
-  assert.equal(key?.keyType, 'live');
-  assert.equal(key?.keyLast4, 'abcd');
+  assert.equal(key.keyId, keyId);
+  assert.equal(key.keyType, 'live');
+  assert.equal(key.keyLast4, 'abcd');
 });
 
 test('PgReader.findApiKeysByUserId returns user keys ordered by created_at desc', async () => {
@@ -378,27 +356,22 @@ test('PgReader.findApiKeysByUserId returns user keys ordered by created_at desc'
   mockClient.apiKeysByKeyId.set(key1.keyId, key1);
   mockClient.apiKeysByKeyId.set(key2.keyId, key2);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
+  const reader = new PgReader(mockClient);
   const keys = await reader.findApiKeysByUserId(userId);
 
   assert.equal(keys.length, 2);
-  assert.ok(keys[0]);
-  assert.ok(keys[1]);
-  assert.equal(keys[0]!.keyId, 'key2'); // newer first
-  assert.equal(keys[1]!.keyId, 'key1');
+  assert.equal(must(keys[0], 'first key').keyId, 'key2');
+  assert.equal(must(keys[1], 'second key').keyId, 'key1');
 });
 
 test('PgReader.findTierById finds tier by id', async () => {
   const mockClient = createMockClient();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
-  const tier = await reader.findTierById('free');
+  const reader = new PgReader(mockClient);
+  const tier = must(await reader.findTierById('free'), 'tier');
 
-  assert.ok(tier);
-  assert.equal(tier?.id, 'free');
-  assert.equal(tier?.name, 'Free');
-  assert.equal(tier?.dailySearchCap, 100);
+  assert.equal(tier.id, 'free');
+  assert.equal(tier.name, 'Free');
+  assert.equal(tier.dailySearchCap, 100);
 });
 
 test('PgReader.findCreditBalanceByUserId returns balance', async () => {
@@ -410,12 +383,10 @@ test('PgReader.findCreditBalanceByUserId returns balance', async () => {
     updatedAt: new Date(),
   });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
-  const balance = await reader.findCreditBalanceByUserId(userId);
+  const reader = new PgReader(mockClient);
+  const balance = must(await reader.findCreditBalanceByUserId(userId), 'bal');
 
-  assert.ok(balance);
-  assert.equal(balance?.balance, 1000);
+  assert.equal(balance.balance, 1000);
 });
 
 test('PgReader.findCreditTransactionsByUserId returns transactions', async () => {
@@ -441,15 +412,12 @@ test('PgReader.findCreditTransactionsByUserId returns transactions', async () =>
     },
   ]);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(mockClient as any);
+  const reader = new PgReader(mockClient);
   const transactions = await reader.findCreditTransactionsByUserId(userId, 10);
 
   assert.equal(transactions.length, 2);
-  assert.ok(transactions[0]);
-  assert.ok(transactions[1]);
-  assert.equal(transactions[0]!.amount, 1000); // ordered desc by created_at
-  assert.equal(transactions[1]!.amount, -1);
+  assert.equal(must(transactions[0], 'first txn').amount, 1000);
+  assert.equal(must(transactions[1], 'second txn').amount, -1);
 });
 test('PgReader API key queries select label and description without leaking extras', async () => {
   const statements: string[] = [];
@@ -470,26 +438,30 @@ test('PgReader API key queries select label and description without leaking extr
     allowed_origins: null,
     restriction_mode: 'none',
   };
-  const client = {
-    async query(sql: string) {
+  const client: SqlClient = {
+    query(sql: string) {
       statements.push(sql.replace(/\s+/g, ' ').trim().toLowerCase());
-      return { rows: [row] };
+      return Promise.resolve({ rows: [row], rowCount: 1 });
     },
+    release: () => undefined,
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const reader = new PgReader(client as any);
+  const reader = new PgReader(client);
 
   const byKeyId = await reader.findApiKeyByKeyId('meta-key');
   const byUser = await reader.findApiKeysByUserId('user-id');
 
-  assert.equal(byKeyId?.label, 'Production');
-  assert.equal(byKeyId?.description, null);
-  assert.equal(byUser[0]?.label, 'Production');
+  const foundByKeyId = must(byKeyId, 'expected key by keyId');
+  assert.equal(foundByKeyId.label, 'Production');
+  assert.equal(foundByKeyId.description, null);
+  assert.equal(
+    must(byUser[0], 'expected key in user list').label,
+    'Production',
+  );
   assert.equal(statements.length, 2);
   for (const statement of statements) {
     assert.match(
       statement,
-      /select [^]*\blabel, description\b[^]* from api_keys/,
+      /select [\s\S]*\blabel, description\b[\s\S]* from api_keys/,
     );
   }
 });

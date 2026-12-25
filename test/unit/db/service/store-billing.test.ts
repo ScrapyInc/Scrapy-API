@@ -1,9 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import type { SqlClient, SqlPool } from '../../../../src/db/rows.ts';
 import { PgServiceStore } from '../../../../src/db/service/store.ts';
 import { HttpError } from '../../../../src/http/errors.ts';
 import type { Logger } from '../../../../src/logger/types.ts';
+
+import { must } from '../../../helpers/assert.ts';
+
+function reqStr(value: unknown): string {
+  if (typeof value !== 'string') {
+    assert.fail(`Expected string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqNum(value: unknown): number {
+  if (typeof value !== 'number') {
+    assert.fail(`Expected number, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqNullableStr(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    assert.fail(`Expected string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqNullableNum(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number') {
+    assert.fail(`Expected number, got ${typeof value}`);
+  }
+  return value;
+}
 
 function createMockLogger(): Logger {
   return {
@@ -48,61 +80,117 @@ function createMockPool() {
     );
   }
 
-  const client = {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    async query(sql: string, params?: any[]) {
+  function handleTxControl(normalized: string) {
+    if (normalized === 'begin') {
+      snapshot = {
+        balances: cloneBalances(),
+        transactions: transactions.map((row) => ({ ...row })),
+      };
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    if (normalized === 'commit') {
+      snapshot = null;
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    if (normalized === 'rollback') {
+      if (snapshot) {
+        balances.clear();
+        for (const [key, value] of snapshot.balances) {
+          balances.set(key, value);
+        }
+        transactions.splice(0, transactions.length, ...snapshot.transactions);
+      }
+      snapshot = null;
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    return null;
+  }
+
+  function insertLedgerRow(params: readonly unknown[]) {
+    if (failOnLedgerInsert) {
+      return Promise.reject(new Error('ledger insert failed'));
+    }
+    transactionCounter++;
+    const row: MockTransaction = {
+      id: `txn-${transactionCounter}`,
+      userId: reqStr(params[0]),
+      amount: reqNum(params[1]),
+      amountCents: reqNullableNum(params[4]),
+      reason: reqStr(params[2]),
+      referenceId: reqNullableStr(params[3]),
+      createdAt: new Date(),
+    };
+    transactions.push(row);
+    return Promise.resolve({
+      rows: [
+        {
+          id: row.id,
+          user_id: row.userId,
+          amount: row.amount,
+          amount_cents: row.amountCents,
+          reason: row.reason,
+          reference_id: row.referenceId,
+          api_key_id: null,
+          created_at: row.createdAt,
+        },
+      ],
+      rowCount: 1,
+    });
+  }
+
+  function handleBalanceQuery(normalized: string, params: readonly unknown[]) {
+    if (normalized.startsWith('insert into credit_balances')) {
+      const userId = reqStr(params[0]);
+      if (!balances.has(userId)) {
+        balances.set(userId, { userId, balance: 0, updatedAt: new Date() });
+      }
+      return Promise.resolve({ rows: [], rowCount: 1 });
+    }
+    if (normalized.includes('for update')) {
+      const balance = balances.get(reqStr(params[0]));
+      return Promise.resolve({
+        rows: balance ? [{ balance: balance.balance }] : [],
+        rowCount: balance ? 1 : 0,
+      });
+    }
+    if (normalized.startsWith('update credit_balances')) {
+      const balance = balances.get(reqStr(params[0]));
+      if (!balance) return Promise.resolve({ rows: [], rowCount: 0 });
+      balance.balance += reqNum(params[1]);
+      balance.updatedAt = new Date();
+      return Promise.resolve({
+        rows: [
+          {
+            user_id: balance.userId,
+            balance: balance.balance,
+            updated_at: balance.updatedAt,
+          },
+        ],
+        rowCount: 1,
+      });
+    }
+    return null;
+  }
+
+  const client: SqlClient = {
+    query(sql: string, params: readonly unknown[] = []) {
       const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-
-      if (normalized === 'begin') {
-        snapshot = {
-          balances: cloneBalances(),
-          transactions: transactions.map((row) => ({ ...row })),
-        };
-        return { rows: [] };
-      }
-      if (normalized === 'commit') {
-        snapshot = null;
-        return { rows: [] };
-      }
-      if (normalized === 'rollback') {
-        if (snapshot) {
-          balances.clear();
-          for (const [key, value] of snapshot.balances)
-            balances.set(key, value);
-          transactions.splice(0, transactions.length, ...snapshot.transactions);
-        }
-        snapshot = null;
-        return { rows: [] };
-      }
-
-      if (normalized.startsWith('insert into credit_balances')) {
-        const userId = params?.[0] as string;
-        if (!balances.has(userId)) {
-          balances.set(userId, { userId, balance: 0, updatedAt: new Date() });
-        }
-        return { rows: [] };
-      }
-
-      if (
-        normalized.includes('from credit_balances') &&
-        normalized.includes('for update')
-      ) {
-        const balance = balances.get(params?.[0] as string);
-        return { rows: balance ? [{ balance: balance.balance }] : [] };
-      }
-
+      const txResult = handleTxControl(normalized);
+      if (txResult) return txResult;
+      const balanceResult = handleBalanceQuery(normalized, params);
+      if (balanceResult) return balanceResult;
       if (
         normalized.includes('from credit_transactions') &&
         normalized.includes('reference_id =')
       ) {
-        const [userId, reason, referenceId] = params ?? [];
+        const [userId, reason, referenceId] = params;
         const duplicate = transactions.find(
           (row) =>
             row.userId === userId &&
             row.reason === reason &&
             row.referenceId === referenceId,
         );
-        return {
+        return Promise.resolve({
           rows: duplicate
             ? [
                 {
@@ -112,56 +200,13 @@ function createMockPool() {
                 },
               ]
             : [],
-        };
+          rowCount: duplicate ? 1 : 0,
+        });
       }
-
       if (normalized.startsWith('insert into credit_transactions')) {
-        if (failOnLedgerInsert) throw new Error('ledger insert failed');
-        transactionCounter++;
-        const row: MockTransaction = {
-          id: `txn-${transactionCounter}`,
-          userId: params?.[0] as string,
-          amount: params?.[1] as number,
-          amountCents: (params?.[4] as number | null | undefined) ?? null,
-          reason: params?.[2] as string,
-          referenceId: params?.[3] as string | null,
-          createdAt: new Date(),
-        };
-        transactions.push(row);
-        return {
-          rows: [
-            {
-              id: row.id,
-              user_id: row.userId,
-              amount: row.amount,
-              amount_cents: row.amountCents,
-              reason: row.reason,
-              reference_id: row.referenceId,
-              api_key_id: null,
-              created_at: row.createdAt,
-            },
-          ],
-        };
+        return insertLedgerRow(params);
       }
-
-      if (normalized.startsWith('update credit_balances')) {
-        const [userId, amount] = params ?? [];
-        const balance = balances.get(userId as string);
-        if (!balance) return { rows: [] };
-        balance.balance += amount as number;
-        balance.updatedAt = new Date();
-        return {
-          rows: [
-            {
-              user_id: balance.userId,
-              balance: balance.balance,
-              updated_at: balance.updatedAt,
-            },
-          ],
-        };
-      }
-
-      return { rows: [] };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
     release: () => undefined,
   };
@@ -172,13 +217,19 @@ function createMockPool() {
     setFailOnLedgerInsert(value: boolean) {
       failOnLedgerInsert = value;
     },
-    connect: async () => client,
+    query: (sql: string, params?: readonly unknown[]) =>
+      client.query(sql, params),
+    connect: () => Promise.resolve(client),
+  } satisfies SqlPool & {
+    balances: Map<string, MockBalance>;
+    transactions: MockTransaction[];
+    setFailOnLedgerInsert(value: boolean): void;
   };
 }
 
 test('applyCreditTransaction adds credits and writes one ledger row', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   const result = await store.applyCreditTransaction(
     'user-1',
@@ -198,7 +249,7 @@ test('applyCreditTransaction adds credits and writes one ledger row', async () =
 
 test('applyCreditTransaction accumulates repeated top-ups', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   await store.applyCreditTransaction('user-1', 10000, 'topup', 'ref-1');
   const second = await store.applyCreditTransaction(
@@ -215,7 +266,7 @@ test('applyCreditTransaction accumulates repeated top-ups', async () => {
 
 test('applyCreditTransaction rejects a replayed reference id', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   await store.applyCreditTransaction(
     'user-1',
@@ -241,7 +292,7 @@ test('applyCreditTransaction rejects a replayed reference id', async () => {
 
 test('applyCreditTransaction allows repeated top-ups without a reference id', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   await store.applyCreditTransaction('user-1', 10000, 'topup', null);
   const second = await store.applyCreditTransaction(
@@ -257,7 +308,7 @@ test('applyCreditTransaction allows repeated top-ups without a reference id', as
 
 test('applyCreditTransaction rolls back the balance when the ledger insert fails', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
   await store.applyCreditTransaction('user-1', 500, 'topup', 'seed');
 
   pool.setFailOnLedgerInsert(true);
@@ -277,7 +328,7 @@ test('applyCreditTransaction rolls back the balance when the ledger insert fails
 
 test('applyCreditTransaction records integer amountCents separately from credits', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   const result = await store.applyCreditTransaction(
     'user-1',
@@ -291,13 +342,14 @@ test('applyCreditTransaction records integer amountCents separately from credits
   assert.equal(result.newBalance, 10000);
   assert.equal(result.transaction.amount, 10000);
   assert.equal(result.transaction.amountCents, 1000);
-  assert.equal(pool.transactions[0]?.amount, 10000);
-  assert.equal(pool.transactions[0]?.amountCents, 1000);
+  const stored = must(pool.transactions[0], 'expected stored transaction');
+  assert.equal(stored.amount, 10000);
+  assert.equal(stored.amountCents, 1000);
 });
 
 test('applyCreditTransaction defaults amountCents to null when omitted', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   const result = await store.applyCreditTransaction(
     'user-1',
@@ -313,7 +365,7 @@ test('applyCreditTransaction defaults amountCents to null when omitted', async (
 
 test('applyCreditTransaction rejects non-integer or negative amountCents without mutating state', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   for (const invalidCents of [
     10.5,
@@ -345,7 +397,7 @@ test('applyCreditTransaction rejects non-integer or negative amountCents without
 
 test('applyCreditTransaction rejects a matching priced replay with DUPLICATE_TRANSACTION', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   await store.applyCreditTransaction(
     'user-1',
@@ -379,7 +431,7 @@ test('applyCreditTransaction rejects a matching priced replay with DUPLICATE_TRA
 
 test('applyCreditTransaction rejects a reference reused with a different pack or price as PAYMENT_REFERENCE_CONFLICT', async () => {
   const pool = createMockPool();
-  const store = new PgServiceStore(pool as unknown as Pool, createMockLogger());
+  const store = new PgServiceStore(pool, createMockLogger());
 
   await store.applyCreditTransaction(
     'user-1',
@@ -425,6 +477,7 @@ test('applyCreditTransaction rejects a reference reused with a different pack or
 
   assert.equal(pool.balances.get('user-1')?.balance, 10000);
   assert.equal(pool.transactions.length, 1);
-  assert.equal(pool.transactions[0]?.amount, 10000);
-  assert.equal(pool.transactions[0]?.amountCents, 1000);
+  const stored = must(pool.transactions[0], 'expected stored transaction');
+  assert.equal(stored.amount, 10000);
+  assert.equal(stored.amountCents, 1000);
 });

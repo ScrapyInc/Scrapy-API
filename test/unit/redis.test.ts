@@ -6,53 +6,44 @@ import {
   validateRedisConnection,
 } from '../../src/db/redis.ts';
 
-test('createRedisClient returns a Redis instance', () => {
+test('createRedisClient returns a Redis instance', async () => {
   const client = createRedisClient('redis://localhost:6379');
   assert.ok(client);
   assert.equal(typeof client.ping, 'function');
   assert.equal(typeof client.quit, 'function');
   assert.equal(typeof client.on, 'function');
-  client.quit();
+  await client.quit();
 });
 
-test('createRedisClient configures retry strategy', () => {
+test('createRedisClient configures retry strategy', async () => {
   const client = createRedisClient('redis://localhost:6379');
-  // The client should have retry strategy configured
   assert.ok(client.options.retryStrategy);
-  client.quit();
+  await client.quit();
 });
 
-test('createRedisClient configures lazyConnect', () => {
+test('createRedisClient configures lazyConnect', async () => {
   const client = createRedisClient('redis://localhost:6379');
   assert.equal(client.options.lazyConnect, true);
-  client.quit();
+  await client.quit();
 });
 
 test('validateRedisConnection returns true for successful ping', async () => {
-  const mockClient = {
-    ping: async () => 'PONG',
-  } as unknown as ReturnType<typeof createRedisClient>;
-
-  const result = await validateRedisConnection(mockClient);
+  const result = await validateRedisConnection({
+    ping: () => Promise.resolve('PONG'),
+  });
   assert.equal(result, true);
 });
 
 test('validateRedisConnection returns false for failed ping', async () => {
-  const mockClient = {
-    ping: async () => {
-      throw new Error('Connection refused');
-    },
-  } as unknown as ReturnType<typeof createRedisClient>;
-
-  const result = await validateRedisConnection(mockClient);
+  const result = await validateRedisConnection({
+    ping: () => Promise.reject(new Error('Connection refused')),
+  });
   assert.equal(result, false);
 });
 
 test('validateRedisConnection returns false for non-PONG response', async () => {
-  const mockClient = {
-    ping: async () => 'ERROR',
-  } as unknown as ReturnType<typeof createRedisClient>;
-
-  const result = await validateRedisConnection(mockClient);
+  const result = await validateRedisConnection({
+    ping: () => Promise.resolve('ERROR'),
+  });
   assert.equal(result, false);
 });

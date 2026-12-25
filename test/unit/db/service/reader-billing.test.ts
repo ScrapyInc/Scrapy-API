@@ -1,8 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import type { SqlClient } from '../../../../src/db/rows.ts';
 import { PgReader } from '../../../../src/db/service/reader.ts';
 import type { Tier } from '../../../../src/db/service/types.ts';
+import { must } from '../../../helpers/assert.ts';
+
+function readStringParam(value: unknown): string {
+  if (typeof value !== 'string') {
+    assert.fail(`Expected string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function readNumberParam(value: unknown, fallback = 0): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number') {
+    assert.fail(`Expected number, got ${typeof value}`);
+  }
+  return value;
+}
+
+function readDateParam(value: unknown): Date {
+  assert.ok(value instanceof Date);
+  return value;
+}
+
+function readReasonParam(
+  value: unknown,
+): 'topup' | 'x402_topup' | 'mock_topup' | 'api_call' {
+  if (
+    value === 'topup' ||
+    value === 'x402_topup' ||
+    value === 'mock_topup' ||
+    value === 'api_call'
+  ) {
+    return value;
+  }
+  assert.fail(`Unexpected reason param: ${String(value)}`);
+}
 
 interface BalanceRow {
   userId: string;
@@ -87,148 +123,166 @@ function createMockClient() {
     };
   }
 
+  function handleFilteredTransactions(params: readonly unknown[]) {
+    const userId = readStringParam(params[0]);
+    const start = readDateParam(params[1]);
+    const end = readDateParam(params[2]);
+    const limit = readNumberParam(params[3]);
+    const offset = readNumberParam(params[4]);
+    const inWindow = (transactions.get(userId) ?? []).filter(
+      (row) => row.createdAt >= start && row.createdAt < end,
+    );
+    const ordered = [...inWindow].sort((a, b) => {
+      const byTime = b.createdAt.getTime() - a.createdAt.getTime();
+      if (byTime !== 0) return byTime;
+      return b.id.localeCompare(a.id);
+    });
+    const page = ordered.slice(offset, offset + limit);
+    const total = String(inWindow.length);
+    if (page.length === 0) {
+      return Promise.resolve({
+        rows: [
+          {
+            total,
+            id: null,
+            user_id: null,
+            amount: null,
+            amount_cents: null,
+            reason: null,
+            reference_id: null,
+            api_key_id: null,
+            created_at: null,
+          },
+        ],
+        rowCount: 1,
+      });
+    }
+    const rows = page.map((row) => ({ total, ...toDbTransaction(row) }));
+    return Promise.resolve({ rows, rowCount: rows.length });
+  }
+
+  function handleTransactionSummary(params: readonly unknown[]) {
+    const userId = readStringParam(params[0]);
+    const start = readDateParam(params[1]);
+    const end = readDateParam(params[2]);
+    const purchaseReasons = ['topup', 'mock_topup', 'x402_topup'];
+    const inWindow = (transactions.get(userId) ?? []).filter(
+      (row) => row.createdAt >= start && row.createdAt < end,
+    );
+    const purchases = inWindow.filter((row) =>
+      purchaseReasons.includes(row.reason),
+    );
+    const apiCalls = inWindow.filter((row) => row.reason === 'api_call');
+    const sum = (values: number[]) =>
+      values.reduce((total, value) => total + value, 0);
+    return Promise.resolve({
+      rows: [
+        {
+          credits_used: String(
+            sum(apiCalls.map((row) => Math.abs(row.amount))),
+          ),
+          money_spent_cents: String(
+            sum(purchases.map((row) => row.amountCents ?? 0)),
+          ),
+          has_unpriced_purchases: purchases.some(
+            (row) => row.amountCents === null,
+          ),
+        },
+      ],
+      rowCount: 1,
+    });
+  }
+
+  function insertTransaction(params: readonly unknown[]) {
+    transactionCounter++;
+    const rawRef = params[3];
+    const rawCents = params[4];
+    const row: TransactionRow = {
+      id: `txn-${transactionCounter}`,
+      userId: readStringParam(params[0]),
+      amount: readNumberParam(params[1]),
+      amountCents:
+        rawCents === null || rawCents === undefined
+          ? null
+          : readNumberParam(rawCents),
+      reason: readReasonParam(params[2]),
+      referenceId: typeof rawRef === 'string' ? rawRef : null,
+      createdAt: new Date(Date.now() + transactionCounter),
+    };
+    const existing = transactions.get(row.userId) ?? [];
+    existing.push(row);
+    transactions.set(row.userId, existing);
+    return Promise.resolve({ rows: [toDbTransaction(row)], rowCount: 1 });
+  }
+
+  function handleTierOrBalance(normalized: string, params: readonly unknown[]) {
+    if (
+      normalized.includes('from tiers') &&
+      !normalized.includes('where id =')
+    ) {
+      const rows = [...tiers.values()].map(toDbTier);
+      return Promise.resolve({ rows, rowCount: rows.length });
+    }
+    if (normalized.includes('from tiers')) {
+      const tier = tiers.get(readStringParam(params[0]));
+      return Promise.resolve({
+        rows: tier ? [toDbTier(tier)] : [],
+        rowCount: tier ? 1 : 0,
+      });
+    }
+    if (normalized.includes('from credit_balances')) {
+      const balance = balances.get(readStringParam(params[0]));
+      return Promise.resolve({
+        rows: balance ? [toDbBalance(balance)] : [],
+        rowCount: balance ? 1 : 0,
+      });
+    }
+    if (normalized.startsWith('insert into credit_balances')) {
+      const userId = readStringParam(params[0]);
+      let existing = balances.get(userId);
+      if (!existing) {
+        existing = { userId, balance: 0, updatedAt: new Date() };
+        balances.set(userId, existing);
+      }
+      return Promise.resolve({ rows: [toDbBalance(existing)], rowCount: 1 });
+    }
+    return null;
+  }
+
   return {
     tiers,
     balances,
     transactions,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    query(sql: string, params?: any[]) {
+    query(sql: string, params: readonly unknown[] = []) {
       const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-
-      if (
-        normalized.includes('from tiers') &&
-        !normalized.includes('where id =')
-      ) {
-        return { rows: [...tiers.values()].map(toDbTier) };
-      }
-
-      if (
-        normalized.includes('from tiers') &&
-        normalized.includes('where id =')
-      ) {
-        const tier = tiers.get(params?.[0]);
-        return { rows: tier ? [toDbTier(tier)] : [] };
-      }
-
-      if (
-        normalized.includes('from credit_balances') &&
-        normalized.includes('where user_id =')
-      ) {
-        const balance = balances.get(params?.[0]);
-        return { rows: balance ? [toDbBalance(balance)] : [] };
-      }
-
-      if (normalized.startsWith('insert into credit_balances')) {
-        const userId = params?.[0];
-        if (!balances.has(userId)) {
-          balances.set(userId, { userId, balance: 0, updatedAt: new Date() });
-        }
-        return { rows: [toDbBalance(balances.get(userId)!)] };
-      }
-
+      const baseResult = handleTierOrBalance(normalized, params);
+      if (baseResult) return baseResult;
       if (normalized.startsWith('insert into credit_transactions')) {
-        transactionCounter++;
-        const row: TransactionRow = {
-          id: `txn-${transactionCounter}`,
-          userId: params?.[0],
-          amount: params?.[1],
-          amountCents: params?.[4] ?? null,
-          reason: params?.[2],
-          referenceId: params?.[3],
-          createdAt: new Date(Date.now() + transactionCounter),
-        };
-        const existing = transactions.get(row.userId) ?? [];
-        existing.push(row);
-        transactions.set(row.userId, existing);
-        return { rows: [toDbTransaction(row)] };
+        return insertTransaction(params);
       }
-
       if (normalized.startsWith('with filtered as')) {
-        const [userId, start, end, limit, offset] = params as [
-          string,
-          Date,
-          Date,
-          number,
-          number,
-        ];
-        const inWindow = (transactions.get(userId) ?? []).filter(
-          (row) => row.createdAt >= start && row.createdAt < end,
-        );
-        const ordered = [...inWindow].sort((a, b) => {
-          const byTime = b.createdAt.getTime() - a.createdAt.getTime();
-          if (byTime !== 0) return byTime;
-          return b.id.localeCompare(a.id);
-        });
-        const page = ordered.slice(offset, offset + limit);
-        const total = String(inWindow.length);
-        if (page.length === 0) {
-          return {
-            rows: [
-              {
-                total,
-                id: null,
-                user_id: null,
-                amount: null,
-                amount_cents: null,
-                reason: null,
-                reference_id: null,
-                api_key_id: null,
-                created_at: null,
-              },
-            ],
-          };
-        }
-        return {
-          rows: page.map((row) => ({ total, ...toDbTransaction(row) })),
-        };
+        return handleFilteredTransactions(params);
       }
-
       if (
         normalized.includes('from credit_transactions') &&
         normalized.includes('filter (where')
       ) {
-        const [userId, start, end] = params as [string, Date, Date];
-        const purchaseReasons = ['topup', 'mock_topup', 'x402_topup'];
-        const inWindow = (transactions.get(userId) ?? []).filter(
-          (row) => row.createdAt >= start && row.createdAt < end,
-        );
-        const purchases = inWindow.filter((row) =>
-          purchaseReasons.includes(row.reason),
-        );
-        const apiCalls = inWindow.filter((row) => row.reason === 'api_call');
-        const sum = (values: number[]) =>
-          values.reduce((total, value) => total + value, 0);
-        return {
-          rows: [
-            {
-              credits_used: String(
-                sum(apiCalls.map((row) => Math.abs(row.amount))),
-              ),
-              money_spent_cents: String(
-                sum(purchases.map((row) => row.amountCents ?? 0)),
-              ),
-              has_unpriced_purchases: purchases.some(
-                (row) => row.amountCents === null,
-              ),
-            },
-          ],
-        };
+        return handleTransactionSummary(params);
       }
-
       if (
         normalized.includes('from credit_transactions') &&
         normalized.includes('where user_id =')
       ) {
-        const userId = params?.[0];
-        const limit = params?.[1] ?? 10;
-        const offset = params?.[2] ?? 0;
+        const userId = readStringParam(params[0]);
+        const limit = readNumberParam(params[1], 10);
+        const offset = readNumberParam(params[2], 0);
         const rows = [...(transactions.get(userId) ?? [])]
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-          .slice(offset, offset + limit);
-        return { rows: rows.map(toDbTransaction) };
+          .slice(offset, offset + limit)
+          .map(toDbTransaction);
+        return Promise.resolve({ rows, rowCount: rows.length });
       }
-
-      return { rows: [] };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
     release: () => undefined,
   };
@@ -236,7 +290,7 @@ function createMockClient() {
 
 test('PgReader.findAllTiers returns the seeded tier catalog in order', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   const tiers = await reader.findAllTiers();
 
@@ -244,9 +298,9 @@ test('PgReader.findAllTiers returns the seeded tier catalog in order', async () 
     tiers.map((tier) => tier.id),
     ['free', 'paid_starter', 'paid_pro'],
   );
-  assert.equal(tiers[0]!.dailySearchCap, 100);
-  assert.equal(tiers[1]!.dailySearchCap, 10000);
-  assert.equal(tiers[2]!.dailySearchCap, null);
+  assert.equal(must(tiers[0], 'tier 0').dailySearchCap, 100);
+  assert.equal(must(tiers[1], 'tier 1').dailySearchCap, 10000);
+  assert.equal(must(tiers[2], 'tier 2').dailySearchCap, null);
 });
 
 test('PgReader.getCreditBalance reads the current balance', async () => {
@@ -256,7 +310,7 @@ test('PgReader.getCreditBalance reads the current balance', async () => {
     balance: 500,
     updatedAt: new Date(),
   });
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   const balance = await reader.getCreditBalance('user-1');
 
@@ -266,7 +320,7 @@ test('PgReader.getCreditBalance reads the current balance', async () => {
 
 test('PgReader.createCreditBalance creates a zero balance only once', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   const created = await reader.createCreditBalance('user-1');
   const again = await reader.createCreditBalance('user-1');
@@ -278,7 +332,7 @@ test('PgReader.createCreditBalance creates a zero balance only once', async () =
 
 test('PgReader.addCreditTransaction appends a ledger row', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   const transaction = await reader.addCreditTransaction(
     'user-1',
@@ -295,7 +349,7 @@ test('PgReader.addCreditTransaction appends a ledger row', async () => {
 
 test('PgReader.findCreditTransactionsByUser applies limit and offset newest first', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   await reader.addCreditTransaction('user-1', 100, 'topup', 'ref-1');
   await reader.addCreditTransaction('user-1', 200, 'topup', 'ref-2');
@@ -316,7 +370,7 @@ test('PgReader.findCreditTransactionsByUser applies limit and offset newest firs
 
 test('PgReader preserves priced integer amountCents and null unpriced rows from BIGINT columns', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
 
   const priced = await reader.addCreditTransaction(
     'user-1',
@@ -349,7 +403,7 @@ test('PgReader preserves priced integer amountCents and null unpriced rows from 
 
 test('PgReader.summarizeBillingPeriod totals only the requested account window', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
   const start = new Date(Date.now() - 1000);
 
   await reader.addCreditTransaction(
@@ -387,7 +441,7 @@ test('PgReader.summarizeBillingPeriod totals only the requested account window',
 
 test('PgReader.summarizeBillingPeriod flags unpriced purchases and returns zeros when empty', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
   const start = new Date(Date.now() - 1000);
 
   await reader.addCreditTransaction(
@@ -412,7 +466,7 @@ test('PgReader.summarizeBillingPeriod flags unpriced purchases and returns zeros
 
 test('PgReader.readBillingTransactionPage returns the exact window count with one page', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
   const start = new Date(Date.now() - 1000);
 
   await reader.addCreditTransaction('user-1', 100, 'topup', 'ref-1', 10);
@@ -454,7 +508,7 @@ test('PgReader.readBillingTransactionPage returns the exact window count with on
 
 test('PgReader.readBillingTransactionPage keeps the exact total when the offset has no rows', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
   const start = new Date(Date.now() - 1000);
 
   await reader.addCreditTransaction('user-1', 100, 'topup', 'ref-1');
@@ -484,7 +538,7 @@ test('PgReader.readBillingTransactionPage keeps the exact total when the offset 
 
 test('PgReader.readBillingTransactionPage breaks created_at ties by descending id', async () => {
   const client = createMockClient();
-  const reader = new PgReader(client as never);
+  const reader = new PgReader(client);
   const tiedAt = new Date(Date.now() - 500);
   const rows: TransactionRow[] = [
     {
@@ -537,25 +591,27 @@ test('PgReader.readBillingKeyUsage reads the scoped window and maps aggregate ro
   const end = new Date('2026-12-14T15:00:00.000Z');
   const createdAt = new Date('2026-12-01T10:00:00.000Z');
   const lastUsedAt = new Date('2026-12-14T14:55:00.000Z');
-  const query = t.mock.fn<
-    (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>
-  >(async () => ({
-    rows: [
-      {
-        id: 'key-record',
-        key_id: '7f3a9c2e',
-        key_type: 'live',
-        label: 'Production scraper',
-        is_active: true,
-        revoked_at: null,
-        created_at: createdAt,
-        last_used_at: lastUsedAt,
-        calls_count: 2,
-        credits_used: 5,
-      },
-    ],
-  }));
-  const reader = new PgReader({ query } as never);
+  const query = t.mock.fn<SqlClient['query']>(() =>
+    Promise.resolve({
+      rows: [
+        {
+          id: 'key-record',
+          key_id: '7f3a9c2e',
+          key_type: 'live',
+          label: 'Production scraper',
+          is_active: true,
+          revoked_at: null,
+          created_at: createdAt,
+          last_used_at: lastUsedAt,
+          calls_count: 2,
+          credits_used: 5,
+        },
+      ],
+      rowCount: 1,
+    }),
+  );
+  const client: SqlClient = { query, release: () => undefined };
+  const reader = new PgReader(client);
 
   assert.deepEqual(await reader.readBillingKeyUsage('user-1', start, end), [
     {
@@ -573,7 +629,7 @@ test('PgReader.readBillingKeyUsage reads the scoped window and maps aggregate ro
   ]);
 
   assert.equal(query.mock.callCount(), 1);
-  const [sql, params] = query.mock.calls[0]!.arguments;
+  const [sql, params] = must(query.mock.calls[0], 'query call').arguments;
   const normalized = sql.replace(/\s+/g, ' ');
   assert.match(
     normalized,
