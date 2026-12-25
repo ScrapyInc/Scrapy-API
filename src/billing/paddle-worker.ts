@@ -331,7 +331,10 @@ export async function startBillingWorker(
   const logger = factory.create();
   const databaseUrl =
     config.sandboxPayments?.serviceDatabaseUrl ?? config.serviceDatabaseUrl;
-  const pool = createServicePool(databaseUrl, config.dbQueryTimeoutMs);
+  const pool = createServicePool(databaseUrl, config.dbQueryTimeoutMs, {
+    max: config.serviceDbPoolMax,
+    connectionTimeoutMillis: config.dbConnectionTimeoutMs,
+  });
   pool.on('error', () => {
     logger.warn('Paddle worker database connection failed', { environment });
   });

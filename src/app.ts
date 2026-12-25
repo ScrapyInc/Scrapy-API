@@ -13,6 +13,7 @@ import type { PaddleReader } from './billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
+import { readDatabaseErrorMeta } from './db/pool.ts';
 import type { SqlPool } from './db/rows.ts';
 import { createServiceStore } from './db/service/index.ts';
 import { type PaddleStore, PgPaddleStore } from './db/service/paddle-store.ts';
@@ -170,11 +171,13 @@ function configureAppPlugins(
     const logged =
       error instanceof Error ? error : new Error('Unexpected failure');
     const searchError = readSearchErrorTrace(error);
+    const databaseError = readDatabaseErrorMeta(error);
     logger.error(logged, {
       requestId: request.id,
       status: mapped.statusCode,
       code: mapped.code,
       ...(searchError ? { stage: searchError.errorStage } : {}),
+      ...databaseError,
     });
     if (mapped.retryAfterSeconds !== undefined) {
       reply.header('retry-after', String(mapped.retryAfterSeconds));

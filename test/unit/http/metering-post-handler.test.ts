@@ -195,20 +195,22 @@ test('successful quota-covered responses leave credits and counters untouched', 
   assert.equal(headers['x-tier-cap-remaining'], '4');
 });
 
-test('failed quota-covered responses release the reservation and leave credits uncharged', async (t) => {
+test('503 Database busy releases the quota reservation and keeps retry-after and credits', async (t) => {
   const redis = createRedis(10);
   const connect = t.mock.fn<() => Promise<SqlClient>>(() =>
     Promise.reject(new Error('Unexpected settlement')),
   );
+  const busy = { error: { code: 'UNAVAILABLE', message: 'Database busy' } };
   const { payload, headers } = await runFinalize(
     createDeps(redis, connect),
     meteringContext({ cost: 0, quotaCovered: true, creditsRemaining: 10 }),
     503,
-    {},
-    { error: 'unavailable' },
+    { 'retry-after': '2' },
+    busy,
   );
 
-  assert.deepEqual(payload, { error: 'unavailable' });
+  assert.deepEqual(payload, busy);
+  assert.equal(headers['retry-after'], '2');
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(redis.value, 9);
   assert.deepEqual(redis.commands, ['decr']);

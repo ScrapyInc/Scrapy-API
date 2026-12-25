@@ -4,6 +4,7 @@ import { buildApp } from './app.ts';
 import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildSearchTraceConfigSnapshot, loadConfig } from './config.ts';
 import { PgCatalog } from './db/catalog.ts';
+import { createConcurrencyGate } from './db/limiter.ts';
 import { createEvalsPool, createPool, createServicePool } from './db/pool.ts';
 import { createRedisClient, validateRedisConnection } from './db/redis.ts';
 import { PgServiceStore } from './db/service/store.ts';
@@ -29,19 +30,36 @@ export async function start(
   });
   const logger = factory.create();
 
+  if (config.dbConcurrency >= config.dbPoolMax) {
+    logger.warn('Catalog search concurrency leaves no database pool headroom', {
+      dbConcurrency: config.dbConcurrency,
+      dbPoolMax: config.dbPoolMax,
+    });
+  }
+
   const catalogPool = createPool(
     config.databaseUrl,
     config.dbQueryTimeoutMs,
     config.databaseSslRootCert,
+    {
+      max: config.dbPoolMax,
+      connectionTimeoutMillis: config.dbConnectionTimeoutMs,
+    },
   );
+  const servicePoolOptions = {
+    max: config.serviceDbPoolMax,
+    connectionTimeoutMillis: config.dbConnectionTimeoutMs,
+  };
   const servicePool = createServicePool(
     config.serviceDatabaseUrl,
     config.dbQueryTimeoutMs,
+    servicePoolOptions,
   );
   const sandboxPool = config.sandboxPayments
     ? createServicePool(
         config.sandboxPayments.serviceDatabaseUrl,
         config.dbQueryTimeoutMs,
+        servicePoolOptions,
       )
     : undefined;
   const redisClient = createRedisClient(config.redisUrl);
@@ -77,7 +95,12 @@ export async function start(
     redis: redisClient,
     logger,
   };
-  const catalog = new PgCatalog(catalogPool, logger);
+  const catalogGate = createConcurrencyGate({
+    maxConcurrency: config.dbConcurrency,
+    maxQueue: config.dbQueueMax,
+    queueTimeoutMs: config.dbQueueTimeoutMs,
+  });
+  const catalog = new PgCatalog(catalogPool, logger, catalogGate);
   const semanticSearch = config.semanticSearch;
   const embedQuery = semanticSearch
     ? createGeminiQueryEmbedder({
