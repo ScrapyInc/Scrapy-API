@@ -24,7 +24,7 @@
     "docs:endpoints": "node --experimental-strip-types scripts/generate-endpoints.ts",
     "migrate": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate.ts",
     "migrate:sandbox": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-sandbox.ts",
-    "verify:type-hardening-diff": "node --experimental-strip-types scripts/verify-type-hardening-diff.ts"
+    "verify:diff": "node --experimental-strip-types scripts/verify-type-hardening-diff.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
