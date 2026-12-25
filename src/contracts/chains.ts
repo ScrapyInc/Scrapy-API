@@ -13,8 +13,10 @@ export const CHAIN_IDS = [
 
 export type ChainId = (typeof CHAIN_IDS)[number];
 
+const CHAIN_ID_SET: ReadonlySet<string> = new Set(CHAIN_IDS);
+
 export function isChainId(value: string): value is ChainId {
-  return (CHAIN_IDS as readonly string[]).includes(value);
+  return CHAIN_ID_SET.has(value);
 }
 
 export type CountryCode = Uppercase<string>;
