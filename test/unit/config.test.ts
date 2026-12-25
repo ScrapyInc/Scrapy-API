@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ConfigError, loadConfig } from '../../src/config.ts';
+import { must } from '../helpers/assert.ts';
 
-function baseEnv(): Record<string, string> {
+function baseEnv(): NodeJS.ProcessEnv {
   return {
     DATABASE_URL:
       'postgresql://app:app-password@db.example:5432/postgres?sslmode=require',
@@ -159,17 +160,19 @@ test('hybrid settings use the selected models and default retrieval budgets', ()
   });
   assert.equal(cfg.rerankLenCap, 60);
   assert.equal(cfg.rerankResultLimit, 10);
-  assert.equal(cfg.reranker?.model, 'rerank-v5.0-fast');
-  assert.equal(cfg.reranker?.apiKey, 'fixture-rerank-key');
-  assert.equal(cfg.semanticSearch?.embeddingModel, 'gemini-embedding-2');
-  assert.equal(cfg.semanticSearch?.embeddingApiKey, 'fixture-embedding-key');
+  const semantic = must(cfg.semanticSearch, 'expected semanticSearch');
+  const reranker = must(cfg.reranker, 'expected reranker');
+  assert.equal(reranker.model, 'rerank-v5.0-fast');
+  assert.equal(reranker.apiKey, 'fixture-rerank-key');
+  assert.equal(semantic.embeddingModel, 'gemini-embedding-2');
+  assert.equal(semantic.embeddingApiKey, 'fixture-embedding-key');
   assert.equal(
-    cfg.semanticSearch?.embeddingBaseUrl,
+    semantic.embeddingBaseUrl,
     'https://generativelanguage.googleapis.com/v1beta',
   );
-  assert.equal(cfg.semanticSearch?.dimensions, 768);
-  assert.equal(cfg.semanticSearch?.topK, 100);
-  assert.equal(cfg.semanticSearch?.similarityThreshold, undefined);
+  assert.equal(semantic.dimensions, 768);
+  assert.equal(semantic.topK, 100);
+  assert.equal(semantic.similarityThreshold, undefined);
   const plain = loadConfig(baseEnv());
   assert.equal(plain.semanticSearch, undefined);
   assert.equal(plain.reranker, undefined);
@@ -204,8 +207,9 @@ test('rerank-only mode requires RERANK_API_KEY but not EMBEDDING_API_KEY', () =>
     RERANK_API_KEY: 'fixture-rerank-key',
     RERANK_MODEL: 'rerank-v5.0-fast',
   });
-  assert.equal(config.reranker?.model, 'rerank-v5.0-fast');
-  assert.equal(config.reranker?.apiKey, 'fixture-rerank-key');
+  const reranker = must(config.reranker, 'expected reranker');
+  assert.equal(reranker.model, 'rerank-v5.0-fast');
+  assert.equal(reranker.apiKey, 'fixture-rerank-key');
   assert.equal(config.semanticSearch, undefined);
 
   assert.throws(
@@ -315,7 +319,7 @@ test('vector mode requires all ZILLIZ vars, EMBEDDING_API_KEY, RERANK_MODEL, and
     'EMBEDDING_API_KEY',
     'RERANK_API_KEY',
   ] as const) {
-    const env: Record<string, string> = {
+    const env: NodeJS.ProcessEnv = {
       ...baseEnv(),
       ZILLIZ_URI: 'https://cluster.example',
       ZILLIZ_TOKEN: 'fixture-token',
@@ -324,7 +328,7 @@ test('vector mode requires all ZILLIZ vars, EMBEDDING_API_KEY, RERANK_MODEL, and
       RERANK_API_KEY: 'fixture-rerank-key',
       RERANK_MODEL: 'rerank-v5.0-fast',
     };
-    delete env[missingName];
+    Reflect.deleteProperty(env, missingName);
     assert.throws(
       () => loadConfig(env),
       (error: unknown) =>
@@ -411,7 +415,7 @@ test('EMBEDDING_MODEL defaults to gemini-embedding-2 and requires a bare slug', 
 });
 
 test('EMBEDDING_BASE_URL defaults, strips a trailing slash, and rejects unsafe URLs', () => {
-  const withVector: Record<string, string> = {
+  const withVector: NodeJS.ProcessEnv = {
     ...baseEnv(),
     ZILLIZ_URI: 'https://cluster.example',
     ZILLIZ_TOKEN: 'fixture-token',
@@ -677,7 +681,7 @@ test('loadConfig requires SERVICE_DATABASE_URL', () => {
     () =>
       loadConfig({
         ...baseEnv(),
-        SERVICE_DATABASE_URL: undefined as unknown as string,
+        SERVICE_DATABASE_URL: undefined,
       }),
     (error: unknown) =>
       error instanceof ConfigError &&
@@ -700,8 +704,7 @@ test('loadConfig validates SERVICE_DATABASE_URL format', () => {
 
 test('loadConfig requires REDIS_URL', () => {
   assert.throws(
-    () =>
-      loadConfig({ ...baseEnv(), REDIS_URL: undefined as unknown as string }),
+    () => loadConfig({ ...baseEnv(), REDIS_URL: undefined }),
     (error: unknown) =>
       error instanceof ConfigError && error.missing.includes('REDIS_URL'),
   );
@@ -750,7 +753,7 @@ test('loadConfig requires API_KEY_PEPPER', () => {
     () =>
       loadConfig({
         ...baseEnv(),
-        API_KEY_PEPPER: undefined as unknown as string,
+        API_KEY_PEPPER: undefined,
       }),
     (error: unknown) =>
       error instanceof ConfigError && error.missing.includes('API_KEY_PEPPER'),
@@ -871,24 +874,26 @@ test('sandbox payments reject an invalid enable flag and an invalid sandbox URL'
 
 test('auth config parses origin, proxy, secrets, and a hex flow key', () => {
   const config = loadConfig(baseEnv());
-  assert.equal(config.auth?.appOrigin, 'https://scrapy-dev.pages.dev');
-  assert.equal(config.auth?.trustProxy, 1);
+  const auth = must(config.auth, 'expected auth config');
+  assert.equal(auth.appOrigin, 'https://scrapy-dev.pages.dev');
+  assert.equal(auth.trustProxy, 1);
   assert.equal(
-    config.auth?.authRateLimitKeySecret,
+    auth.authRateLimitKeySecret,
     'test-rate-limit-key-32-characters-minimum',
   );
-  assert.equal(config.auth?.googleClientId, 'test-google-client-id');
-  assert.equal(config.auth?.googleClientSecret, 'test-google-client-secret');
-  assert.equal(config.auth?.googleOAuthFlowKey.length, 32);
+  assert.equal(auth.googleClientId, 'test-google-client-id');
+  assert.equal(auth.googleClientSecret, 'test-google-client-secret');
+  assert.equal(auth.googleOAuthFlowKey.length, 32);
 });
 
 test('development defaults APP_ORIGIN to the local console origin', () => {
   const config = loadConfig({
     ...baseEnv(),
-    APP_ORIGIN: undefined as unknown as string,
+    APP_ORIGIN: undefined,
   });
-  assert.equal(config.auth?.appOrigin, 'http://localhost:5173');
-  assert.equal(config.auth?.trustProxy, 1);
+  const auth = must(config.auth, 'expected auth config');
+  assert.equal(auth.appOrigin, 'http://localhost:5173');
+  assert.equal(auth.trustProxy, 1);
 });
 
 test('production requires an HTTPS APP_ORIGIN', () => {
@@ -896,7 +901,7 @@ test('production requires an HTTPS APP_ORIGIN', () => {
     () =>
       loadConfig({
         ...baseEnv(),
-        APP_ORIGIN: undefined as unknown as string,
+        APP_ORIGIN: undefined,
         LOG_ENV: 'production',
       }),
     (error: unknown) =>
@@ -940,7 +945,7 @@ test('TRUST_PROXY accepts only false, true, 0, or 1', () => {
     ['1', 1],
   ] as const) {
     assert.equal(
-      loadConfig({ ...baseEnv(), TRUST_PROXY: value }).auth?.trustProxy,
+      loadConfig({ ...baseEnv(), TRUST_PROXY: value }).auth.trustProxy,
       expected,
     );
   }
@@ -958,12 +963,12 @@ test('GOOGLE_OAUTH_FLOW_KEY accepts canonical 32-byte hex and base64url', () => 
   assert.equal(base64url.length, 43);
   assert.equal(
     loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: 'AB'.repeat(32) }).auth
-      ?.googleOAuthFlowKey.length,
+      .googleOAuthFlowKey.length,
     32,
   );
   assert.equal(
     loadConfig({ ...baseEnv(), GOOGLE_OAUTH_FLOW_KEY: base64url }).auth
-      ?.googleOAuthFlowKey.length,
+      .googleOAuthFlowKey.length,
     32,
   );
 });
@@ -1016,7 +1021,7 @@ test('BILLING_MOCK_TOPUP_ENABLED defaults to false and requires explicit enablem
   assert.equal(
     loadConfig({
       ...baseEnv(),
-      BILLING_MOCK_TOPUP_ENABLED: undefined as unknown as string,
+      BILLING_MOCK_TOPUP_ENABLED: undefined,
     }).billing.mockTopUpEnabled,
     false,
   );

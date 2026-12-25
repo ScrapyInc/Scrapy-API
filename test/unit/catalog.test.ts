@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type pg from 'pg';
-
 import {
   type CatalogReader,
   type CatalogScope,
@@ -15,6 +13,7 @@ import {
   type VectorCatalogReader,
   type VectorDocumentRequest,
 } from '../../src/db/catalog.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -25,6 +24,7 @@ import {
 import { type CandidateRow, fuseRankedLists } from '../../src/search/fusion.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { tokenize } from '../../src/search/score.ts';
+import { must } from '../helpers/assert.ts';
 
 const scope: CatalogScope = {
   country: 'IL',
@@ -54,19 +54,19 @@ function trackingReader(
   const singleCalls: string[] = [];
   const batchCalls: Array<readonly string[]> = [];
   const reader: CatalogReader = {
-    async findBySku() {
-      return [];
-    },
-    async findNameCandidates(query) {
+    findBySku: () => Promise.resolve([]),
+    findNameCandidates: (query) => {
       singleCalls.push(query);
-      return productsByPhrase.get(query) ?? [];
+      return Promise.resolve(productsByPhrase.get(query) ?? []);
     },
-    async findNameCandidatesBatch(phrases) {
+    findNameCandidatesBatch: (phrases) => {
       batchCalls.push(phrases);
-      return phrases.map((phrase) => ({
-        phrase,
-        products: productsByPhrase.get(phrase) ?? [],
-      }));
+      return Promise.resolve(
+        phrases.map((phrase) => ({
+          phrase,
+          products: productsByPhrase.get(phrase) ?? [],
+        })),
+      );
     },
   };
   return Object.assign(reader, { singleCalls, batchCalls });
@@ -84,23 +84,22 @@ for (const phase of ['connect', 'query'] as const) {
     const failure = Object.assign(new Error('private query and credentials'), {
       code: 'SELF_SIGNED_CERT_IN_CHAIN',
     });
-    let released = false;
-    const pool = {
-      async connect() {
-        if (phase === 'connect') throw failure;
-        return {
-          async query() {
-            throw failure;
-          },
+    const releaseState = { released: false };
+    const pool: SqlPool = {
+      query: () => Promise.reject(failure),
+      connect() {
+        if (phase === 'connect') return Promise.reject(failure);
+        return Promise.resolve({
+          query: () => Promise.reject(failure),
           release() {
-            released = true;
+            releaseState.released = true;
           },
-        };
+        });
       },
-    } as unknown as pg.Pool;
+    };
     const catalog = new PgCatalog(pool, logger);
     await assert.rejects(
-      catalog.withSnapshot(async () => []),
+      catalog.withSnapshot(() => Promise.resolve([])),
       (error: unknown) =>
         error instanceof HttpError &&
         error.statusCode === 503 &&
@@ -115,7 +114,7 @@ for (const phase of ['connect', 'query'] as const) {
       JSON.stringify(transport.records).includes('private query'),
       false,
     );
-    assert.equal(released, phase === 'query');
+    assert.equal(releaseState.released, phase === 'query');
   });
 }
 
@@ -265,8 +264,8 @@ test('a product matching both phrases appears in each phrase group', async () =>
     ),
   );
   // Both groups score the shared product independently with the current scorer.
-  assert.ok(lists[0]!.hits[0]!.score > 0);
-  assert.ok(lists[1]!.hits[0]!.score > 0);
+  assert.ok(must(must(lists[0], 'list 0').hits[0], 'hit 0').score > 0);
+  assert.ok(must(must(lists[1], 'list 1').hits[0], 'hit 1').score > 0);
 });
 
 test('batched products do not leak the internal phrase ordinal', async () => {
@@ -311,7 +310,7 @@ const SNAPSHOT_QUERY = 'SELECT pg_current_snapshot()::text AS snapshot';
 
 interface QueryCall {
   sql: string;
-  params: unknown[] | undefined;
+  params: readonly unknown[] | undefined;
 }
 
 interface FakeClientRecord {
@@ -321,29 +320,34 @@ interface FakeClientRecord {
 
 type FakeQueryHandler = (
   sql: string,
-  params: unknown[] | undefined,
-) => Record<string, unknown>[] | Promise<Record<string, unknown>[]>;
+  params: readonly unknown[] | undefined,
+) => { [key: string]: unknown }[] | Promise<{ [key: string]: unknown }[]>;
 
 function fakePgPool(handler: FakeQueryHandler): {
-  pool: pg.Pool;
+  pool: SqlPool;
   clients: FakeClientRecord[];
 } {
   const clients: FakeClientRecord[] = [];
-  const pool = {
-    async connect() {
+  const pool: SqlPool = {
+    query: async (sql: string, params?: readonly unknown[]) => {
+      const rows = await handler(sql, params);
+      return { rows, rowCount: rows.length };
+    },
+    connect() {
       const record: FakeClientRecord = { queries: [], released: 0 };
       clients.push(record);
-      return {
-        async query(sql: string, params?: unknown[]) {
+      return Promise.resolve({
+        async query(sql: string, params?: readonly unknown[]) {
           record.queries.push({ sql, params });
-          return { rows: await handler(sql, params) };
+          const rows = await handler(sql, params);
+          return { rows, rowCount: rows.length };
         },
         release() {
           record.released += 1;
         },
-      };
+      });
     },
-  } as unknown as pg.Pool;
+  };
   return { pool, clients };
 }
 
@@ -361,8 +365,8 @@ function testLogger() {
 function productRow(
   itemCode: string,
   itemName: string,
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+  overrides: { [key: string]: unknown } = {},
+): { [key: string]: unknown } {
   return {
     chain_id: 'shufersal',
     item_code: itemCode,
@@ -453,18 +457,20 @@ test('batch hydration issues one query and reconstructs out-of-order, missing, r
   const catalog = new PgCatalog(pool, logger);
 
   const groups = await catalog.withSnapshot((reader) => {
-    const batch = reader.findByDocumentIdsBatch;
-    assert.ok(batch);
-    return batch.call(reader, requests, scope);
+    if (!reader.findByDocumentIdsBatch) {
+      assert.fail('expected findByDocumentIdsBatch');
+    }
+    return reader.findByDocumentIdsBatch(requests, scope);
   });
 
+  const firstClient = must(clients[0], 'expected client 0');
   assert.equal(clients.length, 1);
   assert.deepEqual(
-    clients[0]?.queries.map(({ sql }) => sql),
+    firstClient.queries.map(({ sql }) => sql),
     [BEGIN_REPEATABLE_READ, READY_VECTOR_PRODUCTS_BATCH_SQL, 'COMMIT'],
   );
-  assert.equal(clients[0]?.released, 1);
-  const params = clients[0]?.queries[1]?.params;
+  assert.equal(firstClient.released, 1);
+  const params = firstClient.queries[1]?.params;
   assert.deepEqual(params, [
     [
       '9007199254740993',
@@ -483,13 +489,13 @@ test('batch hydration issues one query and reconstructs out-of-order, missing, r
     groups.map(({ phrase }) => phrase),
     ['oat milk', 'barista', 'plain bread'],
   );
-  assert.deepEqual(productCodes(groups[0]!.products), [
+  assert.deepEqual(productCodes(must(groups[0], 'group 0').products), [
     ['shufersal', 'P1'],
     ['carrefour', 'C1'],
     ['shufersal', 'P1'],
   ]);
-  assert.deepEqual(groups[1]!.products, []);
-  assert.deepEqual(productCodes(groups[2]!.products), [
+  assert.deepEqual(must(groups[1], 'group 1').products, []);
+  assert.deepEqual(productCodes(must(groups[2], 'group 2').products), [
     ['carrefour', 'C1'],
     ['shufersal', 'P1'],
   ]);
@@ -511,62 +517,65 @@ test('batch hydration with zero document IDs issues no hydration query', async (
   ];
 
   const groups = await catalog.withSnapshot((reader) => {
-    const batch = reader.findByDocumentIdsBatch;
-    assert.ok(batch);
-    return batch.call(reader, requests, scope);
+    if (!reader.findByDocumentIdsBatch) {
+      assert.fail('expected findByDocumentIdsBatch');
+    }
+    return reader.findByDocumentIdsBatch(requests, scope);
   });
 
+  const firstClient = must(clients[0], 'expected client 0');
   assert.deepEqual(
-    clients[0]?.queries.map(({ sql }) => sql),
+    firstClient.queries.map(({ sql }) => sql),
     [BEGIN_REPEATABLE_READ, 'COMMIT'],
   );
   assert.deepEqual(groups, [
     { phrase: 'oat milk', products: [] },
     { phrase: 'barista', products: [] },
   ]);
-  assert.equal(clients[0]?.released, 1);
+  assert.equal(firstClient.released, 1);
 });
 
 test('withSnapshot commits and releases on success, and rolls back and releases on failure', async () => {
   const { logger } = testLogger();
   const success = fakePgPool(() => [{ snapshot: '10:20:' }]);
   const successCatalog = new PgCatalog(success.pool, logger);
-  const value = await successCatalog.withSnapshot(async (reader) =>
-    reader.readSnapshotIdentity?.(),
+  const value = await successCatalog.withSnapshot(
+    (reader) => reader.readSnapshotIdentity?.() ?? Promise.resolve(null),
   );
   assert.equal(value, '10:20:');
+  const successClient = must(success.clients[0], 'expected success client');
   assert.deepEqual(
-    success.clients[0]?.queries.map(({ sql }) => sql),
+    successClient.queries.map(({ sql }) => sql),
     [BEGIN_REPEATABLE_READ, SNAPSHOT_QUERY, 'COMMIT'],
   );
-  assert.equal(success.clients[0]?.released, 1);
+  assert.equal(successClient.released, 1);
 
   const failure = fakePgPool(() => []);
   const failureCatalog = new PgCatalog(failure.pool, logger);
   await assert.rejects(
-    failureCatalog.withSnapshot(async () => {
-      throw new Error('callback failed');
-    }),
+    failureCatalog.withSnapshot(() =>
+      Promise.reject(new Error('callback failed')),
+    ),
     (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
+  const failureClient0 = must(failure.clients[0], 'expected failure client 0');
   assert.deepEqual(
-    failure.clients[0]?.queries.map(({ sql }) => sql),
+    failureClient0.queries.map(({ sql }) => sql),
     [BEGIN_REPEATABLE_READ, 'ROLLBACK'],
   );
-  assert.equal(failure.clients[0]?.released, 1);
+  assert.equal(failureClient0.released, 1);
 
   const httpFailure = new HttpError(400, 'VALIDATION_ERROR', 'bad request');
   await assert.rejects(
-    failureCatalog.withSnapshot(async () => {
-      throw httpFailure;
-    }),
+    failureCatalog.withSnapshot(() => Promise.reject(httpFailure)),
     (error: unknown) => error === httpFailure,
   );
+  const failureClient1 = must(failure.clients[1], 'expected failure client 1');
   assert.deepEqual(
-    failure.clients[1]?.queries.map(({ sql }) => sql),
+    failureClient1.queries.map(({ sql }) => sql),
     [BEGIN_REPEATABLE_READ, 'ROLLBACK'],
   );
-  assert.equal(failure.clients[1]?.released, 1);
+  assert.equal(failureClient1.released, 1);
 });
 
 test('local phases reuse keyword lists when snapshot proof matches and hydrate in one batch statement', async () => {
@@ -628,8 +637,9 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
   );
   assert.equal(keywordCalls, 1);
   assert.equal(clients.length, 1);
+  const client0 = must(clients[0], 'expected client 0');
   assert.deepEqual(
-    clients[0]?.queries.map(({ sql }) => sql),
+    client0.queries.map(({ sql }) => sql),
     [
       BEGIN_REPEATABLE_READ,
       SNAPSHOT_QUERY,
@@ -637,7 +647,7 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
       'COMMIT',
     ],
   );
-  assert.equal(clients[0]?.released, 1);
+  assert.equal(client0.released, 1);
 
   const vectorIds = new Map<string, readonly string[]>([
     ['oat milk', ['9007199254740993', '500']],
@@ -661,8 +671,9 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
   assert.equal(vectorCalls, 1);
   assert.deepEqual(resolution.keywordLists, keywordPhase.lists);
   assert.equal(clients.length, 2);
+  const client1 = must(clients[1], 'expected client 1');
   assert.deepEqual(
-    clients[1]?.queries.map(({ sql }) => sql),
+    client1.queries.map(({ sql }) => sql),
     [
       BEGIN_REPEATABLE_READ,
       SNAPSHOT_QUERY,
@@ -670,8 +681,8 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
       'COMMIT',
     ],
   );
-  assert.equal(clients[1]?.released, 1);
-  assert.deepEqual(clients[1]?.queries[2]?.params, [
+  assert.equal(client1.released, 1);
+  assert.deepEqual(must(client1.queries[2], 'expected query 2').params, [
     ['9007199254740993', '500', '9007199254740994'],
     [0, 0, 1],
     [0, 1, 0],
@@ -789,7 +800,7 @@ test('changed snapshot proof rereads authoritative keyword lists once in the hyd
       'COMMIT',
     ],
   );
-  assert.equal(clients[1]?.released, 1);
+  assert.equal(must(clients[1], 'expected client 1').released, 1);
   assert.notEqual(resolution.keywordLists, keywordPhase.lists);
   const authoritativePrices = Object.fromEntries(
     resolution.keywordLists.flatMap(({ hits }) =>
@@ -860,7 +871,7 @@ test('unavailable snapshot proof forces conservative same-transaction keyword re
       'COMMIT',
     ],
   );
-  assert.equal(clients[1]?.released, 1);
+  assert.equal(must(clients[1], 'expected client 1').released, 1);
 });
 
 test('zero-hit resolution skips the second transaction and keeps vector lists aligned', async () => {
@@ -928,20 +939,21 @@ test('readers without optional batch or snapshot methods keep working with conse
     [];
   let transactions = 0;
   const store: CatalogSnapshotStore = {
-    async withSnapshot(fn) {
+    withSnapshot(fn) {
       transactions += 1;
       const reader: VectorCatalogReader = {
-        async findBySku() {
-          return [];
-        },
-        async findNameCandidates(query) {
+        findBySku: () => Promise.resolve([]),
+        findNameCandidates: (query) => {
           keywordCalls.push(query);
-          return productsByPhrase.get(query) ?? [];
+          return Promise.resolve(productsByPhrase.get(query) ?? []);
         },
-        async findByDocumentIds(ids, readerScope) {
+        findByDocumentIds: (ids, readerScope) => {
           vectorCalls.push({ ids: [...ids], scope: readerScope });
-          return ids.flatMap((id) =>
-            productsById.has(id) ? [productsById.get(id)!] : [],
+          return Promise.resolve(
+            ids.flatMap((id) => {
+              const found = productsById.get(id);
+              return found ? [found] : [];
+            }),
           );
         },
       };
@@ -988,12 +1000,9 @@ test('readers without optional batch or snapshot methods keep working with conse
   assert.deepEqual(resolution.vectorLists[1]?.products, []);
 
   const minimalReader: CatalogReader = {
-    async findBySku() {
-      return [];
-    },
-    async findNameCandidates(query) {
-      return productsByPhrase.get(query) ?? [];
-    },
+    findBySku: () => Promise.resolve([]),
+    findNameCandidates: (query) =>
+      Promise.resolve(productsByPhrase.get(query) ?? []),
   };
   const legacy = await readSearch(
     minimalReader,
@@ -1019,19 +1028,18 @@ test('duplicate hydrated rows still get one fusion vote per list', async () => {
     ['2', p2],
   ]);
   const store: CatalogSnapshotStore = {
-    async withSnapshot(fn) {
+    withSnapshot(fn) {
       return fn({
-        async findBySku() {
-          return [];
-        },
-        async findNameCandidates(query) {
-          return productsByPhrase.get(query) ?? [];
-        },
-        async findByDocumentIds(ids) {
-          return ids.flatMap((id) =>
-            productsById.has(id) ? [productsById.get(id)!] : [],
-          );
-        },
+        findBySku: () => Promise.resolve([]),
+        findNameCandidates: (query) =>
+          Promise.resolve(productsByPhrase.get(query) ?? []),
+        findByDocumentIds: (ids) =>
+          Promise.resolve(
+            ids.flatMap((id) => {
+              const found = productsById.get(id);
+              return found ? [found] : [];
+            }),
+          ),
       });
     },
   };
@@ -1088,4 +1096,31 @@ test('duplicate hydrated rows still get one fusion vote per list', async () => {
   assert.ok(p1Group);
   assert.equal(p1Group.score, 1 / 61 + 1 / 62);
   assert.equal(p1Group.rows.length, 1);
+});
+
+test('malformed catalog row logs structured error and throws 503 UNAVAILABLE', async () => {
+  const { pool } = fakePgPool((sql) => {
+    if (sql.includes('item_code = $1')) {
+      return [{ chain_id: 'shufersal', item_code: 123 }];
+    }
+    return [];
+  });
+  const { logger, transport } = testLogger();
+  const catalog = new PgCatalog(pool, logger);
+
+  await assert.rejects(
+    catalog.withSnapshot((reader) => reader.findBySku('123', scope)),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 503 &&
+      error.code === 'UNAVAILABLE' &&
+      error.message === 'Database unavailable' &&
+      error.retryAfterSeconds === 5,
+  );
+  const record = transport.records.find(
+    (entry) => entry.message === 'Invalid catalog row shape',
+  );
+  assert.ok(record);
+  assert.equal(record.meta.flow, 'search');
+  assert.equal(record.meta.step, 'catalog_row_decode');
 });
