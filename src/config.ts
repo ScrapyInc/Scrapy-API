@@ -70,11 +70,16 @@ export interface AppConfig {
   githubWorkflowId: string;
   githubRef: string;
   githubToken: string;
+  dbPoolMax: number;
+  serviceDbPoolMax: number;
+  dbConnectionTimeoutMs: number;
   dbQueryTimeoutMs: number;
+  dbConcurrency: number;
+  dbQueueMax: number;
+  dbQueueTimeoutMs: number;
   requestTimeoutMs: number;
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
-  dbConcurrency: number;
   lastUsedSpacerMs: number;
   sandboxPayments?: SandboxPaymentConfig;
   auth: AuthConfig;
@@ -287,12 +292,32 @@ export function loadConfig(
     githubWorkflowId: github.workflowId,
     githubRef: github.ref,
     githubToken: github.token,
+    dbPoolMax: readInt(env, 'DB_POOL_MAX', 5, 1, 50, invalid),
+    serviceDbPoolMax: readInt(env, 'SERVICE_DB_POOL_MAX', 4, 1, 50, invalid),
+    dbConnectionTimeoutMs: readInt(
+      env,
+      'DB_CONNECTION_TIMEOUT_MS',
+      5_000,
+      500,
+      30_000,
+      invalid,
+    ),
     dbQueryTimeoutMs: readInt(
       env,
       'DB_QUERY_TIMEOUT_MS',
       15_000,
       1,
       120_000,
+      invalid,
+    ),
+    dbConcurrency: readInt(env, 'DB_CONCURRENCY', 4, 1, 50, invalid),
+    dbQueueMax: readInt(env, 'DB_QUEUE_MAX', 8, 0, 200, invalid),
+    dbQueueTimeoutMs: readInt(
+      env,
+      'DB_QUEUE_TIMEOUT_MS',
+      2_000,
+      100,
+      30_000,
       invalid,
     ),
     requestTimeoutMs,
@@ -313,7 +338,6 @@ export function loadConfig(
       invalid,
     ),
     lastUsedSpacerMs: readLastUsedSpacerMs(env, invalid),
-    dbConcurrency: readInt(env, 'DB_CONCURRENCY', 2, 1, 8, invalid),
     auth,
     billing,
     paddle,

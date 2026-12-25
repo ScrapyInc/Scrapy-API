@@ -564,9 +564,55 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
   assert.equal(config.requestTimeoutMs, 30_000);
   assert.equal(config.searchRateLimitPerMinute, 60);
   assert.equal(config.refreshRateLimitPerMinute, 5);
-  assert.equal(config.dbConcurrency, 2);
+  assert.equal(config.dbPoolMax, 5);
+  assert.equal(config.serviceDbPoolMax, 4);
+  assert.equal(config.dbConnectionTimeoutMs, 5_000);
+  assert.equal(config.dbConcurrency, 4);
+  assert.equal(config.dbQueueMax, 8);
+  assert.equal(config.dbQueueTimeoutMs, 2_000);
   assert.equal(config.githubRepository, '');
   assert.equal(config.githubToken, '');
+});
+
+const databaseIntegerSettings = [
+  ['DB_POOL_MAX', 'dbPoolMax', 1, 50],
+  ['SERVICE_DB_POOL_MAX', 'serviceDbPoolMax', 1, 50],
+  ['DB_CONNECTION_TIMEOUT_MS', 'dbConnectionTimeoutMs', 500, 30_000],
+  ['DB_CONCURRENCY', 'dbConcurrency', 1, 50],
+  ['DB_QUEUE_MAX', 'dbQueueMax', 0, 200],
+  ['DB_QUEUE_TIMEOUT_MS', 'dbQueueTimeoutMs', 100, 30_000],
+] as const;
+
+for (const [variable, field, min, max] of databaseIntegerSettings) {
+  test(`${variable} accepts both ends of its configured range`, () => {
+    for (const value of [min, max]) {
+      const config = loadConfig({ ...baseEnv(), [variable]: String(value) });
+      assert.equal(config[field], value);
+    }
+  });
+
+  test(`${variable} rejects non-integer and out-of-range values`, () => {
+    for (const value of [String(min - 1), String(max + 1), '2.5', 'bad']) {
+      assert.throws(
+        () => loadConfig({ ...baseEnv(), [variable]: value }),
+        (error: unknown) =>
+          error instanceof ConfigError && error.invalid.includes(variable),
+        value,
+      );
+    }
+  });
+}
+
+test('loadConfig accepts DB_CONCURRENCY equal to or above DB_POOL_MAX', () => {
+  for (const value of [4, 5]) {
+    const config = loadConfig({
+      ...baseEnv(),
+      DB_POOL_MAX: '4',
+      DB_CONCURRENCY: String(value),
+    });
+    assert.equal(config.dbPoolMax, 4);
+    assert.equal(config.dbConcurrency, value);
+  }
 });
 
 test('LAST_USED_SPACER defaults to 60000 ms and accepts zero and positive integers', () => {
