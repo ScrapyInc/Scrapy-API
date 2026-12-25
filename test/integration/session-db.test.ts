@@ -18,6 +18,7 @@ import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { User } from '../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -94,16 +95,19 @@ test('a session resolves only with its own secret and stores a digest', async ()
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
   });
 
-  const resolved = await service.resolve(issued.secret);
-  assert.equal(resolved?.user.id, user.id);
-  assert.equal(resolved?.session.id, issued.session.id);
-  assert.equal(resolved?.session.deviceLabel, 'Windows');
+  const resolved = must(
+    await service.resolve(issued.secret),
+    'expected resolved session',
+  );
+  assert.equal(resolved.user.id, user.id);
+  assert.equal(resolved.session.id, issued.session.id);
+  assert.equal(resolved.session.deviceLabel, 'Windows');
   assert.equal(
-    resolved?.session.idleExpiresAt.getTime(),
+    resolved.session.idleExpiresAt.getTime(),
     BASE.getTime() + 7 * 24 * 60 * 60 * 1000,
   );
   assert.equal(
-    resolved?.session.absoluteExpiresAt.getTime(),
+    resolved.session.absoluteExpiresAt.getTime(),
     BASE.getTime() + 30 * 24 * 60 * 60 * 1000,
   );
 
@@ -114,12 +118,13 @@ test('a session resolves only with its own secret and stores a digest', async ()
     'SELECT secret_digest FROM user_sessions WHERE id = $1',
     [issued.session.id],
   );
-  assert.equal(
-    stored.rows[0]!.secret_digest,
-    digestSessionSecret(issued.secret),
-  );
-  assert.equal(stored.rows[0]!.secret_digest.length, 64);
-  assert.notEqual(stored.rows[0]!.secret_digest, issued.secret);
+  const storedDigest = must(
+    stored.rows[0],
+    'expected session digest row',
+  ).secret_digest;
+  assert.equal(storedDigest, digestSessionSecret(issued.secret));
+  assert.equal(storedDigest.length, 64);
+  assert.notEqual(storedDigest, issued.secret);
 });
 
 test('idle and absolute expiry both invalidate resolution', async () => {
@@ -188,11 +193,14 @@ test('renewal is throttled, extends idle, and caps at the absolute deadline', as
   now = new Date(BASE.getTime() + 5 * 60 * 1000);
   const resolved = await service.resolve(issued.secret);
   assert.ok(resolved);
-  const renewed = await service.renew(resolved.session);
-  assert.equal(renewed?.extended, true);
-  assert.equal(renewed?.session.lastActivityAt.getTime(), now.getTime());
+  const renewed = must(
+    await service.renew(resolved.session),
+    'expected renewed session',
+  );
+  assert.equal(renewed.extended, true);
+  assert.equal(renewed.session.lastActivityAt.getTime(), now.getTime());
   assert.equal(
-    renewed?.session.idleExpiresAt.getTime(),
+    renewed.session.idleExpiresAt.getTime(),
     now.getTime() + 7 * 24 * 60 * 60 * 1000,
   );
 
@@ -210,9 +218,9 @@ test('renewal is throttled, extends idle, and caps at the absolute deadline', as
     idleExpiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
     absoluteExpiresAt: near,
   });
-  const capped = await service.renew(direct);
-  assert.equal(capped?.extended, true);
-  assert.equal(capped?.session.idleExpiresAt.getTime(), near.getTime());
+  const capped = must(await service.renew(direct), 'expected capped session');
+  assert.equal(capped.extended, true);
+  assert.equal(capped.session.idleExpiresAt.getTime(), near.getTime());
 });
 
 test('revocation is idempotent and never crosses users', async () => {
@@ -261,7 +269,10 @@ test('revokeAll bumps the version and invalidates every cookie', async () => {
     'SELECT security_version FROM users WHERE id = $1',
     [user.id],
   );
-  assert.equal(Number(updated.rows[0]!.security_version), 1);
+  assert.equal(
+    must(updated.rows[0], 'expected updated user row').security_version,
+    1,
+  );
 });
 
 test('the live device list is ordered by latest activity and excludes dead sessions', async () => {
@@ -332,12 +343,13 @@ test('a pre-auth context lives for 30 minutes and is consumed once', async () =>
     [digestSessionSecret(created.secret)],
   );
   assert.equal(stored.rowCount, 1);
+  const storedContext = must(stored.rows[0], 'expected stored context');
   assert.equal(
-    stored.rows[0]!.secret_digest,
+    storedContext.secret_digest,
     digestSessionSecret(created.secret),
   );
   assert.equal(
-    new Date(stored.rows[0]!.expires_at).getTime(),
+    new Date(storedContext.expires_at).getTime(),
     BASE.getTime() + 30 * 60 * 1000,
   );
 
