@@ -171,6 +171,32 @@ test('incrementCounters increments only active windows and sets their TTLs', asy
   assert.ok(monthlyRedis.ttls.has('metering:monthly:user:key1:2026-11'));
 });
 
+test('incrementCounters skips the daily expire reply when both daily and monthly caps are active', async () => {
+  const redis = createRedis();
+  const tier = createTier({ dailySearchCap: 10, monthlySearchCap: 20 });
+
+  assert.deepEqual(await incrementCounters(redis, 'key1', tier, NOW), {
+    dailyCount: 1,
+    monthlyCount: 1,
+  });
+  assert.deepEqual(await incrementCounters(redis, 'key1', tier, NOW), {
+    dailyCount: 2,
+    monthlyCount: 2,
+  });
+  assert.deepEqual(
+    await incrementCounters(
+      redis,
+      'key1',
+      tier,
+      new Date('2026-11-08T12:00:00.000Z'),
+    ),
+    {
+      dailyCount: 1,
+      monthlyCount: 3,
+    },
+  );
+});
+
 test('decrementCounters releases the active windows that were reserved', async () => {
   const redis = createRedis();
   const tier = createTier({ monthlySearchCap: 10 });

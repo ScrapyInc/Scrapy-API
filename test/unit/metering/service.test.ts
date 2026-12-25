@@ -42,6 +42,8 @@ function createRedis(): MeteringRedis {
           const next = Number(values.get(command.key) ?? '0') + 1;
           values.set(command.key, String(next));
           results.push([null, next]);
+        } else if (command.cmd === 'expire') {
+          results.push([null, 1]);
         } else {
           results.push([null, values.get(command.key) ?? null]);
         }
@@ -175,6 +177,51 @@ test('checkAndIncrementCounters reports -1 cap remaining for unlimited tiers', a
       monthlyCount: 0,
     },
   );
+});
+
+test('checkAndIncrementCounters enforces monthly cap when both daily and monthly caps are active', async () => {
+  const redis = createRedis();
+  const tier = createTier({ dailySearchCap: 2, monthlySearchCap: 3 });
+  const nextDay = new Date('2026-11-08T12:00:00.000Z');
+
+  const first = await checkAndIncrementCounters({
+    redis,
+    userId: 'key1',
+    tier,
+    now: () => NOW,
+  });
+  assert.equal(first.allowed, true);
+  assert.equal(first.monthlyCount, 1);
+
+  const second = await checkAndIncrementCounters({
+    redis,
+    userId: 'key1',
+    tier,
+    now: () => NOW,
+  });
+  assert.equal(second.allowed, true);
+  assert.equal(second.monthlyCount, 2);
+
+  const third = await checkAndIncrementCounters({
+    redis,
+    userId: 'key1',
+    tier,
+    now: () => nextDay,
+  });
+  assert.equal(third.allowed, true);
+  assert.equal(third.dailyCount, 1);
+  assert.equal(third.monthlyCount, 3);
+
+  const fourth = await checkAndIncrementCounters({
+    redis,
+    userId: 'key1',
+    tier,
+    now: () => nextDay,
+  });
+  assert.equal(fourth.allowed, false);
+  assert.equal(fourth.errorCode, 'TIER_CAP_EXCEEDED');
+  assert.equal(fourth.dailyCount, 2);
+  assert.equal(fourth.monthlyCount, 4);
 });
 
 test('credit checks allow exact balances and report zero remaining on shortfall', () => {

@@ -119,7 +119,7 @@ export async function incrementCounters(
   let dailyCount = 0;
   if (hasDaily) {
     dailyCount = parseCounterReply(results?.[index]);
-    index += 1;
+    index += 2;
   }
   const monthlyCount = hasMonthly ? parseCounterReply(results?.[index]) : 0;
   return { dailyCount, monthlyCount };
