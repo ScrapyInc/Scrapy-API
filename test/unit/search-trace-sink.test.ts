@@ -13,6 +13,26 @@ import {
 } from '../../src/search/trace-types.ts';
 import { must } from '../helpers/assert.ts';
 
+function mockTracePool({
+  query,
+  on,
+}: {
+  query: (sql: string, values?: readonly unknown[]) => Promise<void>;
+  on?: SearchTracePool['on'];
+}): SearchTracePool {
+  return {
+    connect: () =>
+      Promise.resolve({
+        async query(sql, values) {
+          await query(sql, values);
+          return { rows: [], rowCount: 1 };
+        },
+        release: () => undefined,
+      }),
+    ...(on ? { on } : {}),
+  };
+}
+
 function makeTrace(requestId: string): SearchTraceRecord {
   return {
     requestId,
@@ -67,12 +87,12 @@ function makeLogger() {
 
 test('record returns synchronously and inserts all 17 columns with parameterized JSONB', async () => {
   const calls: Array<{ sql: string; values: readonly unknown[] }> = [];
-  const pool: SearchTracePool = {
+  const pool = mockTracePool({
     query: (sql, values = []) => {
       calls.push({ sql, values });
       return Promise.resolve();
     },
-  };
+  });
   const { logger, transport } = makeLogger();
   const sink = createPgSearchTraceSink(pool, logger);
   const trace = makeTrace('00000000-0000-4000-8000-000000000001');
@@ -111,7 +131,7 @@ test('record returns synchronously and inserts all 17 columns with parameterized
 
 test('rejected and synchronously throwing queries are isolated and log sanitized error codes', async () => {
   let attempt = 0;
-  const pool: SearchTracePool = {
+  const pool = mockTracePool({
     query() {
       attempt += 1;
       if (attempt === 1) {
@@ -125,7 +145,7 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
         'postgresql://user:another-secret@db.example/evals exploded',
       );
     },
-  };
+  });
   const { logger, transport } = makeLogger();
   const sink = createPgSearchTraceSink(pool, logger);
 
@@ -134,8 +154,16 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
   await sink.drain();
 
   assert.equal(transport.records.length, 2);
-  const first = must(transport.records[0], 'record 0');
-  const second = must(transport.records[1], 'record 1');
+  const first = must(
+    transport.records.find(
+      ({ meta }) => meta.requestId === '00000000-0000-4000-8000-000000000002',
+    ),
+  );
+  const second = must(
+    transport.records.find(
+      ({ meta }) => meta.requestId === '00000000-0000-4000-8000-000000000003',
+    ),
+  );
   assert.equal(first.level, 'warn');
   assert.equal(first.message, 'search trace write failed');
   assert.equal(first.meta.requestId, '00000000-0000-4000-8000-000000000002');
@@ -152,14 +180,14 @@ test('backpressure cap drops excess traces with throttled warnings and recovers 
   let currentTime = 1_000;
   const resolvers: Array<() => void> = [];
   let executed = 0;
-  const pool: SearchTracePool = {
+  const pool = mockTracePool({
     query() {
       executed += 1;
       return new Promise<void>((resolve) => {
         resolvers.push(resolve);
       });
     },
-  };
+  });
   const { logger, transport } = makeLogger();
   const sink = createPgSearchTraceSink(pool, logger, {
     maxPending: 2,
@@ -203,11 +231,11 @@ test('backpressure cap drops excess traces with throttled warnings and recovers 
 
 test('drain returns immediately when idle and stops waiting after timeoutMs for hanging writes', async () => {
   const { logger } = makeLogger();
-  const pool: SearchTracePool = {
+  const pool = mockTracePool({
     query() {
       return new Promise(() => undefined);
     },
-  };
+  });
   const sink = createPgSearchTraceSink(pool, logger);
 
   const idleStart = performance.now();
@@ -228,14 +256,14 @@ test('pool error events are handled with a sanitized warn log', () => {
   const captured: { listener: ((error: unknown) => void) | undefined } = {
     listener: undefined,
   };
-  const pool: SearchTracePool = {
+  const pool = mockTracePool({
     query() {
       return Promise.resolve();
     },
     on(_event, fn) {
       captured.listener = fn;
     },
-  };
+  });
   const { logger, transport } = makeLogger();
   createPgSearchTraceSink(pool, logger);
 

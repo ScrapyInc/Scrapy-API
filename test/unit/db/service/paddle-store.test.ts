@@ -36,7 +36,7 @@ function mockStore(responses: Response[]) {
     },
   };
   const pool: SqlPool = {
-    query: query('pool'),
+    query: () => assert.fail('Use a checked-out client for pool queries'),
     connect: () => Promise.resolve(client),
   };
   return {

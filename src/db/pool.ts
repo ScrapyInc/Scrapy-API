@@ -96,7 +96,7 @@ export function classifyDatabaseError(error: unknown): DatabaseErrorKind {
   return 'query_error';
 }
 
-function describeDatabaseError(
+export function describeDatabaseError(
   error: unknown,
   timings: DatabaseTimings,
 ): DatabaseErrorMeta {
@@ -104,6 +104,14 @@ function describeDatabaseError(
     ...timings,
     errorKind: classifyDatabaseError(error),
     databaseCode: databaseCode(error),
+  };
+}
+
+export function databasePoolCounts(pool: SqlPool) {
+  return {
+    poolTotal: pool.totalCount ?? 0,
+    poolIdle: pool.idleCount ?? 0,
+    poolWaiting: pool.waitingCount ?? 0,
   };
 }
 

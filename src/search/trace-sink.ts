@@ -1,3 +1,5 @@
+import { queryPool } from '../db/pool.ts';
+import type { SqlPool } from '../db/rows.ts';
 import type { Logger } from '../logger/types.ts';
 import type { SearchTraceRecord, SearchTraceSink } from './trace-types.ts';
 
@@ -5,8 +7,7 @@ const DEFAULT_MAX_PENDING_WRITES = 64;
 const DEFAULT_DRAIN_TIMEOUT_MS = 2_000;
 const DEFAULT_BACKPRESSURE_LOG_INTERVAL_MS = 5_000;
 
-export interface SearchTracePool {
-  query(sql: string, values?: readonly unknown[]): Promise<unknown>;
+export interface SearchTracePool extends Pick<SqlPool, 'connect'> {
   on?(event: 'error', listener: (error: unknown) => void): unknown;
 }
 
@@ -148,7 +149,7 @@ async function insertTrace(
     trace.shortlistCount,
     trace.resultCount,
   ];
-  await pool.query(INSERT_SEARCH_TRACE_SQL, values);
+  await queryPool(pool, INSERT_SEARCH_TRACE_SQL, values);
 }
 
 function readPgCode(error: unknown): string {

@@ -1028,14 +1028,18 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
   const logger = makeLogger();
   const sink = createPgSearchTraceSink(
     {
-      query() {
-        return new Promise<undefined>((resolve) => {
-          const timer = setTimeout(() => {
-            resolve(undefined);
-          }, 500);
-          timer.unref();
-        });
-      },
+      connect: () =>
+        Promise.resolve({
+          query() {
+            return new Promise((resolve) => {
+              const timer = setTimeout(() => {
+                resolve({ rows: [], rowCount: 1 });
+              }, 500);
+              timer.unref();
+            });
+          },
+          release: () => undefined,
+        }),
     },
     logger,
   );

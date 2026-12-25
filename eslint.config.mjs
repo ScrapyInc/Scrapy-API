@@ -11,6 +11,22 @@ const explicitTypePredicate = {
   message: 'Use inferred type narrowing instead of an explicit type predicate.',
 };
 
+const sourceComments = {
+  selector: 'Program[comments.length>0]',
+  message: 'Comments are forbidden in src/ and scripts/.',
+};
+
+const poolQuery = {
+  selector: [
+    'CallExpression > MemberExpression.callee',
+    ':matches([property.name="query"][computed=false], [property.value="query"])',
+    ':matches([object.name=/^(pool|.*Pool)$/], ',
+    '[object.property.name=/^(pool|db|.*Pool)$/], [object.property.value=/^(pool|db|.*Pool)$/])',
+  ].join(''),
+  message:
+    'Use queryPool for pool queries and client.query for transaction queries.',
+};
+
 export default defineConfig(
   globalIgnores([
     '**/dist/',
@@ -84,13 +100,17 @@ export default defineConfig(
       '**/scripts/**/*.{ts,tsx,js,jsx,mjs,cjs}',
     ],
     rules: {
+      'no-restricted-syntax': ['error', explicitTypePredicate, sourceComments],
+    },
+  },
+  {
+    files: ['src/**/*.ts'],
+    rules: {
       'no-restricted-syntax': [
         'error',
         explicitTypePredicate,
-        {
-          selector: 'Program[comments.length>0]',
-          message: 'Comments are forbidden in src/ and scripts/.',
-        },
+        sourceComments,
+        poolQuery,
       ],
     },
   },

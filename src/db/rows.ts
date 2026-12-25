@@ -9,7 +9,7 @@ interface SqlQueryResult {
   rowCount: number | null;
 }
 
-export interface SqlQueryable {
+interface SqlQueryable {
   query(text: string, values?: readonly unknown[]): Promise<SqlQueryResult>;
 }
 
@@ -19,6 +19,9 @@ export interface SqlClient extends SqlQueryable {
 
 export interface SqlPool extends SqlQueryable {
   connect(): Promise<SqlClient>;
+  readonly totalCount?: number;
+  readonly idleCount?: number;
+  readonly waitingCount?: number;
 }
 
 export const PgTimestampSchema = z
