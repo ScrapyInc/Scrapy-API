@@ -35,9 +35,9 @@ async function migrate(): Promise<void> {
 
   const client = await pool.connect();
   try {
-    console.log('Applying service database schema...');
+    process.stdout.write('Applying service database schema...\n');
     await client.query(schema);
-    console.log('Schema applied successfully.');
+    process.stdout.write('Schema applied successfully.\n');
   } catch (error) {
     console.error('Migration failed:', error);
     throw error;
@@ -47,7 +47,7 @@ async function migrate(): Promise<void> {
   }
 }
 
-migrate().catch((error) => {
+migrate().catch((error: unknown) => {
   console.error(error);
   process.exit(1);
 });

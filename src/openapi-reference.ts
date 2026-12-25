@@ -115,6 +115,14 @@ export function documentedOpenApiOperations(
   return entries;
 }
 
+const METHOD_RANK = new Map<string, number>(
+  httpMethods.map((method, index) => [method, index]),
+);
+
+function methodRank(method: string): number {
+  return METHOD_RANK.get(method) ?? -1;
+}
+
 function compareOperations(
   left: DocumentedOperation,
   right: DocumentedOperation,
@@ -125,10 +133,7 @@ function compareOperations(
   if (left.path > right.path) {
     return 1;
   }
-  return (
-    httpMethods.indexOf(left.method as (typeof httpMethods)[number]) -
-    httpMethods.indexOf(right.method as (typeof httpMethods)[number])
-  );
+  return methodRank(left.method) - methodRank(right.method);
 }
 
 function collectOperations(document: JsonObject): OperationEntry[] {
@@ -664,18 +669,17 @@ function responseHeaderNames(
   return [...new Set(names)].sort();
 }
 
-function describeSchema(schemaValue: unknown): string {
-  if (!isJsonObject(schemaValue)) {
-    return '`unspecified`';
-  }
-  const ref = readString(schemaValue.$ref);
-  if (ref) {
-    const name = componentName(ref);
-    if (name) {
-      return `\`${name}\``;
-    }
-    return `\`${ref}\``;
-  }
+const SCHEMA_NUMBER_DETAILS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'minimum', label: 'minimum' },
+  { key: 'maximum', label: 'maximum' },
+  { key: 'minLength', label: 'minLength' },
+  { key: 'maxLength', label: 'maxLength' },
+  { key: 'minItems', label: 'minItems' },
+  { key: 'maxItems', label: 'maxItems' },
+  { key: 'minProperties', label: 'minProperties' },
+];
+
+function collectSchemaDetails(schemaValue: JsonObject): string[] {
   const details: string[] = [];
   const format = readString(schemaValue.format);
   if (format) {
@@ -691,33 +695,11 @@ function describeSchema(schemaValue: unknown): string {
   if (schemaValue.nullable === true) {
     details.push('nullable');
   }
-  const minimum = readNumber(schemaValue.minimum);
-  if (minimum !== undefined) {
-    details.push(`minimum ${minimum}`);
-  }
-  const maximum = readNumber(schemaValue.maximum);
-  if (maximum !== undefined) {
-    details.push(`maximum ${maximum}`);
-  }
-  const minLength = readNumber(schemaValue.minLength);
-  if (minLength !== undefined) {
-    details.push(`minLength ${minLength}`);
-  }
-  const maxLength = readNumber(schemaValue.maxLength);
-  if (maxLength !== undefined) {
-    details.push(`maxLength ${maxLength}`);
-  }
-  const minItems = readNumber(schemaValue.minItems);
-  if (minItems !== undefined) {
-    details.push(`minItems ${minItems}`);
-  }
-  const maxItems = readNumber(schemaValue.maxItems);
-  if (maxItems !== undefined) {
-    details.push(`maxItems ${maxItems}`);
-  }
-  const minProperties = readNumber(schemaValue.minProperties);
-  if (minProperties !== undefined) {
-    details.push(`minProperties ${minProperties}`);
+  for (const entry of SCHEMA_NUMBER_DETAILS) {
+    const value = readNumber(schemaValue[entry.key]);
+    if (value !== undefined) {
+      details.push(`${entry.label} ${value}`);
+    }
   }
   if (schemaValue.default !== undefined) {
     details.push(`default ${formatValue(schemaValue.default)}`);
@@ -725,11 +707,51 @@ function describeSchema(schemaValue: unknown): string {
   if (schemaValue.additionalProperties === false) {
     details.push('additional properties rejected');
   }
+  return details;
+}
+
+function describeSchema(schemaValue: unknown): string {
+  if (!isJsonObject(schemaValue)) {
+    return '`unspecified`';
+  }
+  const ref = readString(schemaValue.$ref);
+  if (ref) {
+    const name = componentName(ref);
+    return name ? `\`${name}\`` : `\`${ref}\``;
+  }
+  const details = collectSchemaDetails(schemaValue);
   const typeText = schemaTypeText(schemaValue);
   if (details.length === 0) {
     return typeText;
   }
   return `${typeText} (${details.join(', ')})`;
+}
+
+function unionTypeText(rawType: unknown[]): string | null {
+  const types: string[] = [];
+  for (const candidate of rawType) {
+    if (typeof candidate === 'string') {
+      types.push(`\`${candidate}\``);
+    }
+  }
+  return types.length > 0 ? types.join(' | ') : null;
+}
+
+function enumTypeText(enumValues: unknown[]): string | null {
+  if (enumValues.length === 0) {
+    return null;
+  }
+  const firstValue = enumValues[0];
+  if (typeof firstValue === 'string') {
+    return '`string`';
+  }
+  if (typeof firstValue === 'number') {
+    return Number.isInteger(firstValue) ? '`integer`' : '`number`';
+  }
+  if (typeof firstValue === 'boolean') {
+    return '`boolean`';
+  }
+  return null;
 }
 
 function schemaTypeText(schema: JsonObject): string {
@@ -738,31 +760,14 @@ function schemaTypeText(schema: JsonObject): string {
     return `\`${rawType}\``;
   }
   if (Array.isArray(rawType)) {
-    const types: string[] = [];
-    for (const candidate of rawType) {
-      if (typeof candidate === 'string') {
-        types.push(`\`${candidate}\``);
-      }
-    }
-    if (types.length > 0) {
-      return types.join(' | ');
+    const union = unionTypeText(rawType);
+    if (union !== null) {
+      return union;
     }
   }
-  const enumValues = readArray(schema.enum);
-  if (enumValues.length > 0) {
-    const firstValue = enumValues[0];
-    if (typeof firstValue === 'string') {
-      return '`string`';
-    }
-    if (typeof firstValue === 'number') {
-      if (Number.isInteger(firstValue)) {
-        return '`integer`';
-      }
-      return '`number`';
-    }
-    if (typeof firstValue === 'boolean') {
-      return '`boolean`';
-    }
+  const inferredEnum = enumTypeText(readArray(schema.enum));
+  if (inferredEnum !== null) {
+    return inferredEnum;
   }
   if (isJsonObject(schema.properties)) {
     return '`object`';
@@ -773,11 +778,16 @@ function schemaTypeText(schema: JsonObject): string {
   return '`value`';
 }
 
+function safeJsonStringify(value: unknown, space?: number): string | undefined {
+  const rendered: unknown = JSON.stringify(value, null, space);
+  return typeof rendered === 'string' ? rendered : undefined;
+}
+
 function formatValue(value: unknown): string {
   if (typeof value === 'string') {
     return `\`${value}\``;
   }
-  const rendered = JSON.stringify(value);
+  const rendered = safeJsonStringify(value);
   if (rendered === undefined) {
     return '`undefined`';
   }
@@ -999,7 +1009,7 @@ function sortKeysDeep(value: unknown): unknown {
 }
 
 function stringifySorted(value: unknown): string {
-  const rendered = JSON.stringify(sortKeysDeep(value), null, 2);
+  const rendered = safeJsonStringify(sortKeysDeep(value), 2);
   if (rendered === undefined) {
     return 'null';
   }

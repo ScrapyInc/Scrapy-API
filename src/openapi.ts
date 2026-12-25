@@ -1532,21 +1532,27 @@ function playgroundSearchResponses(): Record<string, OpenApiFragment> {
   };
 }
 
+const creditRemainingHeader: OpenApiFragment = {
+  description:
+    'Credits remaining after the request is settled. Quota-covered calls leave the balance unchanged; failed requests are not charged. Zero when denied for insufficient credits.',
+  schema: { type: 'integer', minimum: 0 },
+};
+
+const tierCapRemainingHeader: OpenApiFragment = {
+  description:
+    'Requests remaining in the active daily or monthly tier cap. Quota-covered successful calls consume the cap; over-quota calls are billed to credits and leave it at zero. -1 when unlimited.',
+  schema: { type: 'integer' },
+};
+
+const tierResetAtHeader: OpenApiFragment = {
+  description: 'UTC timestamp at which the active tier window resets.',
+  schema: { type: 'string', format: 'date-time' },
+};
+
 const meteringHeaders: Record<string, OpenApiFragment> = {
-  'x-credits-remaining': {
-    description:
-      'Credits remaining after the request is settled. Quota-covered calls leave the balance unchanged; failed requests are not charged. Zero when denied for insufficient credits.',
-    schema: { type: 'integer', minimum: 0 },
-  },
-  'x-tier-cap-remaining': {
-    description:
-      'Requests remaining in the active daily or monthly tier cap. Quota-covered successful calls consume the cap; over-quota calls are billed to credits and leave it at zero. -1 when unlimited.',
-    schema: { type: 'integer' },
-  },
-  'x-tier-reset-at': {
-    description: 'UTC timestamp at which the active tier window resets.',
-    schema: { type: 'string', format: 'date-time' },
-  },
+  'x-credits-remaining': creditRemainingHeader,
+  'x-tier-cap-remaining': tierCapRemainingHeader,
+  'x-tier-reset-at': tierResetAtHeader,
   'retry-after': {
     description:
       'Seconds until the client may retry. Sent on 429 INSUFFICIENT_CREDITS as 0 because a top-up unblocks the request immediately.',
@@ -1555,9 +1561,9 @@ const meteringHeaders: Record<string, OpenApiFragment> = {
 };
 
 const meteredSuccessHeaders: Record<string, OpenApiFragment> = {
-  'x-credits-remaining': meteringHeaders['x-credits-remaining']!,
-  'x-tier-cap-remaining': meteringHeaders['x-tier-cap-remaining']!,
-  'x-tier-reset-at': meteringHeaders['x-tier-reset-at']!,
+  'x-credits-remaining': creditRemainingHeader,
+  'x-tier-cap-remaining': tierCapRemainingHeader,
+  'x-tier-reset-at': tierResetAtHeader,
 };
 
 function meteredResponses(

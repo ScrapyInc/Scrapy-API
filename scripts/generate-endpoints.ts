@@ -13,6 +13,6 @@ const markdown = formatEndpointReference(
 );
 
 writeFileSync(outputPath, markdown, 'utf8');
-console.log(
-  `Wrote ${outputPath} (${Buffer.byteLength(markdown, 'utf8')} bytes)`,
+process.stdout.write(
+  `Wrote ${outputPath} (${Buffer.byteLength(markdown, 'utf8')} bytes)\n`,
 );
