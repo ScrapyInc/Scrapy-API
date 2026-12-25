@@ -1,8 +1,12 @@
+import type { BuildAppOptions } from '../../src/app.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import type { PaddleStore } from '../../src/db/service/paddle-store.ts';
 import type {
   ServiceReader,
   ServiceStore,
 } from '../../src/db/service/types.ts';
+
+export type TestAppRedis = NonNullable<BuildAppOptions['redis']>;
 
 function unexpected(name: string): () => Promise<never> {
   return () => Promise.reject(new Error(`Unexpected stub call: ${name}`));
@@ -122,6 +126,42 @@ export function createStubServiceStore(
     unlinkGoogle: unexpected('unlinkGoogle'),
     deleteGoogleAttempt: unexpected('deleteGoogleAttempt'),
     touchApiKeyLastUsed: unexpected('touchApiKeyLastUsed'),
+    ...overrides,
+  };
+}
+
+export function createStubSqlPool(overrides: Partial<SqlPool> = {}): SqlPool {
+  const defaultQuery: SqlPool['query'] = () =>
+    Promise.resolve({ rows: [], rowCount: 0 });
+  return {
+    query: defaultQuery,
+    connect: () =>
+      Promise.resolve({
+        query: defaultQuery,
+        release: () => undefined,
+      }),
+    ...overrides,
+  };
+}
+
+function createNoopPipeline(): ReturnType<TestAppRedis['pipeline']> {
+  const pipeline: ReturnType<TestAppRedis['pipeline']> = {
+    incr: () => pipeline,
+    decr: () => pipeline,
+    get: () => pipeline,
+    expire: () => pipeline,
+    exec: () => Promise.resolve([]),
+  };
+  return pipeline;
+}
+
+export function createStubRedis(
+  overrides: Partial<TestAppRedis> = {},
+): TestAppRedis {
+  return {
+    eval: () => Promise.resolve(1),
+    zrem: () => Promise.resolve(1),
+    pipeline: createNoopPipeline,
     ...overrides,
   };
 }
