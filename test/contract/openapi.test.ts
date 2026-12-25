@@ -1,10 +1,102 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import { must, readJson } from '../helpers/assert.ts';
+
+interface SchemaObject {
+  $ref?: string;
+  type?: string | string[];
+  format?: string;
+  enum?: Array<string | number | null>;
+  default?: string | number;
+  maxLength?: number;
+  nullable?: boolean;
+  const?: boolean | string;
+  required?: string[];
+  additionalProperties?: boolean;
+  minProperties?: number;
+  properties?: { [key: string]: SchemaObject | undefined };
+  allOf?: unknown[];
+  items?: SchemaObject;
+}
+
+const SchemaObjectSchema: z.ZodType<SchemaObject> = z.lazy(() =>
+  z.object({
+    $ref: z.string().optional(),
+    type: z.union([z.string(), z.array(z.string())]).optional(),
+    format: z.string().optional(),
+    enum: z.array(z.union([z.string(), z.number(), z.null()])).optional(),
+    default: z.union([z.string(), z.number()]).optional(),
+    maxLength: z.number().optional(),
+    nullable: z.boolean().optional(),
+    const: z.union([z.boolean(), z.string()]).optional(),
+    required: z.array(z.string()).optional(),
+    additionalProperties: z.boolean().optional(),
+    minProperties: z.number().optional(),
+    properties: z.record(z.string(), SchemaObjectSchema).optional(),
+    allOf: z.array(z.unknown()).optional(),
+    items: SchemaObjectSchema.optional(),
+  }),
+);
+
+const ParameterSchema = z.object({
+  $ref: z.string().optional(),
+  name: z.string().optional(),
+  in: z.string().optional(),
+  required: z.boolean().optional(),
+  schema: SchemaObjectSchema.optional(),
+});
+
+const ResponseObjectSchema = z.object({
+  $ref: z.string().optional(),
+  headers: z.record(z.string(), z.unknown()).optional(),
+  content: z
+    .record(z.string(), z.object({ schema: SchemaObjectSchema.optional() }))
+    .optional(),
+});
+
+const OperationSchema = z.object({
+  operationId: z.string().optional(),
+  description: z.string().optional(),
+  security: z.array(z.record(z.string(), z.array(z.string()))).optional(),
+  parameters: z.array(ParameterSchema).optional(),
+  requestBody: z
+    .object({
+      required: z.boolean().optional(),
+      content: z
+        .record(z.string(), z.object({ schema: SchemaObjectSchema.optional() }))
+        .optional(),
+    })
+    .optional(),
+  responses: z.record(z.string(), ResponseObjectSchema).optional(),
+});
+
+const OpenApiDocumentSchema = z.object({
+  info: z.object({ description: z.string() }),
+  paths: z.record(z.string(), z.record(z.string(), OperationSchema)),
+  components: z.object({
+    headers: z.record(z.string(), z.unknown()).optional(),
+    schemas: z.record(z.string(), SchemaObjectSchema).optional(),
+    securitySchemes: z
+      .record(
+        z.string(),
+        z.object({ type: z.string(), scheme: z.string().optional() }),
+      )
+      .optional(),
+    responses: z.record(z.string(), ResponseObjectSchema).optional(),
+  }),
+});
+
+type Dict<T> = Partial<Record<string, T>>;
+
+function opt<T>(record: Dict<T> | undefined, key: string): T | undefined {
+  return record === undefined ? undefined : record[key];
+}
 
 test('OpenAPI lists search and refresh with API-key security and no console auth', async () => {
   const app = buildApp({
@@ -18,80 +110,35 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   });
   const response = await app.inject({ method: 'GET', url: '/openapi.json' });
   assert.equal(response.statusCode, 200);
-  type Operation = {
-    operationId?: string;
-    description?: string;
-    security?: Array<Record<string, string[]>>;
-    parameters?: Array<{
-      $ref?: string;
-      name?: string;
-      in?: string;
-      required?: boolean;
-      schema?: {
-        enum?: string[];
-        default?: string;
-        type?: string;
-        maxLength?: number;
-      };
-    }>;
-    requestBody?: {
-      required?: boolean;
-      content?: Record<string, { schema?: Record<string, unknown> }>;
-    };
-    responses?: Record<
-      string,
-      {
-        headers?: Record<string, unknown>;
-        $ref?: string;
-        content?: Record<
-          string,
-          {
-            schema?: {
-              $ref?: string;
-              type?: string;
-              items?: { type?: string };
-            };
-          }
-        >;
-      }
-    >;
-  };
-  const document = response.json<{
-    info: { description: string };
-    paths: Record<string, Record<string, Operation>>;
-    components: {
-      headers?: Record<string, unknown>;
-      schemas?: Record<string, unknown>;
-      securitySchemes?: Record<string, { type: string; scheme: string }>;
-      responses?: Record<string, { headers?: Record<string, unknown> }>;
-    };
-  }>();
-  assert.equal(typeof document.paths['/v1/search'], 'object');
-  assert.equal(typeof document.paths['/v1/refreshes'], 'object');
-  assert.equal(typeof document.paths['/v1/auth/signup'], 'object');
-  assert.equal(typeof document.paths['/v1/auth/keys'], 'object');
-  assert.equal(typeof document.paths['/v1/session'], 'object');
-  assert.equal(document.paths['/v1/auth/login'], undefined);
-  assert.equal(document.paths['/v1/auth/refresh'], undefined);
-  assert.equal(typeof document.paths['/v1/billing/tiers'], 'object');
-  assert.equal(typeof document.paths['/v1/billing/credits/topup'], 'object');
+  const document = readJson(response, OpenApiDocumentSchema);
+  const paths: Dict<Dict<z.infer<typeof OperationSchema>>> = document.paths;
+  const schemas: Dict<SchemaObject> | undefined = document.components.schemas;
+  const securitySchemes: Dict<{ type: string; scheme?: string }> | undefined =
+    document.components.securitySchemes;
+  const headers: Dict<unknown> | undefined = document.components.headers;
+  const responses: Dict<z.infer<typeof ResponseObjectSchema>> | undefined =
+    document.components.responses;
+
+  assert.equal(typeof opt(paths, '/v1/search'), 'object');
+  assert.equal(typeof opt(paths, '/v1/refreshes'), 'object');
+  assert.equal(typeof opt(paths, '/v1/auth/signup'), 'object');
+  assert.equal(typeof opt(paths, '/v1/auth/keys'), 'object');
+  assert.equal(typeof opt(paths, '/v1/session'), 'object');
+  assert.equal(opt(paths, '/v1/auth/login'), undefined);
+  assert.equal(opt(paths, '/v1/auth/refresh'), undefined);
+  assert.equal(typeof opt(paths, '/v1/billing/tiers'), 'object');
+  assert.equal(typeof opt(paths, '/v1/billing/credits/topup'), 'object');
+  assert.equal(typeof opt(paths, '/v1/billing/credits/mock-payment'), 'object');
+  assert.ok(securitySchemes);
+  assert.equal(opt(securitySchemes, 'bearerAuth'), undefined);
+  assert.equal(opt(securitySchemes, 'jwtAuth'), undefined);
+  assert.equal(opt(securitySchemes, 'cookieAuth')?.type, 'apiKey');
+  assert.equal(opt(securitySchemes, 'apiKeyAuth')?.type, 'http');
+  assert.equal(opt(securitySchemes, 'apiKeyAuth')?.scheme, 'bearer');
+  assert.ok(opt(headers, 'x-payment-mode'));
+  assert.ok(opt(schemas, 'MockPaymentResponse'));
   assert.equal(
-    typeof document.paths['/v1/billing/credits/mock-payment'],
-    'object',
-  );
-  assert.ok(document.components.securitySchemes);
-  assert.equal(document.components.securitySchemes?.bearerAuth, undefined);
-  assert.equal(document.components.securitySchemes?.jwtAuth, undefined);
-  assert.equal(document.components.securitySchemes?.cookieAuth?.type, 'apiKey');
-  assert.equal(document.components.securitySchemes?.apiKeyAuth?.type, 'http');
-  assert.equal(
-    document.components.securitySchemes?.apiKeyAuth?.scheme,
-    'bearer',
-  );
-  assert.ok(document.components.headers?.['x-payment-mode']);
-  assert.ok(document.components.schemas?.MockPaymentResponse);
-  assert.equal(
-    document.paths['/v1/search']?.get?.responses?.['429']?.$ref,
+    opt(opt(opt(paths, '/v1/search'), 'get')?.responses, '429')?.$ref,
     '#/components/responses/MeteringLimitExceeded',
   );
   assert.match(document.info.description, /no HTTP credential/);
@@ -106,32 +153,28 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     ['/v1/chains', 'get', '200'],
   ];
   for (const [path, method, successStatus] of meteredOperations) {
-    const operation = document.paths[path]?.[method];
+    const operation = opt(opt(paths, path), method);
     assert.ok(operation, `${method.toUpperCase()} ${path} is documented`);
     assert.deepEqual(operation.security, [{ apiKeyAuth: [] }]);
-    assert.ok(
-      operation.responses?.[successStatus]?.headers,
-      `${path} success headers`,
-    );
+    const successHeaders: Dict<unknown> | undefined = opt(
+      operation.responses,
+      successStatus,
+    )?.headers;
+    assert.ok(successHeaders, `${path} success headers`);
     for (const header of [
       'x-credits-remaining',
       'x-tier-cap-remaining',
       'x-tier-reset-at',
     ]) {
-      assert.ok(
-        operation.responses?.[successStatus]?.headers?.[header],
-        `${path} documents ${header}`,
-      );
+      assert.ok(opt(successHeaders, header), `${path} documents ${header}`);
     }
     assert.equal(
-      operation.responses?.['429']?.$ref,
+      opt(operation.responses, '429')?.$ref,
       '#/components/responses/MeteringLimitExceeded',
     );
   }
   assert.ok(
-    document.components.responses?.MeteringLimitExceeded?.headers?.[
-      'retry-after'
-    ],
+    opt(opt(responses, 'MeteringLimitExceeded')?.headers, 'retry-after'),
   );
   const consoleRoutes = [
     ['/v1/auth/csrf', 'post'],
@@ -156,13 +199,16 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   ] as const;
   for (const [path, method] of consoleRoutes) {
     assert.equal(
-      typeof document.paths[path]?.[method],
+      typeof opt(opt(paths, path), method),
       'object',
       `${method} ${path}`,
     );
   }
-  assert.equal(typeof document.paths['/v1/billing/packs']?.get, 'object');
-  assert.equal(document.paths['/v1/billing/packs']?.get?.security, undefined);
+  assert.equal(typeof opt(opt(paths, '/v1/billing/packs'), 'get'), 'object');
+  assert.equal(
+    opt(opt(paths, '/v1/billing/packs'), 'get')?.security,
+    undefined,
+  );
 
   for (const path of [
     '/v1/billing/balance',
@@ -170,39 +216,37 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     '/v1/billing/transactions',
     '/v1/usage',
   ]) {
-    assert.deepEqual(document.paths[path]?.get?.security, [{ cookieAuth: [] }]);
+    assert.deepEqual(opt(opt(paths, path), 'get')?.security, [
+      { cookieAuth: [] },
+    ]);
   }
-  const mockTopUp = document.paths['/v1/billing/credits/mock-topup']?.post;
+  const mockTopUp = opt(opt(paths, '/v1/billing/credits/mock-topup'), 'post');
   assert.deepEqual(mockTopUp?.security, [{ cookieAuth: [] }]);
   assert.equal(
-    mockTopUp?.parameters?.some(
+    mockTopUp.parameters?.some(
       (parameter) => parameter.$ref === '#/components/parameters/CsrfToken',
     ),
     true,
   );
-  assert.ok(document.components.schemas?.BillingPack);
-  assert.ok(document.components.schemas?.BillingBalance);
-  assert.deepEqual(
-    (
-      document.components.schemas?.BillingSummary as
-        | { required?: string[] }
-        | undefined
-    )?.required,
-    [
-      'period',
-      'as_of',
-      'credits_used',
-      'money_spent_cents',
-      'has_unpriced_purchases',
-    ],
-  );
-  const summaryPeriod =
-    document.paths['/v1/billing/summary']?.get?.parameters?.[0];
+  assert.ok(opt(schemas, 'BillingPack'));
+  assert.ok(opt(schemas, 'BillingBalance'));
+  assert.deepEqual(opt(schemas, 'BillingSummary')?.required, [
+    'period',
+    'as_of',
+    'credits_used',
+    'money_spent_cents',
+    'has_unpriced_purchases',
+  ]);
+  const summaryPeriod = opt(opt(paths, '/v1/billing/summary'), 'get')
+    ?.parameters?.[0];
   assert.equal(summaryPeriod?.name, 'period');
-  assert.deepEqual(summaryPeriod?.schema?.enum, ['30d', '60d', '90d', 'ytd']);
-  assert.equal(summaryPeriod?.schema?.default, '30d');
-  assert.ok(document.components.schemas?.BillingTransactionsResponse);
-  const transactionsOperation = document.paths['/v1/billing/transactions']?.get;
+  assert.deepEqual(summaryPeriod.schema?.enum, ['30d', '60d', '90d', 'ytd']);
+  assert.equal(summaryPeriod.schema.default, '30d');
+  assert.ok(opt(schemas, 'BillingTransactionsResponse'));
+  const transactionsOperation = opt(
+    opt(paths, '/v1/billing/transactions'),
+    'get',
+  );
   const transactionsParameters = transactionsOperation?.parameters ?? [];
   assert.deepEqual(
     transactionsParameters.map((parameter) => parameter.name),
@@ -217,13 +261,8 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     '90d',
     'ytd',
   ]);
-  assert.equal(transactionsPeriod?.schema?.default, '30d');
-  const transactionSchema = document.components.schemas?.BillingTransaction as
-    | {
-        required?: string[];
-        properties?: Record<string, { nullable?: boolean }>;
-      }
-    | undefined;
+  assert.equal(transactionsPeriod.schema.default, '30d');
+  const transactionSchema = opt(schemas, 'BillingTransaction');
   assert.deepEqual(transactionSchema?.required, [
     'id',
     'amount',
@@ -232,10 +271,11 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'reference_id',
     'created_at',
   ]);
-  assert.equal(transactionSchema?.properties?.amount_cents?.nullable, true);
-  const transactionsResponse = document.components.schemas
-    ?.BillingTransactionsResponse as { required?: string[] } | undefined;
-  assert.deepEqual(transactionsResponse?.required, [
+  assert.equal(
+    opt(transactionSchema.properties, 'amount_cents')?.nullable,
+    true,
+  );
+  assert.deepEqual(opt(schemas, 'BillingTransactionsResponse')?.required, [
     'period',
     'as_of',
     'transactions',
@@ -244,129 +284,131 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'total',
     'has_more',
   ]);
-  assert.ok(document.components.schemas?.UsageResponse);
-  assert.ok(document.components.schemas?.TopUpResult);
-  const createKey = document.paths['/v1/auth/keys']?.post;
+  assert.ok(opt(schemas, 'UsageResponse'));
+  assert.ok(opt(schemas, 'TopUpResult'));
+  const createKey = opt(opt(paths, '/v1/auth/keys'), 'post');
   assert.deepEqual(createKey?.security, [{ cookieAuth: [] }]);
   assert.equal(
-    createKey?.parameters?.some(
+    createKey.parameters?.some(
       (parameter) => parameter.$ref === '#/components/parameters/CsrfToken',
     ),
     true,
   );
-  const createKeySchema = createKey?.requestBody?.content?.['application/json']
-    ?.schema as
-    | {
-        properties?: Record<string, { maxLength?: number; nullable?: boolean }>;
-      }
-    | undefined;
-  assert.equal(createKeySchema?.properties?.label?.maxLength, 80);
-  assert.equal(createKeySchema?.properties?.label?.nullable, true);
-  assert.equal(createKeySchema?.properties?.description?.maxLength, 500);
-  assert.equal(createKeySchema?.properties?.description?.nullable, true);
+  const createKeySchema = opt(
+    createKey.requestBody?.content,
+    'application/json',
+  )?.schema;
+  assert.equal(opt(createKeySchema?.properties, 'label')?.maxLength, 80);
+  assert.equal(opt(createKeySchema?.properties, 'label')?.nullable, true);
+  assert.equal(opt(createKeySchema?.properties, 'description')?.maxLength, 500);
+  assert.equal(opt(createKeySchema?.properties, 'description')?.nullable, true);
 
-  const listKeys = document.paths['/v1/auth/keys']?.get;
+  const listKeys = opt(opt(paths, '/v1/auth/keys'), 'get');
   assert.equal(
-    listKeys?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(listKeys?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/ApiKeyListResponse',
   );
-  assert.ok(document.components.schemas?.ApiKeyListResponse);
-  const keyMetadataSchema = document.components.schemas?.ApiKeyMetadata as
-    | {
-        required?: string[];
-        properties?: Record<string, { maxLength?: number; nullable?: boolean }>;
-      }
-    | undefined;
+  assert.ok(opt(schemas, 'ApiKeyListResponse'));
+  const keyMetadataSchema = opt(schemas, 'ApiKeyMetadata');
   assert.equal(keyMetadataSchema?.required?.includes('label'), true);
-  assert.equal(keyMetadataSchema?.required?.includes('description'), true);
-  assert.equal(keyMetadataSchema?.properties?.label?.maxLength, 80);
-  assert.equal(keyMetadataSchema?.properties?.label?.nullable, true);
-  assert.equal(keyMetadataSchema?.properties?.description?.maxLength, 500);
-  assert.equal(keyMetadataSchema?.properties?.description?.nullable, true);
-
-  const updateKey = document.paths['/v1/auth/keys/{id}']?.patch;
-  assert.equal(updateKey?.operationId, 'updateApiKeyMetadata');
-  assert.deepEqual(updateKey?.security, [{ cookieAuth: [] }]);
+  assert.equal(keyMetadataSchema.required.includes('description'), true);
+  assert.equal(opt(keyMetadataSchema.properties, 'label')?.maxLength, 80);
+  assert.equal(opt(keyMetadataSchema.properties, 'label')?.nullable, true);
   assert.equal(
-    updateKey?.parameters?.some(
+    opt(keyMetadataSchema.properties, 'description')?.maxLength,
+    500,
+  );
+  assert.equal(
+    opt(keyMetadataSchema.properties, 'description')?.nullable,
+    true,
+  );
+
+  const updateKey = opt(opt(paths, '/v1/auth/keys/{id}'), 'patch');
+  assert.equal(updateKey?.operationId, 'updateApiKeyMetadata');
+  assert.deepEqual(updateKey.security, [{ cookieAuth: [] }]);
+  assert.equal(
+    updateKey.parameters?.some(
       (parameter) => parameter.$ref === '#/components/parameters/CsrfToken',
     ),
     true,
   );
   assert.equal(
-    updateKey?.parameters?.some(
+    updateKey.parameters.some(
       (parameter) => parameter.name === 'id' && parameter.in === 'path',
     ),
     true,
   );
-  const updateKeySchema = updateKey?.requestBody?.content?.['application/json']
-    ?.schema as
-    | {
-        additionalProperties?: boolean;
-        minProperties?: number;
-        properties?: Record<string, { maxLength?: number; nullable?: boolean }>;
-      }
-    | undefined;
+  const updateKeySchema = opt(
+    updateKey.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.equal(updateKeySchema?.additionalProperties, false);
-  assert.equal(updateKeySchema?.minProperties, 1);
-  assert.deepEqual(Object.keys(updateKeySchema?.properties ?? {}).sort(), [
+  assert.equal(updateKeySchema.minProperties, 1);
+  assert.deepEqual(Object.keys(updateKeySchema.properties ?? {}).sort(), [
     'description',
     'label',
   ]);
   assert.equal(
-    updateKey?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(updateKey.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/ApiKeyMetadata',
   );
   assert.equal(
-    updateKey?.responses?.['404']?.$ref,
+    opt(updateKey.responses, '404')?.$ref,
     '#/components/responses/Error',
   );
 
-  const rotateKey = document.paths['/v1/auth/keys/{id}/rotate']?.post;
+  const rotateKey = opt(opt(paths, '/v1/auth/keys/{id}/rotate'), 'post');
   assert.equal(rotateKey?.operationId, 'rotateApiKey');
-  assert.deepEqual(rotateKey?.security, [{ cookieAuth: [] }]);
+  assert.deepEqual(rotateKey.security, [{ cookieAuth: [] }]);
+  const rotateParams = must(
+    rotateKey.parameters,
+    'expected rotateKey parameters',
+  );
   assert.ok(
-    rotateKey?.parameters?.some(
+    rotateParams.some(
       ({ $ref }) => $ref === '#/components/parameters/CsrfToken',
     ),
   );
   assert.ok(
-    rotateKey?.parameters?.some(
+    rotateParams.some(
       ({ name, in: location }) => name === 'id' && location === 'path',
     ),
   );
-  assert.equal(rotateKey?.requestBody?.required, false);
-  const rotateSchema =
-    rotateKey?.requestBody?.content?.['application/json']?.schema;
+  assert.equal(rotateKey.requestBody?.required, false);
+  const rotateSchema = opt(
+    rotateKey.requestBody.content,
+    'application/json',
+  )?.schema;
   assert.equal(rotateSchema?.type, 'object');
-  assert.equal(rotateSchema?.additionalProperties, false);
-  assert.equal(rotateSchema?.required, undefined);
-  const expiry = rotateSchema?.properties as Record<
-    string,
-    { type?: string[]; format?: string }
-  >;
+  assert.equal(rotateSchema.additionalProperties, false);
+  assert.equal(rotateSchema.required, undefined);
+  const expiry = must(
+    rotateSchema.properties,
+    'expected rotateSchema properties',
+  );
   assert.deepEqual(Object.keys(expiry), ['expires_at']);
-  assert.deepEqual(expiry.expires_at?.type, ['string', 'null']);
-  assert.equal(expiry.expires_at?.format, 'date-time');
+  assert.deepEqual(opt(expiry, 'expires_at')?.type, ['string', 'null']);
+  assert.equal(opt(expiry, 'expires_at')?.format, 'date-time');
   assert.equal(
-    rotateKey?.responses?.['201']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(rotateKey.responses, '201')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/ApiKeyResponse',
   );
   assert.equal(
-    rotateKey?.responses?.['400']?.$ref,
+    opt(rotateKey.responses, '400')?.$ref,
     '#/components/responses/Error',
   );
   assert.equal(
-    rotateKey?.responses?.['404']?.$ref,
+    opt(rotateKey.responses, '404')?.$ref,
     '#/components/responses/Error',
   );
 
   assert.equal(JSON.stringify(document).includes('/v1/auth/login'), false);
   assert.equal(JSON.stringify(document).includes('/v1/auth/refresh'), false);
   assert.ok(
-    document.components.responses?.MeteringLimitExceeded?.headers?.[
-      'x-payment-mode'
-    ],
+    opt(opt(responses, 'MeteringLimitExceeded')?.headers, 'x-payment-mode'),
   );
 
   // --- Waves 1-6 billing endpoints ---
@@ -385,21 +427,19 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
   ] as const;
   for (const [path, method] of newBillingPaths) {
     assert.ok(
-      typeof document.paths[path]?.[method] === 'object',
+      typeof opt(opt(paths, path), method) === 'object',
       `${method.toUpperCase()} ${path} is documented`,
     );
   }
 
-  // Session-only reads carry cookieAuth and no-store semantics.
   for (const path of ['/v1/billing/key-usage', '/v1/billing/subscription']) {
     assert.deepEqual(
-      document.paths[path]?.get?.security,
+      opt(opt(paths, path), 'get')?.security,
       [{ cookieAuth: [] }],
       `${path} GET is session-only`,
     );
   }
 
-  // Session + CSRF mutations.
   const csrfMutationPaths = [
     '/v1/billing/subscription/checkout',
     '/v1/billing/subscription/checkout/verify',
@@ -411,15 +451,15 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     '/v1/billing/subscription/portal',
   ];
   for (const path of csrfMutationPaths) {
-    const operation = document.paths[path]?.post;
+    const operation = opt(opt(paths, path), 'post');
     assert.ok(operation, `${path} POST is documented`);
     assert.deepEqual(
-      operation?.security,
+      operation.security,
       [{ cookieAuth: [] }],
       `${path} is session-only`,
     );
     assert.equal(
-      operation?.parameters?.some(
+      operation.parameters?.some(
         (parameter) => parameter.$ref === '#/components/parameters/CsrfToken',
       ),
       true,
@@ -427,16 +467,17 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     );
   }
 
-  // Paddle webhook is public, signed, and acknowledges receipt.
-  const webhook =
-    document.paths['/v1/billing/webhooks/paddle/{environment}']?.post;
+  const webhook = opt(
+    opt(paths, '/v1/billing/webhooks/paddle/{environment}'),
+    'post',
+  );
   assert.ok(
     webhook,
     'POST /v1/billing/webhooks/paddle/{environment} is documented',
   );
-  assert.equal(webhook?.security, undefined, 'Paddle webhook is public');
+  assert.equal(webhook.security, undefined, 'Paddle webhook is public');
   assert.equal(
-    webhook?.parameters?.some(
+    webhook.parameters?.some(
       (parameter) =>
         parameter.name === 'environment' && parameter.in === 'path',
     ),
@@ -444,167 +485,168 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'webhook documents the environment path parameter',
   );
   assert.equal(
-    webhook?.parameters?.some(
+    webhook.parameters.some(
       (parameter) =>
         parameter.name === 'Paddle-Signature' && parameter.in === 'header',
     ),
     true,
     'webhook documents the Paddle-Signature header',
   );
-  const webhookSchema = webhook?.responses?.['200']?.content?.[
-    'application/json'
-  ]?.schema as
-    | { required?: string[]; properties?: { received?: { const?: boolean } } }
-    | undefined;
+  const webhookSchema = opt(
+    opt(webhook.responses, '200')?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(webhookSchema?.required, ['received']);
-  assert.equal(webhookSchema?.properties?.received?.const, true);
+  assert.equal(opt(webhookSchema.properties, 'received')?.const, true);
 
-  // GET /v1/billing/key-usage query params and response schema.
-  const keyUsage = document.paths['/v1/billing/key-usage']?.get;
+  const keyUsage = opt(opt(paths, '/v1/billing/key-usage'), 'get');
   const keyUsageParameters = (keyUsage?.parameters ?? []).map(
     (parameter) => parameter.name ?? '',
   );
   assert.deepEqual(keyUsageParameters, ['period', 'as_of']);
   assert.equal(
-    keyUsage?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(keyUsage?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/KeyUsageResponse',
   );
 
-  // GET /v1/billing/subscription response schema.
-  const subscription = document.paths['/v1/billing/subscription']?.get;
+  const subscription = opt(opt(paths, '/v1/billing/subscription'), 'get');
   assert.equal(
-    subscription?.responses?.['200']?.content?.['application/json']?.schema
-      ?.$ref,
+    opt(opt(subscription?.responses, '200')?.content, 'application/json')
+      ?.schema?.$ref,
     '#/components/schemas/SubscriptionView',
   );
 
-  // POST /v1/billing/subscription/checkout body and response schema.
-  const checkout = document.paths['/v1/billing/subscription/checkout']?.post;
-  const checkoutBody = checkout?.requestBody?.content?.['application/json']
-    ?.schema as
-    | { required?: string[]; properties?: { tier_id?: { enum?: string[] } } }
-    | undefined;
+  const checkout = opt(opt(paths, '/v1/billing/subscription/checkout'), 'post');
+  const checkoutBody = opt(
+    checkout?.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(checkoutBody?.required, ['tier_id']);
-  assert.deepEqual(checkoutBody?.properties?.tier_id?.enum, [
+  assert.deepEqual(opt(checkoutBody.properties, 'tier_id')?.enum, [
     'paid_starter',
     'paid_pro',
   ]);
   assert.equal(
-    checkout?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(checkout?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/CheckoutStartResult',
   );
 
-  // POST /v1/billing/subscription/checkout/verify body shape.
-  const verify =
-    document.paths['/v1/billing/subscription/checkout/verify']?.post;
-  const verifyBody = verify?.requestBody?.content?.['application/json']
-    ?.schema as
-    | {
-        properties?: {
-          intent_id?: { format?: string };
-          transaction_id?: { type?: string };
-        };
-      }
-    | undefined;
+  const verify = opt(
+    opt(paths, '/v1/billing/subscription/checkout/verify'),
+    'post',
+  );
+  const verifyBody = opt(
+    verify?.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(Object.keys(verifyBody?.properties ?? {}).sort(), [
     'intent_id',
     'transaction_id',
   ]);
-  assert.equal(verifyBody?.properties?.intent_id?.format, 'uuid');
+  assert.equal(opt(verifyBody?.properties, 'intent_id')?.format, 'uuid');
   assert.equal(
-    verify?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(verify?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/SubscriptionView',
   );
 
-  // POST /v1/billing/subscription/upgrade/preview response schema.
-  const preview =
-    document.paths['/v1/billing/subscription/upgrade/preview']?.post;
+  const preview = opt(
+    opt(paths, '/v1/billing/subscription/upgrade/preview'),
+    'post',
+  );
   assert.equal(
-    preview?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(preview?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/UpgradePreview',
   );
 
-  // POST /v1/billing/subscription/upgrade/confirm body and response schema.
-  const confirm =
-    document.paths['/v1/billing/subscription/upgrade/confirm']?.post;
-  const confirmBody = confirm?.requestBody?.content?.['application/json']
-    ?.schema as
-    | { required?: string[]; properties?: { id?: { format?: string } } }
-    | undefined;
+  const confirm = opt(
+    opt(paths, '/v1/billing/subscription/upgrade/confirm'),
+    'post',
+  );
+  const confirmBody = opt(
+    confirm?.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(confirmBody?.required, ['id']);
-  assert.equal(confirmBody?.properties?.id?.format, 'uuid');
+  assert.equal(opt(confirmBody.properties, 'id')?.format, 'uuid');
   assert.equal(
-    confirm?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(confirm?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/SubscriptionView',
   );
 
-  // POST /v1/billing/subscription/downgrade body and response schema.
-  const downgrade = document.paths['/v1/billing/subscription/downgrade']?.post;
-  const downgradeBody = downgrade?.requestBody?.content?.['application/json']
-    ?.schema as
-    | {
-        required?: string[];
-        properties?: { effective_at?: { format?: string } };
-      }
-    | undefined;
+  const downgrade = opt(
+    opt(paths, '/v1/billing/subscription/downgrade'),
+    'post',
+  );
+  const downgradeBody = opt(
+    downgrade?.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(downgradeBody?.required, ['effective_at']);
-  assert.equal(downgradeBody?.properties?.effective_at?.format, 'date-time');
   assert.equal(
-    downgrade?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(downgradeBody.properties, 'effective_at')?.format,
+    'date-time',
+  );
+  assert.equal(
+    opt(opt(downgrade?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/SubscriptionView',
   );
 
-  // POST /v1/billing/subscription/{cancel,resume,portal} response schemas.
   assert.equal(
-    document.paths['/v1/billing/subscription/cancel']?.post?.responses?.['200']
-      ?.content?.['application/json']?.schema?.$ref,
+    opt(
+      opt(
+        opt(opt(paths, '/v1/billing/subscription/cancel'), 'post')?.responses,
+        '200',
+      )?.content,
+      'application/json',
+    )?.schema?.$ref,
     '#/components/schemas/SubscriptionView',
   );
   assert.equal(
-    document.paths['/v1/billing/subscription/resume']?.post?.responses?.['200']
-      ?.content?.['application/json']?.schema?.$ref,
+    opt(
+      opt(
+        opt(opt(paths, '/v1/billing/subscription/resume'), 'post')?.responses,
+        '200',
+      )?.content,
+      'application/json',
+    )?.schema?.$ref,
     '#/components/schemas/SubscriptionView',
   );
-  const portal = document.paths['/v1/billing/subscription/portal']?.post;
-  const portalBody = portal?.requestBody?.content?.['application/json']
-    ?.schema as
-    | {
-        required?: string[];
-        properties?: { destination?: { enum?: string[] } };
-      }
-    | undefined;
+  const portal = opt(opt(paths, '/v1/billing/subscription/portal'), 'post');
+  const portalBody = opt(
+    portal?.requestBody?.content,
+    'application/json',
+  )?.schema;
   assert.deepEqual(portalBody?.required, ['destination']);
-  assert.deepEqual(portalBody?.properties?.destination?.enum, [
+  assert.deepEqual(opt(portalBody.properties, 'destination')?.enum, [
     'overview',
     'payment',
   ]);
   assert.equal(
-    portal?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    opt(opt(portal?.responses, '200')?.content, 'application/json')?.schema
+      ?.$ref,
     '#/components/schemas/PortalResponse',
   );
 
-  // Tier now carries monthly_price_cents.
-  const tierSchema = document.components.schemas?.Tier as
-    | {
-        required?: string[];
-        properties?: { monthly_price_cents?: { type?: string } };
-      }
-    | undefined;
+  const tierSchema = opt(schemas, 'Tier');
   assert.ok(tierSchema?.required?.includes('monthly_price_cents'));
-  assert.equal(tierSchema?.properties?.monthly_price_cents?.type, 'integer');
+  assert.equal(
+    opt(tierSchema?.properties, 'monthly_price_cents')?.type,
+    'integer',
+  );
 
-  // PublicApiKey carries last_used_at.
-  assert.ok(document.components.schemas?.PublicApiKey);
-  const publicKeySchema = document.components.schemas?.PublicApiKey as
-    | { allOf?: unknown[] }
-    | undefined;
-  assert.ok(publicKeySchema?.allOf);
+  const publicKeySchema = opt(schemas, 'PublicApiKey');
+  assert.ok(publicKeySchema);
+  assert.ok(publicKeySchema.allOf);
 
-  // Canonical SubscriptionView shape.
-  assert.ok(document.components.schemas?.SubscriptionView);
-  const subscriptionViewSchema = document.components.schemas
-    ?.SubscriptionView as { required?: string[] } | undefined;
-  assert.deepEqual(subscriptionViewSchema?.required, [
+  const subscriptionViewSchema = opt(schemas, 'SubscriptionView');
+  assert.ok(subscriptionViewSchema);
+  assert.deepEqual(subscriptionViewSchema.required, [
     'tier_id',
     'status',
     'environment',
@@ -618,57 +660,63 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'portal_available',
   ]);
 
-  // Public playground search: no credential, a Turnstile header, quota headers, and Retry-After.
-  const playgroundOperation = document.paths['/v1/playground/search']?.get;
+  const playgroundOperation = opt(opt(paths, '/v1/playground/search'), 'get');
   assert.ok(playgroundOperation, 'GET /v1/playground/search is documented');
-  assert.equal(playgroundOperation?.operationId, 'playgroundSearch');
+  assert.equal(playgroundOperation.operationId, 'playgroundSearch');
   assert.equal(
-    playgroundOperation?.security,
+    playgroundOperation.security,
     undefined,
     'playground search is public',
   );
-  const playgroundParameters = playgroundOperation?.parameters ?? [];
+  const playgroundParameters = playgroundOperation.parameters ?? [];
   assert.deepEqual(
     playgroundParameters.map((parameter) => parameter.name),
     ['queryType', 'q', 'country', 'alternativeQuery', 'X-Turnstile-Token'],
   );
   const turnstileToken = playgroundParameters[4];
   assert.equal(turnstileToken?.in, 'header');
-  assert.equal(turnstileToken?.required, true);
-  assert.equal(turnstileToken?.schema?.type, 'string');
-  assert.equal(turnstileToken?.schema?.maxLength, 2048);
-  const playgroundDescription = playgroundOperation?.description ?? '';
+  assert.equal(turnstileToken.required, true);
+  assert.equal(turnstileToken.schema?.type, 'string');
+  assert.equal(turnstileToken.schema.maxLength, 2048);
+  const playgroundDescription = playgroundOperation.description ?? '';
   assert.match(playgroundDescription, /20 successful searches per UTC day/);
   assert.match(playgroundDescription, /X-Turnstile-Token/);
   for (const status of ['200', '400', '403', '429', '503'] as const) {
     assert.ok(
-      playgroundOperation?.responses?.[status],
+      opt(playgroundOperation.responses, status),
       `playground documents ${status}`,
     );
   }
-  const playgroundSuccess = playgroundOperation?.responses?.['200'];
+  const playgroundSuccess = opt(playgroundOperation.responses, '200');
   for (const header of [
     'x-playground-limit',
     'x-playground-remaining',
     'x-playground-reset-at',
   ]) {
-    assert.ok(playgroundSuccess?.headers?.[header], `200 documents ${header}`);
+    assert.ok(
+      opt(playgroundSuccess?.headers, header),
+      `200 documents ${header}`,
+    );
   }
-  const playgroundBody =
-    playgroundSuccess?.content?.['application/json']?.schema;
+  const playgroundBody = opt(
+    playgroundSuccess?.content,
+    'application/json',
+  )?.schema;
   assert.equal(playgroundBody?.type, 'array');
-  assert.equal(playgroundBody?.items?.type, 'object');
+  assert.equal(playgroundBody.items?.type, 'object');
   for (const status of ['400', '403', '429', '503'] as const) {
     assert.equal(
-      playgroundOperation?.responses?.[status]?.content?.['application/json']
-        ?.schema?.$ref,
+      opt(
+        opt(playgroundOperation.responses, status)?.content,
+        'application/json',
+      )?.schema?.$ref,
       '#/components/schemas/Error',
       `${status} returns the shared Error body`,
     );
   }
-  const playgroundRateLimited = playgroundOperation?.responses?.['429'];
+  const playgroundRateLimited = opt(playgroundOperation.responses, '429');
   assert.ok(
-    playgroundRateLimited?.headers?.['retry-after'],
+    opt(playgroundRateLimited?.headers, 'retry-after'),
     '429 documents Retry-After',
   );
   for (const header of [
@@ -677,12 +725,12 @@ test('OpenAPI lists search and refresh with API-key security and no console auth
     'x-playground-reset-at',
   ]) {
     assert.ok(
-      playgroundRateLimited?.headers?.[header],
+      opt(playgroundRateLimited?.headers, header),
       `429 documents ${header}`,
     );
   }
   assert.ok(
-    playgroundOperation?.responses?.['503']?.headers?.['retry-after'],
+    opt(opt(playgroundOperation.responses, '503')?.headers, 'retry-after'),
     '503 documents Retry-After',
   );
 
