@@ -3,56 +3,76 @@ import { test } from 'node:test';
 
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
+import type { CatalogStore } from '../../src/db/catalog.ts';
+import type { ServiceStore } from '../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { readJsonObject } from '../helpers/assert.ts';
+import {
+  createStubRedis,
+  createStubServiceReader,
+  createStubServiceStore,
+} from '../helpers/store-stubs.ts';
 
 function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return createTestConfig(overrides);
 }
 
-function createMockCatalogStore(healthy = true) {
+function createMockCatalogStore(healthy = true): CatalogStore {
   return {
-    async withSnapshot<T>(fn: (reader: unknown) => Promise<T>): Promise<T> {
-      if (!healthy) throw new Error('Database unavailable');
-      return fn({});
+    withSnapshot(fn) {
+      if (!healthy) return Promise.reject(new Error('Database unavailable'));
+      return fn({
+        findBySku: () => Promise.resolve([]),
+        findNameCandidates: () => Promise.resolve([]),
+      });
     },
-  } as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  };
 }
 
-function createMockServiceStore(healthy = true) {
-  return {
-    async withSnapshot<T>(fn: (reader: unknown) => Promise<T>): Promise<T> {
-      if (!healthy) throw new Error('Service database unavailable');
-      return fn({});
+function createMockServiceStore(healthy = true): ServiceStore {
+  return createStubServiceStore({
+    withSnapshot(fn) {
+      if (!healthy) {
+        return Promise.reject(new Error('Service database unavailable'));
+      }
+      return fn(createStubServiceReader());
     },
-    async createUser() {
-      throw new Error('Not implemented');
-    },
-    async createApiKey() {
-      throw new Error('Not implemented');
-    },
-    async revokeApiKey() {
-      throw new Error('Not implemented');
-    },
-    async createCreditTransaction() {
-      throw new Error('Not implemented');
-    },
-    async updateCreditBalance() {
-      throw new Error('Not implemented');
-    },
-  } as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
 }
 
 function createMockRedis(healthy = true) {
   return {
-    ping: async () =>
-      healthy ? 'PONG' : { throw: new Error('Redis unavailable') },
-    quit: () => Promise.resolve(),
-    on: () => undefined,
-    options: { lazyConnect: true, retryStrategy: () => null },
+    ...createStubRedis(),
+    ping: () =>
+      healthy
+        ? Promise.resolve('PONG')
+        : Promise.reject(new Error('Redis unavailable')),
   };
+}
+
+async function checkDependencies(
+  catalog: CatalogStore,
+  serviceStore: ServiceStore,
+  redis: { ping(): Promise<string> },
+): Promise<boolean> {
+  try {
+    await catalog.withSnapshot(() => Promise.resolve());
+  } catch {
+    return false;
+  }
+  try {
+    await serviceStore.withSnapshot(() => Promise.resolve());
+  } catch {
+    return false;
+  }
+  try {
+    return (await redis.ping()) === 'PONG';
+  } catch {
+    return false;
+  }
 }
 
 test('GET /health/ready returns 200 when all dependencies are healthy', async () => {
@@ -66,12 +86,12 @@ test('GET /health/ready returns 200 when all dependencies are healthy', async ()
   const app = buildApp({
     config: testConfig(),
     logger,
-    readyCheck: async () => true,
+    readyCheck: () => Promise.resolve(true),
   });
 
   const response = await app.inject({ method: 'GET', url: '/health/ready' });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), { status: 'ok' });
+  assert.deepEqual(readJsonObject(response), { status: 'ok' });
   await app.close();
 });
 
@@ -86,7 +106,7 @@ test('GET /health/ready returns 503 when readyCheck fails', async () => {
   const app = buildApp({
     config: testConfig(),
     logger,
-    readyCheck: async () => false,
+    readyCheck: () => Promise.resolve(false),
   });
 
   const response = await app.inject({ method: 'GET', url: '/health/ready' });
@@ -102,40 +122,18 @@ test('GET /health/ready returns 503 with Retry-After when catalog DB is unhealth
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
+  const catalog = createMockCatalogStore(false);
+  const serviceStore = createMockServiceStore(true);
+  const redis = createMockRedis(true);
 
   const app = buildApp({
     config: testConfig(),
     logger,
-    catalog: createMockCatalogStore(false),
+    catalog,
     searchConfig: testSearchConfig,
-    serviceStore: createMockServiceStore(true),
-    redis: createMockRedis(true),
-    readyCheck: async () => {
-      try {
-        await (
-          app as unknown as {
-            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).catalog.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      try {
-        await (
-          app as unknown as {
-            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).serviceStore.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      const redis = (
-        app as unknown as { redis: { ping: () => Promise<string> } }
-      ).redis;
-      const ping = await redis.ping();
-      if (ping !== 'PONG') return false;
-      return true;
-    },
+    serviceStore,
+    redis,
+    readyCheck: () => checkDependencies(catalog, serviceStore, redis),
   });
 
   const response = await app.inject({ method: 'GET', url: '/health/ready' });
@@ -151,40 +149,18 @@ test('GET /health/ready returns 503 with Retry-After when service DB is unhealth
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
+  const catalog = createMockCatalogStore(true);
+  const serviceStore = createMockServiceStore(false);
+  const redis = createMockRedis(true);
 
   const app = buildApp({
     config: testConfig(),
     logger,
-    catalog: createMockCatalogStore(true),
+    catalog,
     searchConfig: testSearchConfig,
-    serviceStore: createMockServiceStore(false),
-    redis: createMockRedis(true),
-    readyCheck: async () => {
-      try {
-        await (
-          app as unknown as {
-            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).catalog.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      try {
-        await (
-          app as unknown as {
-            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).serviceStore.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      const redis = (
-        app as unknown as { redis: { ping: () => Promise<string> } }
-      ).redis;
-      const ping = await redis.ping();
-      if (ping !== 'PONG') return false;
-      return true;
-    },
+    serviceStore,
+    redis,
+    readyCheck: () => checkDependencies(catalog, serviceStore, redis),
   });
 
   const response = await app.inject({ method: 'GET', url: '/health/ready' });
@@ -200,40 +176,18 @@ test('GET /health/ready returns 503 with Retry-After when Redis is unhealthy', a
     version: 'test',
     transports: [createMemoryTransport()],
   }).create();
+  const catalog = createMockCatalogStore(true);
+  const serviceStore = createMockServiceStore(true);
+  const redis = createMockRedis(false);
 
   const app = buildApp({
     config: testConfig(),
     logger,
-    catalog: createMockCatalogStore(true),
+    catalog,
     searchConfig: testSearchConfig,
-    serviceStore: createMockServiceStore(true),
-    redis: createMockRedis(false),
-    readyCheck: async () => {
-      try {
-        await (
-          app as unknown as {
-            catalog: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).catalog.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      try {
-        await (
-          app as unknown as {
-            serviceStore: { withSnapshot: (fn: unknown) => Promise<unknown> };
-          }
-        ).serviceStore.withSnapshot(() => Promise.resolve());
-      } catch {
-        return false;
-      }
-      const redis = (
-        app as unknown as { redis: { ping: () => Promise<string> } }
-      ).redis;
-      const ping = await redis.ping();
-      if (ping !== 'PONG') return false;
-      return true;
-    },
+    serviceStore,
+    redis,
+    readyCheck: () => checkDependencies(catalog, serviceStore, redis),
   });
 
   const response = await app.inject({ method: 'GET', url: '/health/ready' });

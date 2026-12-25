@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
+import { must } from '../../helpers/assert.ts';
 import { createHarness, type MeteringHarness } from './helpers.ts';
 
 let harness: MeteringHarness;
@@ -71,6 +72,7 @@ test('over-quota calls deduct credits and write ledger entries', async () => {
     transactions.map((transaction) => transaction.amount),
     [-3],
   );
-  assert.equal(transactions[0]?.reason, 'api_call');
-  assert.equal(transactions[0]?.referenceId, search.headers['x-request-id']);
+  const firstTx = must(transactions[0], 'expected transaction');
+  assert.equal(firstTx.reason, 'api_call');
+  assert.equal(firstTx.referenceId, search.headers['x-request-id']);
 });
