@@ -102,7 +102,7 @@ export interface SubscriptionView {
   portal_available: boolean;
 }
 
-export interface CheckoutStartResult {
+interface CheckoutStartResult {
   environment: PaddleEnvironment;
   client_token: string;
   transaction_id: string;

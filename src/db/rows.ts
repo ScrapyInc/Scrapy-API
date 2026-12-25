@@ -4,7 +4,7 @@ export interface UnknownPgRow {
   [column: string]: unknown;
 }
 
-export interface SqlQueryResult {
+interface SqlQueryResult {
   rows: readonly UnknownPgRow[];
   rowCount: number | null;
 }
