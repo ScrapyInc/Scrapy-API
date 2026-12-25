@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof, verifyCsrfProof } from '../../../src/auth/csrf.ts';
@@ -19,6 +20,21 @@ import {
   createTestAuthConfig,
   createTestConfig,
 } from '../../fixtures/config.ts';
+import {
+  must,
+  readError,
+  readJson,
+  readJsonObject,
+} from '../../helpers/assert.ts';
+import { createStubServiceStore } from '../../helpers/store-stubs.ts';
+
+const CsrfSchema = z.object({ token: z.string() });
+
+function headerText(value: string | string[] | number | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -65,39 +81,42 @@ interface FakeState {
 }
 
 function fakeStore(state: FakeState): ServiceStore {
-  return {
-    async resolveSession(
+  return createStubServiceStore({
+    resolveSession(
       secretDigest: string,
       now: Date,
     ): Promise<ResolvedSession | null> {
-      if (secretDigest !== digestSessionSecret(SECRET)) return null;
-      if (state.session.revokedAt !== null) return null;
-      if (state.session.idleExpiresAt <= now) return null;
-      if (state.session.absoluteExpiresAt <= now) return null;
-      if (state.session.securityVersion !== state.user.securityVersion)
-        return null;
-      return { user: state.user, session: state.session };
+      if (secretDigest !== digestSessionSecret(SECRET)) {
+        return Promise.resolve(null);
+      }
+      if (state.session.revokedAt !== null) return Promise.resolve(null);
+      if (state.session.idleExpiresAt <= now) return Promise.resolve(null);
+      if (state.session.absoluteExpiresAt <= now) return Promise.resolve(null);
+      if (state.session.securityVersion !== state.user.securityVersion) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve({ user: state.user, session: state.session });
     },
-    async createPreAuthContext(
-      secretDigest: string,
-      expiresAt: Date,
-    ): Promise<void> {
+    createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
       state.contexts.set(secretDigest, { secretDigest, expiresAt });
+      return Promise.resolve();
     },
-    async findPreAuthContext(
+    findPreAuthContext(
       secretDigest: string,
       now: Date,
     ): Promise<PreAuthContext | null> {
       const context = state.contexts.get(secretDigest);
-      return context && context.expiresAt > now ? context : null;
+      return Promise.resolve(
+        context && context.expiresAt > now ? context : null,
+      );
     },
-    async consumePreAuthContext(): Promise<boolean> {
-      return false;
+    consumePreAuthContext(): Promise<boolean> {
+      return Promise.resolve(false);
     },
-    async hasGoogleIdentity(userId: string): Promise<boolean> {
-      return state.googleLinked.has(userId);
+    hasGoogleIdentity(userId: string): Promise<boolean> {
+      return Promise.resolve(state.googleLinked.has(userId));
     },
-  } as unknown as ServiceStore;
+  });
 }
 
 function makeState(overrides: Partial<FakeState> = {}): FakeState {
@@ -145,14 +164,14 @@ test('CSRF bootstrap creates a context cookie and returns a context proof', asyn
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
 
-  const body = response.json<{ token: string }>();
+  const body = readJson(response, CsrfSchema);
   assert.match(body.token, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(state.contexts.size, 1);
 
-  const setCookie = String(response.headers['set-cookie']);
+  const setCookie = headerText(response.headers['set-cookie']);
   const match = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(setCookie);
   assert.ok(match, setCookie);
-  const secret = match[1]!;
+  const secret = must(match[1], 'expected context secret');
   assert.match(setCookie, /HttpOnly/);
   assert.match(setCookie, /SameSite=Lax/);
   assert.match(setCookie, /Path=\//);
@@ -166,7 +185,7 @@ test('CSRF bootstrap creates a context cookie and returns a context proof', asyn
     headers: { origin: ORIGIN, cookie: `scrapy-context-local=${secret}` },
   });
   assert.equal(replay.statusCode, 200);
-  assert.equal(replay.json().token, body.token);
+  assert.equal(readJson(replay, CsrfSchema).token, body.token);
   assert.equal(replay.headers['set-cookie'], undefined);
 
   await app.close();
@@ -182,7 +201,10 @@ test('CSRF bootstrap returns a session proof when a live session exists', async 
     headers: { origin: ORIGIN, cookie: sessionCookie() },
   });
   assert.equal(response.statusCode, 200);
-  assert.equal(response.json().token, csrfProof(SECRET, 'session'));
+  assert.equal(
+    readJson(response, CsrfSchema).token,
+    csrfProof(SECRET, 'session'),
+  );
   assert.equal(response.headers['set-cookie'], undefined);
   assert.equal(state.contexts.size, 0);
 
@@ -201,12 +223,16 @@ test('a stale session cookie falls back to a new context and is cleared', async 
     headers: { origin: ORIGIN, cookie: sessionCookie() },
   });
   assert.equal(response.statusCode, 200);
-  const cookies = String(response.headers['set-cookie']);
+  const cookies = headerText(response.headers['set-cookie']);
   assert.match(cookies, /scrapy-session-local=;/);
   const context = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(cookies);
   assert.ok(context, cookies);
   assert.equal(
-    verifyCsrfProof(context[1]!, 'context', response.json().token),
+    verifyCsrfProof(
+      must(context[1], 'expected context secret'),
+      'context',
+      readJson(response, CsrfSchema).token,
+    ),
     true,
   );
   assert.equal(state.contexts.size, 1);
@@ -229,7 +255,7 @@ test('CSRF bootstrap requires the exact origin and creates no state otherwise', 
       headers,
     });
     assert.equal(response.statusCode, 403);
-    assert.equal(response.json().error.code, 'FORBIDDEN');
+    assert.equal(readError(response).error.code, 'FORBIDDEN');
     assert.equal(response.headers['cache-control'], 'no-store');
   }
   assert.equal(state.contexts.size, 0);
@@ -248,7 +274,8 @@ test('GET /v1/session returns the exact envelope with no memberships or secrets'
   });
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.deepEqual(response.json(), {
+  const sessionBody = readJsonObject(response);
+  assert.deepEqual(sessionBody, {
     user: {
       id: 'user-1',
       email: 'dev@example.com',
@@ -270,7 +297,7 @@ test('GET /v1/session returns the exact envelope with no memberships or secrets'
     hasPassword: true,
     googleLinked: true,
   });
-  assert.equal('memberships' in response.json(), false);
+  assert.equal('memberships' in sessionBody, false);
   assert.equal(response.body.includes(SECRET), false);
 
   await app.close();
@@ -286,8 +313,9 @@ test('GET /v1/session reports a Google-only account and rejects dead cookies', a
     headers: { cookie: sessionCookie() },
   });
   assert.equal(ok.statusCode, 200);
-  assert.equal(ok.json().hasPassword, false);
-  assert.equal(ok.json().googleLinked, false);
+  const okBody = readJsonObject(ok);
+  assert.equal(okBody.hasPassword, false);
+  assert.equal(okBody.googleLinked, false);
 
   for (const cookie of [
     `scrapy-session-local=${'c'.repeat(43)}`,
@@ -299,10 +327,10 @@ test('GET /v1/session reports a Google-only account and rejects dead cookies', a
       headers: { cookie },
     });
     assert.equal(denied.statusCode, 401);
-    assert.equal(denied.json().error.code, 'UNAUTHORIZED');
+    assert.equal(readError(denied).error.code, 'UNAUTHORIZED');
     assert.equal(denied.headers['cache-control'], 'no-store');
     assert.match(
-      String(denied.headers['set-cookie']),
+      headerText(denied.headers['set-cookie']),
       /scrapy-session-local=;/,
     );
   }

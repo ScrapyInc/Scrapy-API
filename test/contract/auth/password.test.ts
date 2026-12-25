@@ -1,24 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { hashPassword, verifyPassword } from '../../../src/auth/password.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
-import type {
-  ServiceStore,
-  User,
-  UserSession,
-} from '../../../src/db/service/types.ts';
+import type { User, UserSession } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import {
   createTestAuthConfig,
   createTestConfig,
 } from '../../fixtures/config.ts';
+import { must, readError, readJson } from '../../helpers/assert.ts';
+import {
+  createStubRedis,
+  type TestAppRedis,
+} from '../../helpers/store-stubs.ts';
 import { FakeAuthStore } from './fake-store.ts';
+
+const CsrfSchema = z.object({ token: z.string() });
+const OkSchema = z.object({ ok: z.boolean() });
+const SessionViewSchema = z.object({
+  hasPassword: z.boolean(),
+  googleLinked: z.boolean(),
+  session: z.object({ id: z.string() }),
+});
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const LOCAL_ORIGIN = 'http://localhost:5173';
@@ -28,32 +37,24 @@ const NEW_PASSWORD = 'updated horse battery';
 const HASH = await hashPassword(PASSWORD);
 const DAY = 24 * 60 * 60 * 1000;
 
-const OK_REDIS = {
-  async eval() {
-    return 1;
-  },
-  async zrem() {
-    return 1;
-  },
-} as unknown as RedisInstance;
+const OK_REDIS = createStubRedis({
+  eval: () => Promise.resolve(1),
+  zrem: () => Promise.resolve(1),
+});
+const DENYING_REDIS = createStubRedis({
+  eval: () => Promise.resolve(0),
+  zrem: () => Promise.resolve(1),
+});
+const BROKEN_REDIS = createStubRedis({
+  eval: () => Promise.reject(new Error('redis is down')),
+  zrem: () => Promise.reject(new Error('redis is down')),
+});
 
-const DENYING_REDIS = {
-  async eval() {
-    return 0;
-  },
-  async zrem() {
-    return 1;
-  },
-} as unknown as RedisInstance;
-
-const BROKEN_REDIS = {
-  async eval(): Promise<never> {
-    throw new Error('redis is down');
-  },
-  async zrem(): Promise<never> {
-    throw new Error('redis is down');
-  },
-} as unknown as RedisInstance;
+function headerText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
 
 let sessionSequence = 0;
 
@@ -70,7 +71,7 @@ interface Harness {
 async function harness(
   options: {
     origin?: string;
-    redis?: RedisInstance;
+    redis?: TestAppRedis;
     store?: FakeAuthStore;
   } = {},
 ): Promise<Harness> {
@@ -86,7 +87,7 @@ async function harness(
       version: 'test',
       transports: [createMemoryTransport()],
     }).create(),
-    serviceStore: store as unknown as ServiceStore,
+    serviceStore: store.toServiceStore(),
     redis: options.redis ?? OK_REDIS,
     now: () => NOW,
   });
@@ -140,11 +141,11 @@ function sessionCookieValue(
   response: { headers: Record<string, unknown> },
   origin = LOCAL_ORIGIN,
 ): string {
-  const raw = String(response.headers['set-cookie']);
+  const raw = headerText(response.headers['set-cookie']);
   const prefix = cookieName(origin).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`${prefix}=([A-Za-z0-9_-]{43})`).exec(raw);
   assert.ok(match, raw);
-  return match[1]!;
+  return must(match[1], 'expected session cookie secret');
 }
 
 async function signinWithPassword(
@@ -159,7 +160,10 @@ async function signinWithPassword(
     headers: { origin },
   });
   assert.equal(csrf.statusCode, 200);
-  const contextCookie = String(csrf.headers['set-cookie']).split(';')[0]!;
+  const contextCookie = must(
+    headerText(csrf.headers['set-cookie']).split(';')[0],
+    'expected context cookie',
+  );
   return app.inject({
     method: 'POST',
     url: '/v1/auth/signin',
@@ -167,7 +171,7 @@ async function signinWithPassword(
       origin,
       cookie: contextCookie,
       'content-type': 'application/json',
-      'x-csrf-token': csrf.json().token,
+      'x-csrf-token': readJson(csrf, CsrfSchema).token,
     },
     payload: { email, password },
   });
@@ -215,8 +219,9 @@ test('B24: Google-only account adds first password, keeps sessions/version, and 
       headers: { cookie: `scrapy-session-local=${secret}` },
     });
     assert.equal(check.statusCode, 200);
-    assert.equal(check.json().hasPassword, true);
-    assert.equal(check.json().googleLinked, true);
+    const checkBody = readJson(check, SessionViewSchema);
+    assert.equal(checkBody.hasPassword, true);
+    assert.equal(checkBody.googleLinked, true);
   }
   assert.equal(store.sessions[0]?.session.signInMethod, 'google');
 
@@ -230,7 +235,7 @@ test('B24: Google-only account adds first password, keeps sessions/version, and 
     payload: { newPassword: 'another valid password' },
   });
   assert.equal(repeat.statusCode, 409);
-  assert.equal(repeat.json().error.code, 'PASSWORD_ALREADY_SET');
+  assert.equal(readError(repeat).error.code, 'PASSWORD_ALREADY_SET');
 
   await app.close();
 });
@@ -263,8 +268,11 @@ test('B24: concurrent password add has one winner and one 409 PASSWORD_ALREADY_S
   const statuses = responses.map((response) => response.statusCode).sort();
   assert.deepEqual(statuses, [204, 409]);
 
-  const loser = responses.find((response) => response.statusCode === 409)!;
-  assert.equal(loser.json().error.code, 'PASSWORD_ALREADY_SET');
+  const loser = must(
+    responses.find((response) => response.statusCode === 409),
+    'expected 409 loser response',
+  );
+  assert.equal(readError(loser).error.code, 'PASSWORD_ALREADY_SET');
   assert.equal(user.securityVersion, 0);
 
   await app.close();
@@ -290,9 +298,9 @@ test('B24: session revoked while hashing returns 401 and clears the cookie', asy
     payload: { newPassword: NEW_PASSWORD },
   });
   assert.equal(response.statusCode, 401);
-  assert.equal(response.json().error.code, 'UNAUTHORIZED');
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
   assert.match(
-    String(response.headers['set-cookie']),
+    headerText(response.headers['set-cookie']),
     /scrapy-session-local=;/,
   );
   assert.equal(user.passwordHash, null);
@@ -322,7 +330,7 @@ test('B24: password add validates lengths, strict body, limits, CSRF, origin, an
       payload,
     });
     assert.equal(response.statusCode, 400, JSON.stringify(payload));
-    assert.equal(response.json().error.code, 'VALIDATION_ERROR');
+    assert.equal(readError(response).error.code, 'VALIDATION_ERROR');
   }
 
   const huge = await app.inject({
@@ -332,7 +340,7 @@ test('B24: password add validates lengths, strict body, limits, CSRF, origin, an
     payload: JSON.stringify({ newPassword: 'a'.repeat(40_000) }),
   });
   assert.equal(huge.statusCode, 413);
-  assert.equal(huge.json().error.code, 'PAYLOAD_TOO_LARGE');
+  assert.equal(readError(huge).error.code, 'PAYLOAD_TOO_LARGE');
 
   const nonJson = await app.inject({
     method: 'POST',
@@ -392,8 +400,9 @@ test('B25: password change rejects wrong current password and Google-only accoun
     payload: { currentPassword: 'wrong password', newPassword: NEW_PASSWORD },
   });
   assert.equal(wrong.statusCode, 400);
-  assert.equal(wrong.json().error.code, 'BAD_REQUEST');
-  assert.equal(wrong.json().error.message, 'Current password is incorrect');
+  const wrongError = readError(wrong).error;
+  assert.equal(wrongError.code, 'BAD_REQUEST');
+  assert.equal(wrongError.message, 'Current password is incorrect');
   assert.equal(wrong.headers['set-cookie'], undefined);
   assert.equal(passwordUser.securityVersion, 0);
   assert.equal(passwordUser.passwordHash, HASH);
@@ -412,8 +421,9 @@ test('B25: password change rejects wrong current password and Google-only accoun
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   assert.equal(absent.statusCode, 400);
-  assert.equal(absent.json().error.code, 'BAD_REQUEST');
-  assert.equal(absent.json().error.message, 'Current password is incorrect');
+  const absentError = readError(absent).error;
+  assert.equal(absentError.code, 'BAD_REQUEST');
+  assert.equal(absentError.message, 'Current password is incorrect');
   assert.equal(store.changePasswordCalls, 0);
 
   await app.close();
@@ -448,10 +458,10 @@ test('B25: password change bumps version, revokes all old sessions, sets replace
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), { ok: true });
+  assert.deepEqual(readJson(response, OkSchema), { ok: true });
   assert.equal(response.headers['cache-control'], 'no-store');
 
-  const cookies = String(response.headers['set-cookie']);
+  const cookies = headerText(response.headers['set-cookie']);
   assert.match(cookies, /__Host-scrapy-session=[A-Za-z0-9_-]{43}/);
   assert.match(cookies, /HttpOnly/);
   assert.match(cookies, /SameSite=Lax/);
@@ -482,11 +492,13 @@ test('B25: password change bumps version, revokes all old sessions, sets replace
     headers: { cookie: `__Host-scrapy-session=${replacementSecret}` },
   });
   assert.equal(active.statusCode, 200);
-  assert.notEqual(active.json().session.id, currentSession.id);
+  const activeSessionId = readJson(active, SessionViewSchema).session.id;
+  assert.notEqual(activeSessionId, currentSession.id);
 
-  const replacementRow = store.sessions.find(
-    (entry) => entry.session.id === active.json().session.id,
-  )!;
+  const replacementRow = must(
+    store.sessions.find((entry) => entry.session.id === activeSessionId),
+    'expected replacement session row',
+  );
   assert.equal(replacementRow.session.signInMethod, 'password');
   assert.equal(replacementRow.session.securityVersion, 1);
   assert.equal(replacementRow.session.deviceLabel, 'macOS');
@@ -538,9 +550,13 @@ test('B25: concurrent password change returns 409 CONFLICT for the loser', async
   const statuses = responses.map((response) => response.statusCode).sort();
   assert.deepEqual(statuses, [200, 409]);
 
-  const loser = responses.find((response) => response.statusCode === 409)!;
-  assert.equal(loser.json().error.code, 'CONFLICT');
-  assert.equal(loser.json().error.message, 'Password changed. Try again.');
+  const loser = must(
+    responses.find((response) => response.statusCode === 409),
+    'expected 409 loser response',
+  );
+  const loserError = readError(loser).error;
+  assert.equal(loserError.code, 'CONFLICT');
+  assert.equal(loserError.message, 'Password changed. Try again.');
   assert.equal(loser.headers['set-cookie'], undefined);
   assert.equal(user.securityVersion, 1);
 
@@ -567,9 +583,9 @@ test('B25: session invalidated during hashing returns 401 and clears the cookie'
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   assert.equal(response.statusCode, 401);
-  assert.equal(response.json().error.code, 'UNAUTHORIZED');
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
   assert.match(
-    String(response.headers['set-cookie']),
+    headerText(response.headers['set-cookie']),
     /scrapy-session-local=;/,
   );
   assert.equal(user.passwordHash, HASH);
@@ -606,7 +622,7 @@ test('B24 & B25: credential write limiter rejects over budget and fails closed o
         payload,
       });
       assert.equal(response.statusCode, status, `${endpoint} ${code}`);
-      assert.equal(response.json().error.code, code);
+      assert.equal(readError(response).error.code, code);
       assert.equal(store.addPasswordCalls, 0);
       assert.equal(store.changePasswordCalls, 0);
 
@@ -639,7 +655,7 @@ test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin
       payload,
     });
     assert.equal(response.statusCode, 400, JSON.stringify(payload));
-    assert.equal(response.json().error.code, 'VALIDATION_ERROR');
+    assert.equal(readError(response).error.code, 'VALIDATION_ERROR');
   }
 
   const huge = await app.inject({
@@ -681,7 +697,7 @@ test('B25: password change rejects bad payloads, >32 KiB, non-JSON, CSRF, origin
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   assert.equal(wrongSession.statusCode, 401);
-  assert.equal(wrongSession.json().error.message, 'Session changed');
+  assert.equal(readError(wrongSession).error.message, 'Session changed');
 
   assert.equal(store.changePasswordCalls, 0);
 

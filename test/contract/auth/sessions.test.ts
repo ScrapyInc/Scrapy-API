@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { hashPassword } from '../../../src/auth/password.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
 import type { User, UserSession } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
@@ -14,7 +14,27 @@ import {
   createTestAuthConfig,
   createTestConfig,
 } from '../../fixtures/config.ts';
+import {
+  must,
+  readError,
+  readJson,
+  readJsonObject,
+} from '../../helpers/assert.ts';
+import { createStubRedis } from '../../helpers/store-stubs.ts';
 import { FakeAuthStore } from './fake-store.ts';
+
+const CsrfSchema = z.object({ token: z.string() });
+const RenewSchema = z.object({
+  id: z.string(),
+  lastActivityAt: z.string(),
+  idleExpiresAt: z.string(),
+  absoluteExpiresAt: z.string(),
+  nextRenewalAt: z.string(),
+  extended: z.boolean(),
+});
+const ActiveSessionSchema = z.object({
+  session: z.object({ id: z.string() }),
+});
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const ORIGIN = 'http://localhost:5173';
@@ -23,14 +43,20 @@ const HASH = await hashPassword(PASSWORD);
 const MINUTE = 60_000;
 const DAY = 24 * 60 * 60 * 1000;
 
-const OK_REDIS = {
-  async eval() {
-    return 1;
-  },
-  async zrem() {
-    return 1;
-  },
-} as unknown as RedisInstance;
+const OK_REDIS = createStubRedis({
+  eval: () => Promise.resolve(1),
+  zrem: () => Promise.resolve(1),
+});
+
+function headerText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
+
+function readRevokedAt(session: UserSession): Date | null {
+  return session.revokedAt;
+}
 
 let sessionSequence = 0;
 
@@ -102,7 +128,9 @@ function cookieHeaders(secret: string): Record<string, string> {
 function clearedCookie(response: {
   headers: Record<string, unknown>;
 }): boolean {
-  return /scrapy-session-local=;/.test(String(response.headers['set-cookie']));
+  return /scrapy-session-local=;/.test(
+    headerText(response.headers['set-cookie']),
+  );
 }
 
 test('renewal is throttled to five minutes and never exceeds the absolute deadline', async () => {
@@ -120,7 +148,7 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     headers: authHeaders(secret),
   });
   assert.equal(paused.statusCode, 200);
-  assert.deepEqual(paused.json(), {
+  assert.deepEqual(readJson(paused, RenewSchema), {
     id: session.id,
     lastActivityAt: NOW.toISOString(),
     idleExpiresAt: new Date(NOW.getTime() + 7 * DAY).toISOString(),
@@ -141,7 +169,7 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     headers: authHeaders(secret),
   });
   assert.equal(extended.statusCode, 200);
-  const body = extended.json();
+  const body = readJson(extended, RenewSchema);
   assert.equal(body.extended, true);
   assert.equal(body.lastActivityAt, clock.now.toISOString());
   assert.equal(
@@ -152,7 +180,7 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     body.nextRenewalAt,
     new Date(clock.now.getTime() + 5 * MINUTE).toISOString(),
   );
-  const cookies = String(extended.headers['set-cookie']);
+  const cookies = headerText(extended.headers['set-cookie']);
   assert.match(cookies, new RegExp(`scrapy-session-local=${secret}`));
   const expires = /Expires=([^;]+)/.exec(cookies)?.[1];
   assert.ok(expires);
@@ -169,7 +197,7 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     headers: authHeaders(secret),
   });
   assert.equal(throttled.statusCode, 200);
-  assert.equal(throttled.json().extended, false);
+  assert.equal(readJson(throttled, RenewSchema).extended, false);
   assert.equal(throttled.headers['set-cookie'], undefined);
 
   // The idle window is capped by the absolute deadline.
@@ -190,8 +218,9 @@ test('renewal is throttled to five minutes and never exceeds the absolute deadli
     headers: authHeaders(cappedSecret),
   });
   assert.equal(capped.statusCode, 200);
-  assert.equal(capped.json().extended, true);
-  assert.equal(capped.json().idleExpiresAt, absoluteExpiresAt.toISOString());
+  const cappedBody = readJson(capped, RenewSchema);
+  assert.equal(cappedBody.extended, true);
+  assert.equal(cappedBody.idleExpiresAt, absoluteExpiresAt.toISOString());
 
   await app.close();
 });
@@ -232,7 +261,7 @@ test('idle-expired, absolute-expired, revoked, and version-mismatched sessions a
       headers: cookieHeaders(secret),
     });
     assert.equal(response.statusCode, 401, label);
-    assert.equal(response.json().error.code, 'UNAUTHORIZED');
+    assert.equal(readError(response).error.code, 'UNAUTHORIZED');
     assert.equal(clearedCookie(response), true, label);
   }
 
@@ -262,15 +291,22 @@ test('logout revokes only the current session; logout-all bumps the version', as
   assert.equal(loggedOut.statusCode, 204);
   assert.equal(clearedCookie(loggedOut), true);
 
-  const firstSession = store.sessions.find(
-    (entry) => entry.digest === digestSessionSecret(first),
-  )!;
-  const secondSession = store.sessions.find(
-    (entry) => entry.digest === digestSessionSecret(second),
-  )!;
-  const otherSession = store.sessions.find(
-    (entry) => entry.digest === digestSessionSecret(untouched),
-  )!;
+  const firstSession = must(
+    store.sessions.find((entry) => entry.digest === digestSessionSecret(first)),
+    'expected first session',
+  );
+  const secondSession = must(
+    store.sessions.find(
+      (entry) => entry.digest === digestSessionSecret(second),
+    ),
+    'expected second session',
+  );
+  const otherSession = must(
+    store.sessions.find(
+      (entry) => entry.digest === digestSessionSecret(untouched),
+    ),
+    'expected other session',
+  );
   assert.equal(firstSession.session.revokedAt?.getTime(), NOW.getTime());
   assert.equal(firstSession.session.revocationReason, 'sign_out');
   assert.equal(secondSession.session.revokedAt, null);
@@ -292,7 +328,7 @@ test('logout revokes only the current session; logout-all bumps the version', as
   assert.equal(clearedCookie(loggedOutAll), true);
   assert.equal(user.securityVersion, 1);
   assert.equal(firstSession.session.revocationReason, 'sign_out');
-  const secondRevokedAt = secondSession.session.revokedAt as Date | null;
+  const secondRevokedAt = readRevokedAt(secondSession.session);
   assert.equal(secondRevokedAt?.getTime(), NOW.getTime());
   assert.equal(secondSession.session.revocationReason, 'sign_out_all');
   assert.equal(otherSession.session.revokedAt, null);
@@ -311,7 +347,10 @@ test('logout revokes only the current session; logout-all bumps the version', as
     headers: { origin: ORIGIN },
   });
   assert.equal(bootstrap.statusCode, 200);
-  const contextCookie = String(bootstrap.headers['set-cookie']).split(';')[0]!;
+  const contextCookie = must(
+    headerText(bootstrap.headers['set-cookie']).split(';')[0],
+    'expected context cookie',
+  );
   const signin = await app.inject({
     method: 'POST',
     url: '/v1/auth/signin',
@@ -319,13 +358,13 @@ test('logout revokes only the current session; logout-all bumps the version', as
       origin: ORIGIN,
       cookie: contextCookie,
       'content-type': 'application/json',
-      'x-csrf-token': bootstrap.json().token,
+      'x-csrf-token': readJson(bootstrap, CsrfSchema).token,
     },
     payload: { email: user.email, password: PASSWORD },
   });
   assert.equal(signin.statusCode, 200);
   const activeSecret = /scrapy-session-local=([A-Za-z0-9_-]{43})/.exec(
-    String(signin.headers['set-cookie']),
+    headerText(signin.headers['set-cookie']),
   )?.[1];
   assert.ok(activeSecret);
   const active = await app.inject({
@@ -334,7 +373,10 @@ test('logout revokes only the current session; logout-all bumps the version', as
     headers: cookieHeaders(activeSecret),
   });
   assert.equal(active.statusCode, 200);
-  assert.equal(active.json().session.id, store.sessions.at(-1)?.session.id);
+  assert.equal(
+    readJson(active, ActiveSessionSchema).session.id,
+    store.sessions.at(-1)?.session.id,
+  );
 
   await app.close();
 });
@@ -370,7 +412,7 @@ test('session list shows live owned sessions in activity order with a current fl
   });
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.deepEqual(response.json(), {
+  assert.deepEqual(readJsonObject(response), {
     sessions: [
       {
         id: currentSession.id,
@@ -429,7 +471,7 @@ test('revoke-one is owned, idempotent, and clears the cookie for the current ses
     headers: authHeaders(current),
   });
   assert.equal(unknown.statusCode, 404);
-  assert.equal(unknown.json().error.code, 'NOT_FOUND');
+  assert.equal(readError(unknown).error.code, 'NOT_FOUND');
 
   const foreign = await app.inject({
     method: 'DELETE',
@@ -451,7 +493,7 @@ test('revoke-one is owned, idempotent, and clears the cookie for the current ses
     headers: authHeaders(current),
   });
   assert.equal(malformed.statusCode, 400);
-  assert.equal(malformed.json().error.code, 'VALIDATION_ERROR');
+  assert.equal(readError(malformed).error.code, 'VALIDATION_ERROR');
 
   const self = await app.inject({
     method: 'DELETE',
