@@ -11,11 +11,12 @@ import { buildApp } from '../../src/app.ts';
 import { csrfProof } from '../../src/auth/csrf.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createServicePool } from '../../src/db/pool.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import { must } from '../helpers/assert.ts';
+import { createStubRedis } from '../helpers/store-stubs.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,11 +26,9 @@ const LOCAL_ORIGIN = 'http://localhost:5173';
 const PASSWORD = 'correct horse battery';
 const EMAIL_PREFIX = `mock-topup-flow-${process.pid}-`;
 
-const OK_REDIS = {
-  async eval() {
-    return 1;
-  },
-} as unknown as RedisInstance;
+const OK_REDIS = createStubRedis({
+  eval: () => Promise.resolve(1),
+});
 
 let servicePool: pg.Pool;
 let store: PgServiceStore;
@@ -109,7 +108,10 @@ function readSessionCookie(response: { headers: Record<string, unknown> }): {
   const match =
     /((?:__Host-)?scrapy-session(?:-local)?=([A-Za-z0-9_-]{43}))/.exec(raw);
   assert.ok(match, raw);
-  return { cookie: match[1]!, secret: match[2]! };
+  return {
+    cookie: must(match[1], 'expected cookie'),
+    secret: must(match[2], 'expected secret'),
+  };
 }
 
 async function signUpOverHttp(email: string): Promise<{
@@ -123,9 +125,10 @@ async function signUpOverHttp(email: string): Promise<{
     headers: { origin: LOCAL_ORIGIN },
   });
   assert.equal(csrfResponse.statusCode, 200);
-  const contextCookie = String(csrfResponse.headers['set-cookie']).split(
-    ';',
-  )[0]!;
+  const contextCookie = must(
+    String(csrfResponse.headers['set-cookie']).split(';')[0],
+    'expected context cookie',
+  );
   const contextToken = csrfResponse.json<{ token: string }>().token;
 
   const signupResponse = await app.inject({
@@ -191,23 +194,32 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     assert.equal(firstBody.new_balance, 10000);
     assert.ok(firstBody.transaction_id);
 
-    let balance = await servicePool.query(
+    let balance = await servicePool.query<{ balance: string }>(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId],
     );
     assert.equal(balance.rows.length, 1);
-    assert.equal(Number(balance.rows[0]!.balance), 10000);
+    assert.equal(
+      Number(must(balance.rows[0], 'expected balance row').balance),
+      10000,
+    );
 
-    let transactions = await servicePool.query(
+    let transactions = await servicePool.query<{
+      amount: string;
+      amount_cents: string | null;
+      reason: string;
+      reference_id: string | null;
+    }>(
       `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId],
     );
     assert.equal(transactions.rows.length, 1);
-    assert.equal(Number(transactions.rows[0]!.amount), 10000);
-    assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
-    assert.equal(transactions.rows[0]!.reason, 'mock_topup');
-    assert.equal(transactions.rows[0]!.reference_id, firstReferenceId);
+    const firstTx = must(transactions.rows[0], 'expected first transaction');
+    assert.equal(Number(firstTx.amount), 10000);
+    assert.equal(Number(firstTx.amount_cents), 1000);
+    assert.equal(firstTx.reason, 'mock_topup');
+    assert.equal(firstTx.reference_id, firstReferenceId);
 
     const duplicateTopUp = await postMockTopUp(session, {
       pack_id: 'pack_10usd',
@@ -227,13 +239,21 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     }>();
     assert.equal(conflictingBody.error.code, 'PAYMENT_REFERENCE_CONFLICT');
 
-    balance = await servicePool.query(
+    balance = await servicePool.query<{ balance: string }>(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId],
     );
-    assert.equal(Number(balance.rows[0]!.balance), 10000);
+    assert.equal(
+      Number(must(balance.rows[0], 'expected balance row').balance),
+      10000,
+    );
 
-    transactions = await servicePool.query(
+    transactions = await servicePool.query<{
+      amount: string;
+      amount_cents: string | null;
+      reason: string;
+      reference_id: string | null;
+    }>(
       `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId],
@@ -254,22 +274,31 @@ test('session signup → mock top-up updates balance, enforces idempotency, and 
     assert.equal(secondBody.added_credits, 55000);
     assert.equal(secondBody.new_balance, 65000);
 
-    balance = await servicePool.query(
+    balance = await servicePool.query<{ balance: string }>(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [session.userId],
     );
-    assert.equal(Number(balance.rows[0]!.balance), 65000);
+    assert.equal(
+      Number(must(balance.rows[0], 'expected balance row').balance),
+      65000,
+    );
 
-    transactions = await servicePool.query(
+    transactions = await servicePool.query<{
+      amount: string;
+      amount_cents: string | null;
+      reason: string;
+      reference_id: string | null;
+    }>(
       `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [session.userId],
     );
     assert.equal(transactions.rows.length, 2);
-    assert.equal(Number(transactions.rows[1]!.amount), 55000);
-    assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
-    assert.equal(transactions.rows[1]!.reason, 'mock_topup');
-    assert.equal(transactions.rows[1]!.reference_id, secondReferenceId);
+    const secondTx = must(transactions.rows[1], 'expected second transaction');
+    assert.equal(Number(secondTx.amount), 55000);
+    assert.equal(Number(secondTx.amount_cents), 5000);
+    assert.equal(secondTx.reason, 'mock_topup');
+    assert.equal(secondTx.reference_id, secondReferenceId);
   } finally {
     await servicePool.query('DELETE FROM users WHERE email LIKE $1', [
       `${EMAIL_PREFIX}%`,

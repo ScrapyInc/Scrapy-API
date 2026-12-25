@@ -12,13 +12,14 @@ import { hashPassword } from '../../src/auth/password.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { MeteringDeps } from '../../src/http/metering-middleware.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { must } from '../helpers/assert.ts';
+import { createStubRedis, type TestAppRedis } from '../helpers/store-stubs.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,30 +34,24 @@ let userId: string;
 
 function fakeCatalog(): CatalogStore {
   const reader: CatalogReader = {
-    async findBySku() {
-      return [];
-    },
-    async findNameCandidates() {
-      return [];
-    },
+    findBySku: () => Promise.resolve([]),
+    findNameCandidates: () => Promise.resolve([]),
   };
   return {
-    async withSnapshot<T>(
-      fn: (snapshot: CatalogReader) => Promise<T>,
-    ): Promise<T> {
+    withSnapshot<T>(fn: (snapshot: CatalogReader) => Promise<T>): Promise<T> {
       return fn(reader);
     },
   };
 }
 
-function fakeRedis(): RedisInstance {
+function fakeRedis(): TestAppRedis {
   const values = new Map<string, number>();
-  const pipeline = () => {
+  const pipeline = (): ReturnType<TestAppRedis['pipeline']> => {
     const commands: Array<{
       cmd: 'incr' | 'decr' | 'get' | 'expire';
       key: string;
     }> = [];
-    const p = {
+    const p: ReturnType<TestAppRedis['pipeline']> = {
       incr(key: string) {
         commands.push({ cmd: 'incr', key });
         return p;
@@ -73,7 +68,7 @@ function fakeRedis(): RedisInstance {
         commands.push({ cmd: 'expire', key });
         return p;
       },
-      async exec() {
+      exec() {
         const results: Array<[null, number | string | null]> = [];
         for (const command of commands) {
           if (command.cmd === 'incr') {
@@ -91,12 +86,12 @@ function fakeRedis(): RedisInstance {
           }
         }
         commands.length = 0;
-        return results;
+        return Promise.resolve(results);
       },
     };
     return p;
   };
-  return { pipeline } as unknown as RedisInstance;
+  return createStubRedis({ pipeline });
 }
 
 before(async () => {
@@ -177,7 +172,7 @@ before(async () => {
   const config: AppConfig = createTestConfig({
     databaseUrl: catalogUrl,
     serviceDatabaseUrl: productionServiceUrl,
-    apiKeyPepper: process.env.API_KEY_PEPPER!,
+    apiKeyPepper: must(process.env.API_KEY_PEPPER, 'API_KEY_PEPPER required'),
     sandboxPayments: { enabled: true, serviceDatabaseUrl: sandboxUrl },
   });
 
@@ -250,13 +245,21 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
   assert.equal(retry.statusCode, 200);
   assert.equal(retry.headers['x-credits-remaining'], '9999');
 
-  const balance = await sandboxPool.query(
+  const balance = await sandboxPool.query<{ balance: string }>(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(Number(balance.rows[0]?.balance), 9999);
+  assert.equal(
+    Number(must(balance.rows[0], 'expected balance row').balance),
+    9999,
+  );
 
-  const ledger = await sandboxPool.query(
+  const ledger = await sandboxPool.query<{
+    amount: string;
+    amount_cents: string | null;
+    reason: string;
+    reference_id: string | null;
+  }>(
     `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId],
@@ -265,7 +268,7 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
     amount: Number(row.amount),
     amountCents: row.amount_cents === null ? null : Number(row.amount_cents),
     reason: row.reason,
-    referenceId: row.reference_id as string | null,
+    referenceId: row.reference_id,
   }));
   assert.equal(entries.length, 2);
   assert.deepEqual(entries[0], {
@@ -274,11 +277,12 @@ test('out of quota and credits → mock top-up → retry succeeds in the sandbox
     reason: 'x402_topup',
     referenceId: `mock:${referenceId}`,
   });
-  assert.equal(entries[1]?.amount, -1);
-  assert.equal(entries[1]?.amountCents, null);
-  assert.equal(entries[1]?.reason, 'api_call');
+  const debitEntry = must(entries[1], 'expected debit entry');
+  assert.equal(debitEntry.amount, -1);
+  assert.equal(debitEntry.amountCents, null);
+  assert.equal(debitEntry.reason, 'api_call');
   assert.match(
-    entries[1]?.referenceId ?? '',
+    debitEntry.referenceId ?? '',
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
 });
