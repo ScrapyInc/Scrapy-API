@@ -321,7 +321,7 @@ test('cancel and resume reconcile Paddle state, retain paid caps, and leave prep
 
   const duplicateCancel = await app.inject({
     method: 'POST',
-    url: `$route/cancel`,
+    url: `${route}/cancel`,
     headers: csrfHeaders,
   });
   assert.equal(duplicateCancel.statusCode, 409);
