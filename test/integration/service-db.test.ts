@@ -15,6 +15,7 @@ import { PgServiceStore } from '../../src/db/service/store.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -94,7 +95,7 @@ test('PgServiceStore creates and finds a user', async () => {
     reader.findUserByEmail('test@example.com'),
   );
   assert.ok(found);
-  assert.equal(found?.email, 'test@example.com');
+  assert.equal(found.email, 'test@example.com');
 });
 
 test('PgServiceStore creates and finds an API key', async () => {
@@ -119,13 +120,13 @@ test('PgServiceStore creates and finds an API key', async () => {
     reader.findApiKeyByKeyId('key123'),
   );
   assert.ok(found);
-  assert.equal(found?.keyId, 'key123');
+  assert.equal(found.keyId, 'key123');
 
   const userKeys = await store.withSnapshot(async (reader) =>
     reader.findApiKeysByUserId(user.id),
   );
   assert.equal(userKeys.length, 1);
-  assert.equal(userKeys[0]!.keyId, 'key123');
+  assert.equal(must(userKeys[0], 'expected first user key').keyId, 'key123');
 });
 
 test('PgServiceStore revokes and rotates only the owning user, and rolls a failed rotation back', async () => {
@@ -175,11 +176,14 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
       }),
     (error: unknown) => error instanceof HttpError && error.statusCode === 503,
   );
-  const afterFailure = await store.withSnapshot(async (reader) =>
-    reader.findApiKeyByKeyId(original.keyId),
+  const afterFailure = must(
+    await store.withSnapshot(async (reader) =>
+      reader.findApiKeyByKeyId(original.keyId),
+    ),
+    'expected original api key',
   );
-  assert.equal(afterFailure?.isActive, true);
-  assert.equal(afterFailure?.revokedAt, null);
+  assert.equal(afterFailure.isActive, true);
+  assert.equal(afterFailure.revokedAt, null);
 
   const rotated = await store.rotateOwnedApiKey(
     owner.id,
@@ -192,17 +196,18 @@ test('PgServiceStore revokes and rotates only the owning user, and rolls a faile
     }),
   );
   assert.equal(rotated.outcome, 'rotated');
-  if (rotated.outcome === 'rotated') {
-    assert.equal(rotated.key.keyType, 'live');
-    assert.equal(rotated.key.expiresAt?.toISOString(), expiresAt.toISOString());
-    assert.equal(rotated.key.userId, owner.id);
-    assert.equal(rotated.key.isActive, true);
-  }
-  const retired = await store.withSnapshot(async (reader) =>
-    reader.findApiKeyByKeyId(original.keyId),
+  assert.equal(rotated.key.keyType, 'live');
+  assert.equal(rotated.key.expiresAt?.toISOString(), expiresAt.toISOString());
+  assert.equal(rotated.key.userId, owner.id);
+  assert.equal(rotated.key.isActive, true);
+  const retired = must(
+    await store.withSnapshot(async (reader) =>
+      reader.findApiKeyByKeyId(original.keyId),
+    ),
+    'expected retired api key',
   );
-  assert.equal(retired?.isActive, false);
-  assert.ok(retired?.revokedAt);
+  assert.equal(retired.isActive, false);
+  assert.ok(retired.revokedAt);
   const matchingExpiries = await servicePool.query(
     'SELECT id FROM api_keys WHERE user_id = $1 AND expires_at = $2',
     [owner.id, storedExpiry],
@@ -248,7 +253,7 @@ test('cleanup deletes expired auth rows and keeps live ones', async () => {
 
   await cleanupExpiredAuthRows(servicePool, now);
 
-  const sessions = await servicePool.query(
+  const sessions = await servicePool.query<{ secret_digest: string }>(
     'SELECT secret_digest FROM user_sessions WHERE user_id = $1',
     [user.id],
   );
@@ -256,7 +261,7 @@ test('cleanup deletes expired auth rows and keeps live ones', async () => {
     sessions.rows.map((row) => row.secret_digest),
     [liveSession],
   );
-  const contexts = await servicePool.query(
+  const contexts = await servicePool.query<{ secret_digest: string }>(
     'SELECT secret_digest FROM pre_auth_contexts WHERE secret_digest = ANY($1) ORDER BY secret_digest',
     [[expiredContext, liveContext]],
   );
@@ -282,8 +287,8 @@ test('PgServiceStore revokes an API key', async () => {
     reader.findApiKeyByKeyId('key456'),
   );
   assert.ok(found);
-  assert.equal(found?.isActive, false);
-  assert.ok(found?.revokedAt);
+  assert.equal(found.isActive, false);
+  assert.ok(found.revokedAt);
 });
 
 test('PgServiceStore manages credit transactions and balance', async () => {
@@ -294,7 +299,7 @@ test('PgServiceStore manages credit transactions and balance', async () => {
   let balance = await store.withSnapshot(async (reader) =>
     reader.findCreditBalanceByUserId(user.id),
   );
-  assert.ok(balance === null || Number(balance?.balance ?? 0) === 0);
+  assert.ok(balance === null || balance.balance === 0);
 
   // Add credits (top-up)
   await store.createCreditTransaction(user.id, 1000, 'topup', 'payment_123');
@@ -304,7 +309,7 @@ test('PgServiceStore manages credit transactions and balance', async () => {
     reader.findCreditBalanceByUserId(user.id),
   );
   assert.ok(balance);
-  assert.equal(Number(balance.balance), 1000);
+  assert.equal(balance.balance, 1000);
 
   // Deduct credits (api call)
   await store.createCreditTransaction(user.id, -1, 'api_call', 'key123');
@@ -314,19 +319,21 @@ test('PgServiceStore manages credit transactions and balance', async () => {
     reader.findCreditBalanceByUserId(user.id),
   );
   assert.ok(balance);
-  assert.equal(Number(balance.balance), 999);
+  assert.equal(balance.balance, 999);
 
   // Check transaction history
   const transactions = await store.withSnapshot(async (reader) =>
     reader.findCreditTransactionsByUserId(user.id, 10),
   );
   assert.equal(transactions.length, 2);
-  assert.equal(transactions[0]!.amount, -1);
-  assert.equal(transactions[0]!.amountCents, null);
-  assert.equal(transactions[0]!.reason, 'api_call');
-  assert.equal(transactions[1]!.amount, 1000);
-  assert.equal(transactions[1]!.amountCents, null);
-  assert.equal(transactions[1]!.reason, 'topup');
+  const firstTx = must(transactions[0], 'expected first transaction');
+  const secondTx = must(transactions[1], 'expected second transaction');
+  assert.equal(firstTx.amount, -1);
+  assert.equal(firstTx.amountCents, null);
+  assert.equal(firstTx.reason, 'api_call');
+  assert.equal(secondTx.amount, 1000);
+  assert.equal(secondTx.amountCents, null);
+  assert.equal(secondTx.reason, 'topup');
 });
 
 test('service schema adds nullable credit_transactions.amount_cents on both fresh and retained databases', async () => {
@@ -410,7 +417,7 @@ test('service schema adds nullable credit_transactions.amount_cents on both fres
     const userRow = await retainedPool.query<{ id: string }>(
       `INSERT INTO users (email) VALUES ('retained@example.com') RETURNING id`,
     );
-    const userId = userRow.rows[0]!.id;
+    const userId = must(userRow.rows[0], 'expected inserted user id').id;
     await retainedPool.query(
       `INSERT INTO credit_balances (user_id, balance) VALUES ($1, 10000)`,
       [userId],
@@ -455,12 +462,14 @@ test('service schema adds nullable credit_transactions.amount_cents on both fres
       reader.findCreditTransactionsByUser(userId, 10, 0),
     );
     assert.equal(history.length, 2);
-    assert.equal(history[0]!.referenceId, 'pack_50usd:migrated');
-    assert.equal(history[0]!.amount, 55000);
-    assert.equal(history[0]!.amountCents, 5000);
-    assert.equal(history[1]!.referenceId, 'legacy-topup-1');
-    assert.equal(history[1]!.amount, 10000);
-    assert.equal(history[1]!.amountCents, null);
+    const firstHistory = must(history[0], 'expected first history row');
+    const secondHistory = must(history[1], 'expected second history row');
+    assert.equal(firstHistory.referenceId, 'pack_50usd:migrated');
+    assert.equal(firstHistory.amount, 55000);
+    assert.equal(firstHistory.amountCents, 5000);
+    assert.equal(secondHistory.referenceId, 'legacy-topup-1');
+    assert.equal(secondHistory.amount, 10000);
+    assert.equal(secondHistory.amountCents, null);
   } finally {
     await retainedPool.end();
     await adminPool.query(`DROP DATABASE IF EXISTS ${retainedDbName}`);
@@ -474,18 +483,18 @@ test('PgServiceStore finds tier by id', async () => {
     reader.findTierById('free'),
   );
   assert.ok(tier);
-  assert.equal(tier?.id, 'free');
-  assert.equal(tier?.name, 'Free');
-  assert.equal(tier?.dailySearchCap, 100);
-  assert.equal(tier?.monthlySearchCap, null);
-  assert.equal(tier?.creditPerSearch, 1);
+  assert.equal(tier.id, 'free');
+  assert.equal(tier.name, 'Free');
+  assert.equal(tier.dailySearchCap, 100);
+  assert.equal(tier.monthlySearchCap, null);
+  assert.equal(tier.creditPerSearch, 1);
 
   const proTier = await store.withSnapshot(async (reader) =>
     reader.findTierById('paid_pro'),
   );
   assert.ok(proTier);
-  assert.equal(proTier?.dailySearchCap, null);
-  assert.equal(proTier?.monthlySearchCap, null);
+  assert.equal(proTier.dailySearchCap, null);
+  assert.equal(proTier.monthlySearchCap, null);
 });
 
 test('health check validates service database connection', async () => {
@@ -499,13 +508,7 @@ test('health check validates service database connection', async () => {
 });
 
 test('Redis connection validation works', async () => {
-  // Test with a mock Redis client that simulates success
-  const mockRedis = {
-    ping: async () => 'PONG',
-    quit: () => Promise.resolve(),
-    on: () => undefined,
-    options: { lazyConnect: true },
-  } as unknown as ReturnType<typeof createRedisClient>;
+  const mockRedis = { ping: () => Promise.resolve('PONG') };
 
   const result = await validateRedisConnection(mockRedis);
   assert.equal(result, true);
@@ -513,13 +516,8 @@ test('Redis connection validation works', async () => {
 
 test('Redis connection validation fails for unavailable Redis', async () => {
   const mockRedis = {
-    ping: async () => {
-      throw new Error('Connection refused');
-    },
-    quit: () => Promise.resolve(),
-    on: () => undefined,
-    options: { lazyConnect: true },
-  } as unknown as ReturnType<typeof createRedisClient>;
+    ping: () => Promise.reject(new Error('Connection refused')),
+  };
 
   const result = await validateRedisConnection(mockRedis);
   assert.equal(result, false);

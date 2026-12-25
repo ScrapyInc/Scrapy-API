@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import type { SessionService } from '../../auth/session.ts';
 import { clearSessionCookie } from '../../auth/session-http.ts';
@@ -13,8 +14,7 @@ import {
 import { appendSetCookie } from '../../http/set-cookie.ts';
 import { toSessionInfo } from './session-view.ts';
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SessionIdParamsSchema = z.looseObject({ id: z.string().optional() });
 
 export interface SessionsRouteDeps {
   config: AuthConfig;
@@ -51,15 +51,22 @@ export function registerSessionsRoute(
     {
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {
       setNoStore(reply);
       const auth = requireRequestAuth(request);
-      const params = request.params as { id?: string };
-      const id = typeof params.id === 'string' ? params.id : '';
-      if (!UUID_PATTERN.test(id)) {
+      const parsedParams = SessionIdParamsSchema.safeParse(request.params);
+      const id = parsedParams.success ? (parsedParams.data.id ?? '') : '';
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          id,
+        )
+      ) {
         throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid session id', [
           { path: 'id' },
         ]);

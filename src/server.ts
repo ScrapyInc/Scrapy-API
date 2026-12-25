@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
 import { buildApp } from './app.ts';
 import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildSearchTraceConfigSnapshot, loadConfig } from './config.ts';
@@ -95,7 +96,9 @@ export async function start(
         rerankCap: config.rerankLenCap,
         resultLimit: config.rerankResultLimit,
         rerank: createCohereReranker(config.reranker),
-        onTiming: (event) => logger.debug('search timing', { ...event }),
+        onTiming: (event) => {
+          logger.debug('search timing', { ...event });
+        },
         searchVectors:
           semanticSearch && embedQuery
             ? createSemanticSearch(
@@ -163,12 +166,16 @@ export async function start(
     await redisClient.quit();
     await factory.shutdown();
   };
-  process.once('SIGTERM', () => {
-    void shutdown();
-  });
-  process.once('SIGINT', () => {
-    void shutdown();
-  });
+  const handleSignal = (): void => {
+    shutdown().catch((error: unknown) => {
+      const message =
+        error instanceof Error ? error.message : 'Shutdown failed';
+      process.stderr.write(`${message}\n`);
+      process.exitCode = 1;
+    });
+  };
+  process.once('SIGTERM', handleSignal);
+  process.once('SIGINT', handleSignal);
   await app.listen({ port: config.port, host: config.host });
   logger.info('listening', { port: config.port });
 }
@@ -211,6 +218,12 @@ async function validateStartupDependencies(
   }
 }
 
+const DbErrorSchema = z.looseObject({
+  code: z.string().optional(),
+  name: z.string().optional(),
+  message: z.string().optional(),
+});
+
 async function checkDatabase(logger: Logger, pool: Pool): Promise<boolean> {
   let client: PoolClient | undefined;
   try {
@@ -218,7 +231,8 @@ async function checkDatabase(logger: Logger, pool: Pool): Promise<boolean> {
     await client.query('SELECT 1');
     return true;
   } catch (error) {
-    const details = error as { code?: string; name?: string; message?: string };
+    const parsed = DbErrorSchema.safeParse(error);
+    const details = parsed.success ? parsed.data : {};
     logger.warn('Database check failed', {
       code: details.code,
       name: details.name,

@@ -11,6 +11,7 @@ import {
   emptyStageOutputs,
   type SearchTraceRecord,
 } from '../../src/search/trace-types.ts';
+import { must } from '../helpers/assert.ts';
 
 function makeTrace(requestId: string): SearchTraceRecord {
   return {
@@ -67,23 +68,26 @@ function makeLogger() {
 test('record returns synchronously and inserts all 17 columns with parameterized JSONB', async () => {
   const calls: Array<{ sql: string; values: readonly unknown[] }> = [];
   const pool: SearchTracePool = {
-    async query(sql, values = []) {
+    query: (sql, values = []) => {
       calls.push({ sql, values });
+      return Promise.resolve();
     },
   };
   const { logger, transport } = makeLogger();
   const sink = createPgSearchTraceSink(pool, logger);
   const trace = makeTrace('00000000-0000-4000-8000-000000000001');
 
-  const returnValue: unknown = sink.record(trace);
+  const invoke = (fn: () => unknown): unknown => fn();
+  const returnValue = invoke(sink.record.bind(sink, trace));
   assert.equal(returnValue, undefined);
   await sink.drain();
 
   assert.equal(calls.length, 1);
-  assert.match(calls[0]!.sql, /INSERT INTO public\.search_traces/);
-  assert.match(calls[0]!.sql, /ON CONFLICT \(request_id\) DO NOTHING/);
-  assert.equal(calls[0]!.values.length, 17);
-  assert.deepEqual(calls[0]!.values, [
+  const call = must(calls[0], 'expected insert call');
+  assert.match(call.sql, /INSERT INTO public\.search_traces/);
+  assert.match(call.sql, /ON CONFLICT \(request_id\) DO NOTHING/);
+  assert.equal(call.values.length, 17);
+  assert.deepEqual(call.values, [
     trace.requestId,
     trace.createdAt,
     trace.source,
@@ -111,10 +115,10 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
     query() {
       attempt += 1;
       if (attempt === 1) {
-        const failure = new Error(
-          'postgresql://user:super-secret@db.example/evals failed',
+        const failure = Object.assign(
+          new Error('postgresql://user:super-secret@db.example/evals failed'),
+          { code: 'ECONNREFUSED' },
         );
-        (failure as { code?: string }).code = 'ECONNREFUSED';
         return Promise.reject(failure);
       }
       throw new Error(
@@ -130,14 +134,13 @@ test('rejected and synchronously throwing queries are isolated and log sanitized
   await sink.drain();
 
   assert.equal(transport.records.length, 2);
-  assert.equal(transport.records[0]?.level, 'warn');
-  assert.equal(transport.records[0]?.message, 'search trace write failed');
-  assert.equal(
-    transport.records[0]?.meta.requestId,
-    '00000000-0000-4000-8000-000000000002',
-  );
-  assert.equal(transport.records[0]?.meta.code, 'ECONNREFUSED');
-  assert.equal(transport.records[1]?.meta.code, 'UNKNOWN');
+  const first = must(transport.records[0], 'record 0');
+  const second = must(transport.records[1], 'record 1');
+  assert.equal(first.level, 'warn');
+  assert.equal(first.message, 'search trace write failed');
+  assert.equal(first.meta.requestId, '00000000-0000-4000-8000-000000000002');
+  assert.equal(first.meta.code, 'ECONNREFUSED');
+  assert.equal(second.meta.code, 'UNKNOWN');
 
   const serialized = JSON.stringify(transport.records);
   assert.equal(serialized.includes('super-secret'), false);
@@ -173,11 +176,13 @@ test('backpressure cap drops excess traces with throttled warnings and recovers 
   sink.record(makeTrace('req-5'));
 
   assert.equal(transport.records.length, 2);
-  assert.equal(transport.records[0]?.meta.reason, 'backpressure');
-  assert.equal(transport.records[0]?.meta.requestId, 'req-3');
-  assert.equal(transport.records[0]?.meta.droppedCount, 1);
-  assert.equal(transport.records[1]?.meta.requestId, 'req-5');
-  assert.equal(transport.records[1]?.meta.droppedCount, 2);
+  const first = must(transport.records[0], 'record 0');
+  const second = must(transport.records[1], 'record 1');
+  assert.equal(first.meta.reason, 'backpressure');
+  assert.equal(first.meta.requestId, 'req-3');
+  assert.equal(first.meta.droppedCount, 1);
+  assert.equal(second.meta.requestId, 'req-5');
+  assert.equal(second.meta.droppedCount, 2);
 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(executed, 2);
@@ -220,30 +225,32 @@ test('drain returns immediately when idle and stops waiting after timeoutMs for 
 });
 
 test('pool error events are handled with a sanitized warn log', () => {
-  let listener: ((error: unknown) => void) | undefined;
+  const captured: { listener: ((error: unknown) => void) | undefined } = {
+    listener: undefined,
+  };
   const pool: SearchTracePool = {
     query() {
       return Promise.resolve();
     },
-    on(event, fn) {
-      if (event === 'error') {
-        listener = fn;
-      }
+    on(_event, fn) {
+      captured.listener = fn;
     },
   };
   const { logger, transport } = makeLogger();
   createPgSearchTraceSink(pool, logger);
 
+  const listener = captured.listener;
   assert.ok(listener);
-  const error = new Error(
-    'connection terminated postgresql://u:secret@db.example/evals',
+  const error = Object.assign(
+    new Error('connection terminated postgresql://u:secret@db.example/evals'),
+    { code: '57P01' },
   );
-  (error as { code?: string }).code = '57P01';
   listener(error);
 
   assert.equal(transport.records.length, 1);
-  assert.equal(transport.records[0]?.level, 'warn');
-  assert.equal(transport.records[0]?.message, 'search trace pool error');
-  assert.equal(transport.records[0]?.meta.code, '57P01');
+  const record = must(transport.records[0], 'expected warn log');
+  assert.equal(record.level, 'warn');
+  assert.equal(record.message, 'search trace pool error');
+  assert.equal(record.meta.code, '57P01');
   assert.equal(JSON.stringify(transport.records).includes('secret'), false);
 });

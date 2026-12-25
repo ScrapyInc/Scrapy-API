@@ -27,6 +27,7 @@ import type {
   ResolvedSession,
   RotateOwnedApiKeyOptions,
   RotateOwnedApiKeyResult,
+  ServiceReader,
   ServiceStore,
   SessionRevocationReason,
   SessionRevokeResult,
@@ -40,7 +41,10 @@ import type {
   User,
   UserSession,
 } from '../../../src/db/service/types.ts';
-import { HttpError } from '../../../src/http/errors.ts';
+import {
+  createStubServiceReader,
+  createStubServiceStore,
+} from '../../helpers/store-stubs.ts';
 
 export function makeUser(overrides: Partial<User> = {}): User {
   const now = new Date('2026-12-09T10:00:00.000Z');
@@ -149,42 +153,47 @@ export class FakeAuthStore {
     return session;
   }
 
-  async createPreAuthContext(
-    secretDigest: string,
-    expiresAt: Date,
-  ): Promise<void> {
+  createPreAuthContext(secretDigest: string, expiresAt: Date): Promise<void> {
     this.contexts.set(secretDigest, expiresAt);
+    return Promise.resolve();
   }
 
-  async findPreAuthContext(
+  findPreAuthContext(
     secretDigest: string,
     now: Date,
   ): Promise<PreAuthContext | null> {
     const expiresAt = this.contexts.get(secretDigest);
-    return expiresAt !== undefined && expiresAt > now
-      ? { secretDigest, expiresAt }
-      : null;
+    return Promise.resolve(
+      expiresAt !== undefined && expiresAt > now
+        ? { secretDigest, expiresAt }
+        : null,
+    );
   }
 
-  async findPreAuthContextRecord(
+  findPreAuthContextRecord(
     secretDigest: string,
   ): Promise<PreAuthContext | null> {
     const expiresAt = this.contexts.get(secretDigest);
-    return expiresAt !== undefined ? { secretDigest, expiresAt } : null;
+    return Promise.resolve(
+      expiresAt !== undefined ? { secretDigest, expiresAt } : null,
+    );
   }
 
   async consumePreAuthContext(
     secretDigest: string,
     now: Date,
   ): Promise<boolean> {
-    if ((await this.findPreAuthContext(secretDigest, now)) === null)
+    if ((await this.findPreAuthContext(secretDigest, now)) === null) {
       return false;
+    }
     this.contexts.delete(secretDigest);
     return true;
   }
 
-  async hasGoogleIdentity(userId: string): Promise<boolean> {
-    return this.googleLinked.has(userId) || this.googleIdentities.has(userId);
+  hasGoogleIdentity(userId: string): Promise<boolean> {
+    return Promise.resolve(
+      this.googleLinked.has(userId) || this.googleIdentities.has(userId),
+    );
   }
 
   addGoogleIdentity(userId: string, subject: string): void {
@@ -195,56 +204,67 @@ export class FakeAuthStore {
     });
   }
 
-  async createGoogleAttempt(
+  createGoogleAttempt(
     input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
     if (input.binding.kind === 'sign_in') {
-      const ctxExpiry = this.contexts.get(input.binding.contextDigest);
-      if (ctxExpiry === undefined || ctxExpiry <= input.now) {
-        return { outcome: 'context_invalid' };
-      }
-      let active = 0;
-      for (const attempt of this.googleAttempts.values()) {
-        if (
-          attempt.contextDigest === input.binding.contextDigest &&
-          attempt.expiresAt > input.now
-        ) {
-          active += 1;
-        }
-      }
-      if (active >= 3) {
-        return { outcome: 'limit_exceeded' };
-      }
-      const expiresAt = new Date(
-        Math.min(input.expiresAt.getTime(), ctxExpiry.getTime()),
+      return Promise.resolve(
+        this.createSignInGoogleAttempt(input, input.binding.contextDigest),
       );
-      this.googleAttempts.set(input.stateDigest, {
-        stateDigest: input.stateDigest,
-        contextDigest: input.binding.contextDigest,
-        sessionId: null,
-        linkRevision: null,
-        nonce: input.nonce,
-        encryptedVerifier: input.encryptedVerifier,
-        completionDigest: null,
-        completionProof: null,
-        expiresAt,
-      });
-      return { outcome: 'created', expiresAt };
     }
+    return Promise.resolve(this.createLinkGoogleAttempt(input, input.binding));
+  }
 
-    const link = input.binding;
+  private createSignInGoogleAttempt(
+    input: CreateGoogleAttemptInput,
+    contextDigest: string,
+  ): CreateGoogleAttemptOutcome {
+    const ctxExpiry = this.contexts.get(contextDigest);
+    if (ctxExpiry === undefined || ctxExpiry <= input.now) {
+      return { outcome: 'context_invalid' };
+    }
+    let active = 0;
+    for (const attempt of this.googleAttempts.values()) {
+      if (
+        attempt.contextDigest === contextDigest &&
+        attempt.expiresAt > input.now
+      ) {
+        active += 1;
+      }
+    }
+    if (active >= 3) {
+      return { outcome: 'limit_exceeded' };
+    }
+    const expiresAt = new Date(
+      Math.min(input.expiresAt.getTime(), ctxExpiry.getTime()),
+    );
+    this.googleAttempts.set(input.stateDigest, {
+      stateDigest: input.stateDigest,
+      contextDigest,
+      sessionId: null,
+      linkRevision: null,
+      nonce: input.nonce,
+      encryptedVerifier: input.encryptedVerifier,
+      completionDigest: null,
+      completionProof: null,
+      expiresAt,
+    });
+    return { outcome: 'created', expiresAt };
+  }
+
+  private createLinkGoogleAttempt(
+    input: CreateGoogleAttemptInput,
+    link: Extract<CreateGoogleAttemptInput['binding'], { kind: 'link' }>,
+  ): CreateGoogleAttemptOutcome {
     const user = this.users.find((candidate) => candidate.id === link.userId);
     if (user === undefined || user.securityVersion !== link.securityVersion) {
       return { outcome: 'session_invalid' };
     }
-    const sessionEntry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === link.sessionId &&
-        candidate.session.userId === link.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion,
+    const sessionEntry = this.findLiveSessionEntry(
+      link.sessionId,
+      link.userId,
+      input.now,
+      user.securityVersion,
     );
     if (sessionEntry === undefined) {
       return { outcome: 'session_invalid' };
@@ -285,14 +305,14 @@ export class FakeAuthStore {
     return { outcome: 'created', expiresAt };
   }
 
-  async claimGoogleAttempt(
+  claimGoogleAttempt(
     input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
     const attempt = this.googleAttempts.get(input.stateDigest);
     if (input.binding.kind === 'sign_in') {
       const ctxExpiry = this.contexts.get(input.binding.contextDigest);
       if (ctxExpiry === undefined || ctxExpiry <= input.now) {
-        return { outcome: 'invalid' };
+        return Promise.resolve({ outcome: 'invalid' });
       }
       if (
         attempt === undefined ||
@@ -301,37 +321,34 @@ export class FakeAuthStore {
         attempt.nonce === null ||
         attempt.encryptedVerifier === null
       ) {
-        return { outcome: 'invalid' };
+        return Promise.resolve({ outcome: 'invalid' });
       }
       const nonce = attempt.nonce;
       const encryptedVerifier = attempt.encryptedVerifier;
       attempt.nonce = null;
       attempt.encryptedVerifier = null;
-      return {
+      return Promise.resolve({
         outcome: 'claimed',
         nonce,
         encryptedVerifier,
         linkRevision: null,
         expiresAt: attempt.expiresAt,
-      };
+      });
     }
 
     const link = input.binding;
     const user = this.users.find((candidate) => candidate.id === link.userId);
     if (user === undefined) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
-    const sessionEntry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === link.sessionId &&
-        candidate.session.userId === link.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion,
+    const sessionEntry = this.findLiveSessionEntry(
+      link.sessionId,
+      link.userId,
+      input.now,
+      user.securityVersion,
     );
     if (sessionEntry === undefined) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
     if (
       attempt === undefined ||
@@ -341,25 +358,25 @@ export class FakeAuthStore {
       attempt.encryptedVerifier === null ||
       attempt.linkRevision === null
     ) {
-      return { outcome: 'invalid' };
+      return Promise.resolve({ outcome: 'invalid' });
     }
     if (attempt.linkRevision !== user.googleLinkRevision) {
-      return { outcome: 'revision_changed' };
+      return Promise.resolve({ outcome: 'revision_changed' });
     }
     const nonce = attempt.nonce;
     const encryptedVerifier = attempt.encryptedVerifier;
     attempt.nonce = null;
     attempt.encryptedVerifier = null;
-    return {
+    return Promise.resolve({
       outcome: 'claimed',
       nonce,
       encryptedVerifier,
       linkRevision: attempt.linkRevision,
       expiresAt: attempt.expiresAt,
-    };
+    });
   }
 
-  async publishGoogleCompletion(
+  publishGoogleCompletion(
     input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
     const attempt = this.googleAttempts.get(input.stateDigest);
@@ -370,16 +387,13 @@ export class FakeAuthStore {
       attempt.encryptedVerifier !== null ||
       attempt.completionDigest !== null
     ) {
-      return { outcome: 'invalid' };
+      return Promise.resolve({ outcome: 'invalid' });
     }
 
     let observedLink: GoogleCompletionProof['observedLink'] = null;
     if (input.observeLink) {
       for (const [userId, identity] of this.googleIdentities.entries()) {
-        if (
-          identity.issuer === input.identity.issuer &&
-          identity.subject === input.identity.subject
-        ) {
+        if (identity.subject === input.identity.subject) {
           const owner = this.users.find((candidate) => candidate.id === userId);
           if (owner !== undefined) {
             observedLink = { userId, revision: owner.googleLinkRevision };
@@ -397,23 +411,20 @@ export class FakeAuthStore {
         input.completionExpiresAt.getTime(),
       ),
     );
-    return { outcome: 'published', expiresAt: attempt.expiresAt };
+    return Promise.resolve({
+      outcome: 'published',
+      expiresAt: attempt.expiresAt,
+    });
   }
 
-  async consumeGoogleCompletion(
+  consumeGoogleCompletion(
     input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
-    let found: FakeGoogleAttempt | undefined;
-    for (const attempt of this.googleAttempts.values()) {
-      if (attempt.completionDigest === input.completionDigest) {
-        found = attempt;
-        break;
-      }
-    }
+    const found = this.findAttemptByCompletionDigest(input.completionDigest);
     if (input.binding.kind === 'sign_in') {
       const ctxExpiry = this.contexts.get(input.binding.contextDigest);
       if (ctxExpiry === undefined || ctxExpiry <= input.now) {
-        return { outcome: 'invalid' };
+        return Promise.resolve({ outcome: 'invalid' });
       }
       if (
         found === undefined ||
@@ -421,28 +432,28 @@ export class FakeAuthStore {
         found.expiresAt <= input.now ||
         found.completionProof === null
       ) {
-        return { outcome: 'invalid' };
+        return Promise.resolve({ outcome: 'invalid' });
       }
       this.googleAttempts.delete(found.stateDigest);
-      return { outcome: 'consumed', proof: found.completionProof };
+      return Promise.resolve({
+        outcome: 'consumed',
+        proof: found.completionProof,
+      });
     }
 
     const link = input.binding;
     const user = this.users.find((candidate) => candidate.id === link.userId);
     if (user === undefined || user.securityVersion !== link.securityVersion) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
-    const sessionEntry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === link.sessionId &&
-        candidate.session.userId === link.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion,
+    const sessionEntry = this.findLiveSessionEntry(
+      link.sessionId,
+      link.userId,
+      input.now,
+      user.securityVersion,
     );
     if (sessionEntry === undefined) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
     if (
       found === undefined ||
@@ -450,103 +461,57 @@ export class FakeAuthStore {
       found.expiresAt <= input.now ||
       found.completionProof === null
     ) {
-      return { outcome: 'invalid' };
+      return Promise.resolve({ outcome: 'invalid' });
     }
     if (
       found.linkRevision !== link.linkRevision ||
       user.googleLinkRevision !== link.linkRevision
     ) {
-      return { outcome: 'revision_changed' };
+      return Promise.resolve({ outcome: 'revision_changed' });
     }
     this.googleAttempts.delete(found.stateDigest);
-    return { outcome: 'consumed', proof: found.completionProof };
+    return Promise.resolve({
+      outcome: 'consumed',
+      proof: found.completionProof,
+    });
   }
 
-  async deleteGoogleAttempt(stateDigest: string): Promise<void> {
+  deleteGoogleAttempt(stateDigest: string): Promise<void> {
     this.googleAttempts.delete(stateDigest);
+    return Promise.resolve();
   }
 
-  async completeGoogleSignIn(
+  completeGoogleSignIn(
     input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
     this.onCompleteSignIn?.();
     const ctxExpiry = this.contexts.get(input.contextDigest);
     if (ctxExpiry === undefined) {
-      return { outcome: 'flow_invalid' };
+      return Promise.resolve({ outcome: 'flow_invalid' });
     }
     if (ctxExpiry <= input.now) {
-      return { outcome: 'context_expired' };
+      return Promise.resolve({ outcome: 'context_expired' });
     }
 
-    let found: FakeGoogleAttempt | undefined;
-    for (const attempt of this.googleAttempts.values()) {
-      if (attempt.completionDigest === input.completionDigest) {
-        found = attempt;
-        break;
-      }
-    }
+    const found = this.findAttemptByCompletionDigest(input.completionDigest);
     if (
       found === undefined ||
       found.contextDigest !== input.contextDigest ||
       found.expiresAt <= input.now ||
       found.completionProof === null
     ) {
-      return { outcome: 'flow_invalid' };
+      return Promise.resolve({ outcome: 'flow_invalid' });
     }
 
     const proof = found.completionProof;
     this.googleAttempts.delete(found.stateDigest);
 
-    let user: User;
-    let outcome: 'signed_in' | 'signed_up';
-
-    if (proof.observedLink !== null) {
-      const observed = proof.observedLink;
-      const existing = this.users.find(
-        (candidate) => candidate.id === observed.userId,
-      );
-      const linkedIdentity = this.googleIdentities.get(observed.userId);
-      if (
-        existing === undefined ||
-        existing.googleLinkRevision !== observed.revision ||
-        linkedIdentity === undefined ||
-        linkedIdentity.issuer !== proof.identity.issuer ||
-        linkedIdentity.subject !== proof.identity.subject
-      ) {
-        return { outcome: 'flow_invalid' };
-      }
-      user = existing;
-      outcome = 'signed_in';
-    } else {
-      for (const identity of this.googleIdentities.values()) {
-        if (
-          identity.issuer === proof.identity.issuer &&
-          identity.subject === proof.identity.subject
-        ) {
-          return { outcome: 'flow_invalid' };
-        }
-      }
-      const normalizedEmail = proof.identity.emailVerified
-        ? tryParseEmail(proof.identity.email)
-        : null;
-      if (normalizedEmail === null) {
-        return { outcome: 'email_required' };
-      }
-      if (this.users.some((candidate) => candidate.email === normalizedEmail)) {
-        return { outcome: 'email_in_use' };
-      }
-      user = this.addUser({
-        email: normalizedEmail,
-        passwordHash: null,
-        googleLinkRevision: 1,
-        fullName: proof.identity.name ?? null,
-        avatarUrl: proof.identity.picture ?? null,
-      });
-      this.addGoogleIdentity(user.id, proof.identity.subject);
-      outcome = 'signed_up';
+    const resolved = this.resolveSignInUser(proof);
+    if ('outcome' in resolved) {
+      return Promise.resolve(resolved);
     }
 
-    const session = this.addSession(user.id, input.secretDigest, {
+    const session = this.addSession(resolved.user.id, input.secretDigest, {
       signInMethod: 'google',
       createdAt: input.now,
       lastActivityAt: input.now,
@@ -555,43 +520,38 @@ export class FakeAuthStore {
       deviceLabel: input.deviceLabel,
     });
     this.contexts.delete(input.contextDigest);
-    return { outcome, user, session };
+    return Promise.resolve({
+      outcome: resolved.signInOutcome,
+      user: resolved.user,
+      session,
+    });
   }
 
-  async completeGoogleLink(
+  completeGoogleLink(
     input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
     const user = this.users.find((candidate) => candidate.id === input.userId);
     if (user === undefined || user.securityVersion !== input.securityVersion) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
-    const sessionEntry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === input.sessionId &&
-        candidate.session.userId === input.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion,
+    const sessionEntry = this.findLiveSessionEntry(
+      input.sessionId,
+      input.userId,
+      input.now,
+      user.securityVersion,
     );
     if (sessionEntry === undefined) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
 
-    let found: FakeGoogleAttempt | undefined;
-    for (const attempt of this.googleAttempts.values()) {
-      if (attempt.completionDigest === input.completionDigest) {
-        found = attempt;
-        break;
-      }
-    }
+    const found = this.findAttemptByCompletionDigest(input.completionDigest);
     if (
       found === undefined ||
       found.sessionId !== input.sessionId ||
       found.expiresAt <= input.now ||
       found.completionProof === null
     ) {
-      return { outcome: 'flow_invalid' };
+      return Promise.resolve({ outcome: 'flow_invalid' });
     }
 
     const proof = found.completionProof;
@@ -601,56 +561,48 @@ export class FakeAuthStore {
       found.linkRevision === null ||
       found.linkRevision !== user.googleLinkRevision
     ) {
-      return { outcome: 'flow_invalid' };
+      return Promise.resolve({ outcome: 'flow_invalid' });
     }
 
     const existingForUser = this.googleIdentities.get(user.id);
     if (existingForUser !== undefined) {
-      if (
-        existingForUser.issuer === proof.identity.issuer &&
-        existingForUser.subject === proof.identity.subject
-      ) {
-        return { outcome: 'linked' };
-      }
-      return { outcome: 'link_conflict' };
+      const sameIdentity = existingForUser.subject === proof.identity.subject;
+      return Promise.resolve({
+        outcome: sameIdentity ? 'linked' : 'link_conflict',
+      });
     }
 
-    for (const [ownerId, identity] of this.googleIdentities.entries()) {
-      if (
-        ownerId !== user.id &&
-        identity.issuer === proof.identity.issuer &&
-        identity.subject === proof.identity.subject
-      ) {
-        return { outcome: 'link_conflict' };
-      }
+    const otherOwner = this.findIdentityOwner(
+      proof.identity.issuer,
+      proof.identity.subject,
+    );
+    if (otherOwner !== undefined && otherOwner !== user.id) {
+      return Promise.resolve({ outcome: 'link_conflict' });
     }
 
     this.addGoogleIdentity(user.id, proof.identity.subject);
     user.googleLinkRevision += 1;
     user.updatedAt = input.now;
-    return { outcome: 'linked' };
+    return Promise.resolve({ outcome: 'linked' });
   }
 
-  async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
+  unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
     this.onUnlink?.();
     const user = this.users.find((candidate) => candidate.id === input.userId);
     if (user === undefined || user.securityVersion !== input.securityVersion) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
-    const sessionEntry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === input.sessionId &&
-        candidate.session.userId === input.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === user.securityVersion,
+    const sessionEntry = this.findLiveSessionEntry(
+      input.sessionId,
+      input.userId,
+      input.now,
+      user.securityVersion,
     );
     if (sessionEntry === undefined) {
-      return { outcome: 'session_invalid' };
+      return Promise.resolve({ outcome: 'session_invalid' });
     }
     if (user.passwordHash === null) {
-      return { outcome: 'password_required' };
+      return Promise.resolve({ outcome: 'password_required' });
     }
 
     const deletedIdentity = this.googleIdentities.delete(user.id);
@@ -671,41 +623,133 @@ export class FakeAuthStore {
         candidate.session.revocationReason = 'google_unlink';
       }
     }
-    return { outcome: 'unlinked' };
+    return Promise.resolve({ outcome: 'unlinked' });
   }
 
-  async findUserByEmail(email: string): Promise<User | null> {
+  private findLiveSessionEntry(
+    sessionId: string,
+    userId: string,
+    now: Date,
+    securityVersion: number,
+  ) {
+    return this.sessions.find(
+      (candidate) =>
+        candidate.session.id === sessionId &&
+        candidate.session.userId === userId &&
+        candidate.session.revokedAt === null &&
+        candidate.session.idleExpiresAt > now &&
+        candidate.session.absoluteExpiresAt > now &&
+        candidate.session.securityVersion === securityVersion,
+    );
+  }
+
+  private findAttemptByCompletionDigest(
+    completionDigest: string,
+  ): FakeGoogleAttempt | undefined {
+    for (const attempt of this.googleAttempts.values()) {
+      if (attempt.completionDigest === completionDigest) {
+        return attempt;
+      }
+    }
+    return undefined;
+  }
+
+  private findIdentityOwner(
+    issuer: string,
+    subject: string,
+  ): string | undefined {
+    for (const [ownerId, identity] of this.googleIdentities.entries()) {
+      if (identity.issuer === issuer && identity.subject === subject) {
+        return ownerId;
+      }
+    }
+    return undefined;
+  }
+
+  private resolveSignInUser(
+    proof: GoogleCompletionProof,
+  ):
+    | { outcome: 'flow_invalid' | 'email_required' | 'email_in_use' }
+    | { user: User; signInOutcome: 'signed_in' | 'signed_up' } {
+    if (proof.observedLink !== null) {
+      const observed = proof.observedLink;
+      const existing = this.users.find(
+        (candidate) => candidate.id === observed.userId,
+      );
+      const linkedIdentity = this.googleIdentities.get(observed.userId);
+      if (
+        existing === undefined ||
+        existing.googleLinkRevision !== observed.revision ||
+        linkedIdentity === undefined ||
+        linkedIdentity.subject !== proof.identity.subject
+      ) {
+        return { outcome: 'flow_invalid' };
+      }
+      return { user: existing, signInOutcome: 'signed_in' };
+    }
+    if (
+      this.findIdentityOwner(proof.identity.issuer, proof.identity.subject) !==
+      undefined
+    ) {
+      return { outcome: 'flow_invalid' };
+    }
+    const normalizedEmail = proof.identity.emailVerified
+      ? tryParseEmail(proof.identity.email)
+      : null;
+    if (normalizedEmail === null) {
+      return { outcome: 'email_required' };
+    }
+    if (this.users.some((candidate) => candidate.email === normalizedEmail)) {
+      return { outcome: 'email_in_use' };
+    }
+    const created = this.addUser({
+      email: normalizedEmail,
+      passwordHash: null,
+      googleLinkRevision: 1,
+      fullName: proof.identity.name ?? null,
+      avatarUrl: proof.identity.picture ?? null,
+    });
+    this.addGoogleIdentity(created.id, proof.identity.subject);
+    return { user: created, signInOutcome: 'signed_up' };
+  }
+
+  findUserByEmail(email: string): Promise<User | null> {
     this.findUserByEmailCalls += 1;
-    return this.users.find((user) => user.email === email) ?? null;
+    return Promise.resolve(
+      this.users.find((user) => user.email === email) ?? null,
+    );
   }
 
-  async resolveSession(
+  resolveSession(
     secretDigest: string,
     now: Date,
   ): Promise<ResolvedSession | null> {
     const found = this.sessions.find((entry) => entry.digest === secretDigest);
-    if (found === undefined) return null;
+    if (found === undefined) return Promise.resolve(null);
     const { session } = found;
     const user = this.users.find(
       (candidate) => candidate.id === session.userId,
     );
-    if (user === undefined) return null;
-    if (session.revokedAt !== null) return null;
-    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now)
-      return null;
-    if (session.securityVersion !== user.securityVersion) return null;
-    return { user: { ...user }, session: { ...session } };
+    if (user === undefined) return Promise.resolve(null);
+    if (session.revokedAt !== null) return Promise.resolve(null);
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) {
+      return Promise.resolve(null);
+    }
+    if (session.securityVersion !== user.securityVersion) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve({ user: { ...user }, session: { ...session } });
   }
 
-  async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
+  signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
     this.signupCalls += 1;
     if (this.users.some((user) => user.email === input.email)) {
-      return { outcome: 'email_conflict' };
+      return Promise.resolve({ outcome: 'email_conflict' });
     }
     if (input.contextDigest !== null) {
       const expiresAt = this.contexts.get(input.contextDigest);
       if (expiresAt === undefined || expiresAt <= input.now) {
-        return { outcome: 'context_changed' };
+        return Promise.resolve({ outcome: 'context_changed' });
       }
     }
 
@@ -723,27 +767,30 @@ export class FakeAuthStore {
       absoluteExpiresAt: input.absoluteExpiresAt,
       deviceLabel: input.deviceLabel,
     });
-    return { outcome: 'created', user, session };
+    return Promise.resolve({ outcome: 'created', user, session });
   }
 
-  async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
+  signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
     this.signinCalls += 1;
     this.onSignin?.();
     if (input.contextDigest !== null) {
       const expiresAt = this.contexts.get(input.contextDigest);
       if (expiresAt === undefined || expiresAt <= input.now) {
-        return { outcome: 'context_changed' };
+        return Promise.resolve({ outcome: 'context_changed' });
       }
     }
 
     const user = this.users.find(
       (candidate) => candidate.email === input.email,
     );
-    if (user === undefined) return { outcome: 'credentials_changed' };
-    if (user.passwordHash !== input.passwordHash)
-      return { outcome: 'credentials_changed' };
+    if (user === undefined) {
+      return Promise.resolve({ outcome: 'credentials_changed' });
+    }
+    if (user.passwordHash !== input.passwordHash) {
+      return Promise.resolve({ outcome: 'credentials_changed' });
+    }
     if (user.securityVersion !== input.securityVersion) {
-      return { outcome: 'credentials_changed' };
+      return Promise.resolve({ outcome: 'credentials_changed' });
     }
 
     if (input.contextDigest !== null) this.contexts.delete(input.contextDigest);
@@ -755,62 +802,54 @@ export class FakeAuthStore {
       absoluteExpiresAt: input.absoluteExpiresAt,
       deviceLabel: input.deviceLabel,
     });
-    return { outcome: 'signed_in', user, session };
+    return Promise.resolve({ outcome: 'signed_in', user, session });
   }
 
-  async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
+  addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
     this.addPasswordCalls += 1;
     this.onAddPassword?.();
     const user = this.users.find((candidate) => candidate.id === input.userId);
     if (user === undefined || user.securityVersion !== input.securityVersion) {
-      return { outcome: 'session_changed' };
+      return Promise.resolve({ outcome: 'session_changed' });
     }
-    const entry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === input.sessionId &&
-        candidate.session.userId === input.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === input.securityVersion,
+    const entry = this.findLiveSessionEntry(
+      input.sessionId,
+      input.userId,
+      input.now,
+      input.securityVersion,
     );
     if (entry === undefined) {
-      return { outcome: 'session_changed' };
+      return Promise.resolve({ outcome: 'session_changed' });
     }
     if (user.passwordHash !== null) {
-      return { outcome: 'password_already_set' };
+      return Promise.resolve({ outcome: 'password_already_set' });
     }
     user.passwordHash = input.passwordHash;
     user.updatedAt = input.now;
-    return { outcome: 'added' };
+    return Promise.resolve({ outcome: 'added' });
   }
 
-  async changePassword(
-    input: ChangePasswordInput,
-  ): Promise<ChangePasswordOutcome> {
+  changePassword(input: ChangePasswordInput): Promise<ChangePasswordOutcome> {
     this.changePasswordCalls += 1;
     this.onChangePassword?.();
     const user = this.users.find((candidate) => candidate.id === input.userId);
     if (user === undefined) {
-      return { outcome: 'session_changed' };
+      return Promise.resolve({ outcome: 'session_changed' });
     }
     if (user.passwordHash !== input.observedPasswordHash) {
-      return { outcome: 'password_changed' };
+      return Promise.resolve({ outcome: 'password_changed' });
     }
     if (user.securityVersion !== input.securityVersion) {
-      return { outcome: 'session_changed' };
+      return Promise.resolve({ outcome: 'session_changed' });
     }
-    const entry = this.sessions.find(
-      (candidate) =>
-        candidate.session.id === input.sessionId &&
-        candidate.session.userId === input.userId &&
-        candidate.session.revokedAt === null &&
-        candidate.session.idleExpiresAt > input.now &&
-        candidate.session.absoluteExpiresAt > input.now &&
-        candidate.session.securityVersion === input.securityVersion,
+    const entry = this.findLiveSessionEntry(
+      input.sessionId,
+      input.userId,
+      input.now,
+      input.securityVersion,
     );
     if (entry === undefined) {
-      return { outcome: 'session_changed' };
+      return Promise.resolve({ outcome: 'session_changed' });
     }
     user.securityVersion += 1;
     user.passwordHash = input.passwordHash;
@@ -832,10 +871,10 @@ export class FakeAuthStore {
       absoluteExpiresAt: input.absoluteExpiresAt,
       deviceLabel: input.deviceLabel,
     });
-    return { outcome: 'changed', session };
+    return Promise.resolve({ outcome: 'changed', session });
   }
 
-  async renewSession(
+  renewSession(
     id: string,
     now: Date,
     idleExpiresAt: Date,
@@ -843,22 +882,25 @@ export class FakeAuthStore {
     const entry = this.sessions.find(
       (candidate) => candidate.session.id === id,
     );
-    if (entry === undefined) return null;
+    if (entry === undefined) return Promise.resolve(null);
     const { session } = entry;
     const user = this.users.find(
       (candidate) => candidate.id === session.userId,
     );
-    if (user === undefined) return null;
-    if (session.revokedAt !== null) return null;
-    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now)
-      return null;
-    if (session.securityVersion !== user.securityVersion) return null;
+    if (user === undefined) return Promise.resolve(null);
+    if (session.revokedAt !== null) return Promise.resolve(null);
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) {
+      return Promise.resolve(null);
+    }
+    if (session.securityVersion !== user.securityVersion) {
+      return Promise.resolve(null);
+    }
     session.lastActivityAt = now;
     session.idleExpiresAt = idleExpiresAt;
-    return session;
+    return Promise.resolve(session);
   }
 
-  async revokeSession(
+  revokeSession(
     id: string,
     userId: string,
     reason: SessionRevocationReason,
@@ -868,14 +910,16 @@ export class FakeAuthStore {
       (candidate) =>
         candidate.session.id === id && candidate.session.userId === userId,
     );
-    if (entry === undefined) return 'not_found';
-    if (entry.session.revokedAt !== null) return 'already_revoked';
+    if (entry === undefined) return Promise.resolve('not_found');
+    if (entry.session.revokedAt !== null) {
+      return Promise.resolve('already_revoked');
+    }
     entry.session.revokedAt = now;
     entry.session.revocationReason = reason;
-    return 'revoked';
+    return Promise.resolve('revoked');
   }
 
-  async revokeAllSessions(
+  revokeAllSessions(
     userId: string,
     reason: SessionRevocationReason,
     now: Date,
@@ -887,39 +931,41 @@ export class FakeAuthStore {
       session.revokedAt = now;
       session.revocationReason = reason;
     }
+    return Promise.resolve();
   }
 
-  async listLiveSessions(userId: string, now: Date): Promise<UserSession[]> {
+  listLiveSessions(userId: string, now: Date): Promise<UserSession[]> {
     const user = this.users.find((candidate) => candidate.id === userId);
-    if (user === undefined) return [];
-    return this.sessions
-      .map((entry) => entry.session)
-      .filter(
-        (session) =>
-          session.userId === userId &&
-          session.revokedAt === null &&
-          session.idleExpiresAt > now &&
-          session.absoluteExpiresAt > now &&
-          session.securityVersion === user.securityVersion,
-      )
-      .sort(
-        (a, b) =>
-          b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
-          b.id.localeCompare(a.id),
-      );
+    if (user === undefined) return Promise.resolve([]);
+    return Promise.resolve(
+      this.sessions
+        .map((entry) => entry.session)
+        .filter(
+          (session) =>
+            session.userId === userId &&
+            session.revokedAt === null &&
+            session.idleExpiresAt > now &&
+            session.absoluteExpiresAt > now &&
+            session.securityVersion === user.securityVersion,
+        )
+        .sort(
+          (a, b) =>
+            b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
+            b.id.localeCompare(a.id),
+        ),
+    );
   }
 
-  async withSnapshot<T>(
-    fn: (reader: {
-      findApiKeysByUserId(userId: string): Promise<ApiKey[]>;
-    }) => Promise<T>,
-  ): Promise<T> {
-    return fn({
-      findApiKeysByUserId: async (userId: string) => this.listApiKeys(userId),
-    });
+  withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T> {
+    return fn(
+      createStubServiceReader({
+        findApiKeysByUserId: (userId: string) =>
+          Promise.resolve(this.listApiKeys(userId)),
+      }),
+    );
   }
 
-  async createApiKey(
+  createApiKey(
     userId: string,
     keyId: string,
     keyType: 'live' | 'test',
@@ -950,30 +996,31 @@ export class FakeAuthStore {
       lastUsedAt: null,
     };
     this.apiKeys.push(key);
-    return key;
+    return Promise.resolve(key);
   }
 
-  async revokeApiKey(keyId: string): Promise<void> {
+  revokeApiKey(keyId: string): Promise<void> {
     const key = this.apiKeys.find((candidate) => candidate.keyId === keyId);
-    if (key === undefined) return;
+    if (key === undefined) return Promise.resolve();
     key.isActive = false;
     key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
+    return Promise.resolve();
   }
 
-  async revokeOwnedApiKey(
+  revokeOwnedApiKey(
     userId: string,
     id: string,
   ): Promise<'revoked' | 'not_found'> {
     const key = this.apiKeys.find(
       (candidate) => candidate.id === id && candidate.userId === userId,
     );
-    if (key === undefined) return 'not_found';
+    if (key === undefined) return Promise.resolve('not_found');
     key.isActive = false;
     key.revokedAt = new Date('2026-12-09T10:00:00.000Z');
-    return 'revoked';
+    return Promise.resolve('revoked');
   }
 
-  async updateOwnedApiKeyMetadata(
+  updateOwnedApiKeyMetadata(
     userId: string,
     id: string,
     patch: ApiKeyMetadataPatch,
@@ -982,7 +1029,7 @@ export class FakeAuthStore {
       (candidate) => candidate.id === id && candidate.userId === userId,
     );
     if (key === undefined) {
-      return { outcome: 'not_found' };
+      return Promise.resolve({ outcome: 'not_found' });
     }
     if (Object.hasOwn(patch, 'label') && patch.label !== undefined) {
       key.label = patch.label;
@@ -993,10 +1040,10 @@ export class FakeAuthStore {
     ) {
       key.description = patch.description;
     }
-    return { outcome: 'updated', key: { ...key } };
+    return Promise.resolve({ outcome: 'updated', key: { ...key } });
   }
 
-  async rotateOwnedApiKey(
+  rotateOwnedApiKey(
     userId: string,
     id: string,
     { now, expiresAt }: RotateOwnedApiKeyOptions,
@@ -1008,19 +1055,16 @@ export class FakeAuthStore {
         candidate.userId === userId &&
         candidate.revokedAt === null,
     );
-    if (key === undefined) return { outcome: 'not_found' };
+    if (key === undefined) return Promise.resolve({ outcome: 'not_found' });
     if (
       expiresAt === undefined &&
       key.expiresAt !== null &&
       key.expiresAt <= now
     ) {
-      return { outcome: 'expiry_required' };
-    }
-    if (key.keyType !== 'live' && key.keyType !== 'test') {
-      throw new HttpError(500, 'INTERNAL_ERROR', 'Unexpected error');
+      return Promise.resolve({ outcome: 'expiry_required' });
     }
     const issued = issue(key.keyType);
-    const created = await this.createApiKey(
+    return this.createApiKey(
       userId,
       issued.keyId,
       key.keyType,
@@ -1028,10 +1072,11 @@ export class FakeAuthStore {
       issued.keyHash,
       expiresAt === undefined ? key.expiresAt : expiresAt,
       { label: key.label, description: key.description },
-    );
-    key.isActive = false;
-    key.revokedAt = now;
-    return { outcome: 'rotated', key: created };
+    ).then((created) => {
+      key.isActive = false;
+      key.revokedAt = now;
+      return { outcome: 'rotated' as const, key: created };
+    });
   }
 
   private listApiKeys(userId: string): ApiKey[] {
@@ -1044,22 +1089,54 @@ export class FakeAuthStore {
       );
   }
 
-  async touchApiKeyLastUsed(
-    id: string,
-    now: Date,
-    spacerMs: number,
-  ): Promise<void> {
+  touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void> {
     const key = this.apiKeys.find((k) => k.id === id);
-    if (!key) return;
+    if (!key) return Promise.resolve();
     if (
       key.lastUsedAt === null ||
       now.getTime() - key.lastUsedAt.getTime() >= spacerMs
     ) {
       key.lastUsedAt = now;
     }
+    return Promise.resolve();
   }
 
   toServiceStore(): ServiceStore {
-    return this as unknown as ServiceStore;
+    return createStubServiceStore({
+      withSnapshot: (fn) => this.withSnapshot(fn),
+      createApiKey: (...args) => this.createApiKey(...args),
+      revokeApiKey: (...args) => this.revokeApiKey(...args),
+      revokeOwnedApiKey: (...args) => this.revokeOwnedApiKey(...args),
+      updateOwnedApiKeyMetadata: (...args) =>
+        this.updateOwnedApiKeyMetadata(...args),
+      rotateOwnedApiKey: (...args) => this.rotateOwnedApiKey(...args),
+      resolveSession: (...args) => this.resolveSession(...args),
+      renewSession: (...args) => this.renewSession(...args),
+      revokeSession: (...args) => this.revokeSession(...args),
+      revokeAllSessions: (...args) => this.revokeAllSessions(...args),
+      listLiveSessions: (...args) => this.listLiveSessions(...args),
+      createPreAuthContext: (...args) => this.createPreAuthContext(...args),
+      findPreAuthContext: (...args) => this.findPreAuthContext(...args),
+      findPreAuthContextRecord: (...args) =>
+        this.findPreAuthContextRecord(...args),
+      consumePreAuthContext: (...args) => this.consumePreAuthContext(...args),
+      hasGoogleIdentity: (...args) => this.hasGoogleIdentity(...args),
+      signupWithPassword: (...args) => this.signupWithPassword(...args),
+      findUserByEmail: (...args) => this.findUserByEmail(...args),
+      signinWithPassword: (...args) => this.signinWithPassword(...args),
+      addPassword: (...args) => this.addPassword(...args),
+      changePassword: (...args) => this.changePassword(...args),
+      createGoogleAttempt: (...args) => this.createGoogleAttempt(...args),
+      claimGoogleAttempt: (...args) => this.claimGoogleAttempt(...args),
+      publishGoogleCompletion: (...args) =>
+        this.publishGoogleCompletion(...args),
+      consumeGoogleCompletion: (...args) =>
+        this.consumeGoogleCompletion(...args),
+      completeGoogleSignIn: (...args) => this.completeGoogleSignIn(...args),
+      completeGoogleLink: (...args) => this.completeGoogleLink(...args),
+      unlinkGoogle: (...args) => this.unlinkGoogle(...args),
+      deleteGoogleAttempt: (...args) => this.deleteGoogleAttempt(...args),
+      touchApiKeyLastUsed: (...args) => this.touchApiKeyLastUsed(...args),
+    });
   }
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
@@ -23,6 +24,75 @@ import { createCohereReranker } from '../../src/search/rerank.ts';
 import { tokenize } from '../../src/search/score.ts';
 import { createSemanticSearch } from '../../src/search/semantic-search.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import {
+  JsonObjectSchema,
+  must,
+  readError,
+  readJson,
+} from '../helpers/assert.ts';
+
+const SearchRowSchema = z.object({
+  chainId: z.string().optional(),
+  countryCode: z.string().optional(),
+  itemCode: z.string(),
+  itemName: z.string().optional(),
+  itemPrice: z.string().optional(),
+  currency: z.string().optional(),
+  score: z.number(),
+});
+const SearchErrorSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.array(z.unknown()).optional(),
+    supportedCountries: z.array(z.string()).optional(),
+  }),
+  requestId: z.string().optional(),
+});
+const SearchOpenApiSchema = z.object({
+  paths: z.object({
+    '/v1/search': z.object({
+      get: z.object({
+        parameters: z.array(
+          z.object({ name: z.string(), required: z.boolean().optional() }),
+        ),
+      }),
+    }),
+  }),
+  components: z.object({
+    schemas: z.object({
+      Error: z.object({
+        properties: z.object({
+          error: z.object({
+            properties: z.object({
+              supportedCountries: z.object({ type: z.string() }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }),
+});
+const VectorRequestSchema = z.object({
+  filter: z.string(),
+  data: z.array(z.array(z.number())),
+});
+const RerankRequestSchema = z.object({
+  query: z.string(),
+  documents: z.array(z.string()),
+});
+
+function readInitJson<T>(
+  init: RequestInit | undefined,
+  schema: z.ZodType<T>,
+): T {
+  const body = init?.body;
+  if (typeof body !== 'string') assert.fail('Expected JSON string body');
+  const parsedValue: unknown = JSON.parse(body);
+  const result = schema.safeParse(parsedValue);
+  if (!result.success) assert.fail(result.error.message);
+  return result.data;
+}
 
 const NOW = new Date('2026-10-31T12:00:00.000Z');
 const cohereConfig = {
@@ -57,15 +127,15 @@ function product(
 
 function memory(rows: StoredProduct[], fail = false): CatalogStore {
   return {
-    async withSnapshot(fn) {
-      if (fail) throw new Error('connection refused');
+    withSnapshot(fn) {
+      if (fail) return Promise.reject(new Error('connection refused'));
       return fn({
-        async findBySku(itemCode) {
-          return rows.filter((row) => row.itemCode === itemCode);
-        },
-        async findNameCandidates(query) {
-          return rows.filter((row) => matchesStoredCandidate(row, query));
-        },
+        findBySku: (itemCode) =>
+          Promise.resolve(rows.filter((row) => row.itemCode === itemCode)),
+        findNameCandidates: (query) =>
+          Promise.resolve(
+            rows.filter((row) => matchesStoredCandidate(row, query)),
+          ),
       });
     },
   };
@@ -94,20 +164,20 @@ for (const keywordFirst of [true, false]) {
     const stale = product('shufersal', 'stale', 'oat milk');
     const keyword = product('shufersal', '0123', 'oat milk');
     const vector = product('shufersal', 'second', 'barista drink');
-    const keywordStarted = Promise.withResolvers<void>();
-    const keywordReady = Promise.withResolvers<void>();
-    const keywordReleased = Promise.withResolvers<void>();
+    const keywordStarted = Promise.withResolvers<undefined>();
+    const keywordReady = Promise.withResolvers<undefined>();
+    const keywordReleased = Promise.withResolvers<undefined>();
     const primary = {
-      started: Promise.withResolvers<void>(),
+      started: Promise.withResolvers<undefined>(),
       ready: Promise.withResolvers<number[]>(),
     };
     const alternative = {
-      started: Promise.withResolvers<void>(),
+      started: Promise.withResolvers<undefined>(),
       ready: Promise.withResolvers<number[]>(),
     };
-    const alternateZilliz = Promise.withResolvers<void>();
-    const liveStarted = Promise.withResolvers<void>();
-    const liveReady = Promise.withResolvers<void>();
+    const alternateZilliz = Promise.withResolvers<undefined>();
+    const liveStarted = Promise.withResolvers<undefined>();
+    const liveReady = Promise.withResolvers<undefined>();
     const events: string[] = [];
     let snapshots = 0;
     let activeSnapshots = 0;
@@ -119,30 +189,24 @@ for (const keywordFirst of [true, false]) {
         activeSnapshots++;
         try {
           return await run({
-            async readSnapshotIdentity() {
-              return snapshot === 1 ? '10:20:' : '11:21:';
-            },
-            async findBySku() {
-              assert.fail('name search reached SKU lookup');
-            },
-            async findNameCandidates() {
-              assert.fail('expected a batched keyword read');
-            },
+            readSnapshotIdentity: () =>
+              Promise.resolve(snapshot === 1 ? '10:20:' : '11:21:'),
+            findBySku: () => assert.fail('name search reached SKU lookup'),
+            findNameCandidates: () =>
+              assert.fail('expected a batched keyword read'),
             async findNameCandidatesBatch(phrases, scope) {
               assert.deepEqual(phrases, ['oat milk', 'milk']);
               assert.equal(scope.country, 'IL');
               if (snapshot === 1) {
-                keywordStarted.resolve();
+                keywordStarted.resolve(undefined);
                 await keywordReady.promise;
                 return phrases.map((phrase) => ({ phrase, products: [stale] }));
               }
               events.push('keyword reread');
               return phrases.map((phrase) => ({ phrase, products: [keyword] }));
             },
-            async findByDocumentIds() {
-              assert.fail('expected batched hydration');
-            },
-            async findByDocumentIdsBatch(requests, scope) {
+            findByDocumentIds: () => assert.fail('expected batched hydration'),
+            findByDocumentIdsBatch(requests, scope) {
               assert.equal(snapshot, 2);
               assert.deepEqual(scope.chainIds, ['shufersal']);
               assert.deepEqual(requests, [
@@ -150,15 +214,15 @@ for (const keywordFirst of [true, false]) {
                 { phrase: 'milk', documentIds: [] },
               ]);
               events.push('hydration');
-              return [
+              return Promise.resolve([
                 { phrase: 'oat milk', products: [vector] },
                 { phrase: 'milk', products: [] },
-              ];
+              ]);
             },
           });
         } finally {
           activeSnapshots--;
-          if (snapshot === 1) keywordReleased.resolve();
+          if (snapshot === 1) keywordReleased.resolve(undefined);
         }
       },
     };
@@ -170,22 +234,24 @@ for (const keywordFirst of [true, false]) {
         topK: 10,
         timeoutMs: 5_000,
       },
-      async (phrase) => {
+      (phrase) => {
         const embedding = phrase === 'oat milk' ? primary : alternative;
-        embedding.started.resolve();
+        embedding.started.resolve(undefined);
         return embedding.ready.promise;
       },
-      async (_url, init) => {
-        const request = JSON.parse(String(init?.body));
+      (_url, init) => {
+        const request = readInitJson(init, VectorRequestSchema);
         assert.equal(request.filter, 'country_code == "IL"');
-        if (request.data[0][0] === 2) {
+        if (request.data[0]?.[0] === 2) {
           events.push('alternative vector');
-          alternateZilliz.resolve();
-          return Response.json({ code: 0, data: [] });
+          alternateZilliz.resolve(undefined);
+          return Promise.resolve(Response.json({ code: 0, data: [] }));
         }
         events.push('primary vector');
-        return new Response(
-          '{"code":0,"data":[{"id":9007199254740993,"distance":0.8}]}',
+        return Promise.resolve(
+          new Response(
+            '{"code":0,"data":[{"id":9007199254740993,"distance":0.8}]}',
+          ),
         );
       },
     );
@@ -227,25 +293,30 @@ for (const keywordFirst of [true, false]) {
                 async search({ q }) {
                   assert.equal(activeSnapshots, 0);
                   events.push(`live:${q}`);
-                  liveStarted.resolve();
+                  liveStarted.resolve(undefined);
                   await liveReady.promise;
                   return [];
                 },
               },
             ],
           ]),
-          rerank: createCohereReranker(cohereConfig, async (_url, init) => {
+          rerank: createCohereReranker(cohereConfig, (_url, init) => {
             assert.equal(activeSnapshots, 0);
-            const { query, documents } = JSON.parse(String(init?.body));
+            const { query, documents } = readInitJson(
+              init,
+              RerankRequestSchema,
+            );
             assert.match(query, /Alternative wording: milk/);
             assert.deepEqual(documents, ['oat milk', 'barista drink']);
             events.push('rerank');
-            return Response.json({
-              results: [
-                { index: 1, relevance_score: 0.9 },
-                { index: 0, relevance_score: 0.2 },
-              ],
-            });
+            return Promise.resolve(
+              Response.json({
+                results: [
+                  { index: 1, relevance_score: 0.9 },
+                  { index: 0, relevance_score: 0.2 },
+                ],
+              }),
+            );
           }),
         }),
       },
@@ -267,7 +338,7 @@ for (const keywordFirst of [true, false]) {
       assert.deepEqual(events, []);
 
       if (keywordFirst) {
-        keywordReady.resolve();
+        keywordReady.resolve(undefined);
         await keywordReleased.promise;
         assert.equal(activeSnapshots, 0);
         assert.equal(snapshots, 1);
@@ -280,7 +351,7 @@ for (const keywordFirst of [true, false]) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         assert.equal(snapshots, 1);
         assert.deepEqual(events, ['alternative vector', 'primary vector']);
-        keywordReady.resolve();
+        keywordReady.resolve(undefined);
       }
 
       await liveStarted.promise;
@@ -291,17 +362,14 @@ for (const keywordFirst of [true, false]) {
         'keyword reread',
         'live:oat milk',
       ]);
-      liveReady.resolve();
+      liveReady.resolve(undefined);
       const result = await response;
       assert.equal(result.statusCode, 200, result.body);
       assert.deepEqual(events.slice(-2), ['live:milk', 'rerank']);
       assert.deepEqual(
-        result
-          .json()
-          .map(({ itemCode, score }: { itemCode: string; score: number }) => [
-            itemCode,
-            score,
-          ]),
+        readJson(result, z.array(SearchRowSchema)).map(
+          ({ itemCode, score }) => [itemCode, score],
+        ),
         [
           ['second', 0.9],
           ['0123', 0.2],
@@ -309,10 +377,10 @@ for (const keywordFirst of [true, false]) {
       );
       assert.equal(snapshots, 2);
     } finally {
-      keywordReady.resolve();
+      keywordReady.resolve(undefined);
       primary.ready.resolve([1]);
       alternative.ready.resolve([2]);
-      liveReady.resolve();
+      liveReady.resolve(undefined);
     }
   });
 }
@@ -332,20 +400,14 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   const calls: string[] = [];
   const rerankInputSizes: number[] = [];
   const store = {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       fn: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       snapshots++;
       return fn({
-        async findBySku() {
-          return [carrefour];
-        },
-        async findNameCandidates() {
-          return [carrefour];
-        },
-        async findByDocumentIds() {
-          return [];
-        },
+        findBySku: () => Promise.resolve([carrefour]),
+        findNameCandidates: () => Promise.resolve([carrefour]),
+        findByDocumentIds: () => Promise.resolve([]),
       });
     },
   };
@@ -367,26 +429,26 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
     chainCap: 6,
     rerankCap: 60,
     resultLimit: 2,
-    async searchVectors(phrase, country) {
+    searchVectors(phrase, country) {
       calls.push(`vector:${country}:${phrase}`);
-      return [];
+      return Promise.resolve([]);
     },
-    async rerank(_, passages) {
+    rerank(_, passages) {
       calls.push('rerank');
       rerankInputSizes.push(passages.length);
-      const scores: Record<string, number> = {
+      const scores: { [key: string]: number | undefined } = {
         'live oat milk': 4,
         'catalog oat milk': 3,
         'other oat milk': 2,
       };
-      return passages.map((passage) => scores[passage] ?? 1);
+      return Promise.resolve(passages.map((passage) => scores[passage] ?? 1));
     },
     liveAdapters: new Map([
       [
         'fixture',
         {
           timeoutMs: 1000,
-          async search(query, country) {
+          search(query, country) {
             calls.push(`live:${country}:${query.queryType}:${query.q}`);
             const offer = {
               chainId: country === 'ES' ? 'carrefour-es' : 'us-chain',
@@ -426,7 +488,7 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
                 },
               );
             }
-            return offers;
+            return Promise.resolve(offers);
           },
         },
       ],
@@ -444,16 +506,17 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
     '/v1/search?country=es&queryType=name&q=oat%20milk&alternativeQuery=milk',
   );
   assert.equal(single.statusCode, 200);
-  const items = single.json();
-  assert.equal(items[0].chainId, 'carrefour-es');
-  assert.equal(items[0].countryCode, 'ES');
-  assert.equal(items[0].itemCode, '00123');
-  assert.equal(items[0].itemName, 'live oat milk');
-  assert.equal(items[0].itemPrice, '3.00');
-  assert.equal(items[0].currency, 'EUR');
-  assert.equal(items[0].score, 4);
+  const items = readJson(single, z.array(SearchRowSchema));
+  const firstItem = must(items[0], 'expected first ES item');
+  assert.equal(firstItem.chainId, 'carrefour-es');
+  assert.equal(firstItem.countryCode, 'ES');
+  assert.equal(firstItem.itemCode, '00123');
+  assert.equal(firstItem.itemName, 'live oat milk');
+  assert.equal(firstItem.itemPrice, '3.00');
+  assert.equal(firstItem.currency, 'EUR');
+  assert.equal(firstItem.score, 4);
   assert.deepEqual(
-    items.map(({ itemCode }: { itemCode: string }) => itemCode),
+    items.map(({ itemCode }) => itemCode),
     ['00123', '00234'],
   );
   assert.deepEqual(rerankInputSizes, [4]);
@@ -470,19 +533,9 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
   const exact = await app.inject('/v1/search?country=es&queryType=sku&q=00123');
   assert.equal(exact.statusCode, 200);
   assert.deepEqual(
-    exact
-      .json()
-      .map(
-        ({
-          itemCode,
-          itemName,
-          score,
-        }: {
-          itemCode: string;
-          itemName: string;
-          score: number;
-        }) => [itemCode, itemName, score],
-      ),
+    readJson(exact, z.array(SearchRowSchema)).map(
+      ({ itemCode, itemName, score }) => [itemCode, itemName, score],
+    ),
     [['00123', 'catalog oat milk', 10000]],
   );
   assert.deepEqual(calls, ['live:ES:sku:00123']);
@@ -493,12 +546,13 @@ test('mixed and live-only markets use their enabled sources and exclude unverifi
     '/v1/search?country=us&queryType=name&q=oat%20milk&alternativeQuery=oat%20milk',
   );
   assert.equal(live.statusCode, 200);
-  assert.equal(live.json()[0]?.currency, 'USD');
-  assert.equal(live.json().length, 1);
+  const liveItems = readJson(live, z.array(SearchRowSchema));
+  assert.equal(liveItems[0]?.currency, 'USD');
+  assert.equal(liveItems.length, 1);
   const wrongSku = await app.inject(
     '/v1/search?country=us&queryType=sku&q=123',
   );
-  assert.deepEqual(wrongSku.json(), []);
+  assert.deepEqual(readJson(wrongSku, z.array(SearchRowSchema)), []);
   assert.deepEqual(calls, [
     'live:US:name:oat milk',
     'rerank',
@@ -524,9 +578,9 @@ test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503
       dimensions: 4,
       timeoutMs: 500,
     },
-    async () => {
+    () => {
       embeddingCalls++;
-      return new Response(null, { status: 503 });
+      return Promise.resolve(new Response(null, { status: 503 }));
     },
   );
   const searchVectors = createSemanticSearch(
@@ -538,26 +592,21 @@ test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503
       timeoutMs: 500,
     },
     embedQuery,
-    async () => {
+    () => {
       zillizCalls++;
-      return Response.json({ code: 0, data: [] });
+      return Promise.resolve(Response.json({ code: 0, data: [] }));
     },
   );
   const catalog = {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       run: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       snapshots++;
       return run({
-        async findBySku() {
-          assert.fail('name search reached SKU lookup');
-        },
-        async findNameCandidates() {
-          return [];
-        },
-        async findByDocumentIds() {
-          assert.fail('embedding failure reached hydration');
-        },
+        findBySku: () => assert.fail('name search reached SKU lookup'),
+        findNameCandidates: () => Promise.resolve([]),
+        findByDocumentIds: () =>
+          assert.fail('embedding failure reached hydration'),
       });
     },
   };
@@ -574,9 +623,7 @@ test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503
         rerankCap: 60,
         resultLimit: 10,
         searchVectors,
-        async rerank() {
-          assert.fail('semantic failure reached the reranker');
-        },
+        rerank: () => assert.fail('semantic failure reached the reranker'),
       }),
     },
   });
@@ -586,7 +633,7 @@ test('a query embedding failure skips Zilliz and surfaces the semantic-stage 503
     '/v1/search?country=IL&queryType=name&q=oat%20milk',
   );
   assert.equal(response.statusCode, 503);
-  assert.deepEqual(response.json().error, {
+  assert.deepEqual(readError(response).error, {
     code: 'UNAVAILABLE',
     message: 'Search source unavailable',
   });
@@ -609,19 +656,14 @@ test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT pr
     product('shufersal', '3', 'oat milk unsweetened'),
   ];
   const catalog = {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       fn: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       return fn({
-        async findBySku() {
-          return [];
-        },
-        async findNameCandidates() {
-          return rows;
-        },
-        async findByDocumentIds() {
-          return [rows[1]!];
-        },
+        findBySku: () => Promise.resolve([]),
+        findNameCandidates: () => Promise.resolve(rows),
+        findByDocumentIds: () =>
+          Promise.resolve([must(rows[1], 'expected second product row')]),
       });
     },
   };
@@ -637,12 +679,10 @@ test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT pr
         chainCap: 6,
         rerankCap: 60,
         resultLimit: 2,
-        async searchVectors() {
-          return [{ documentId: '2', similarity: 0.91 }];
-        },
-        rerank: createCohereReranker(
-          cohereConfig,
-          async () => new Response(null, { status: 429 }),
+        searchVectors: () =>
+          Promise.resolve([{ documentId: '2', similarity: 0.91 }]),
+        rerank: createCohereReranker(cohereConfig, () =>
+          Promise.resolve(new Response(null, { status: 429 })),
         ),
       }),
     },
@@ -653,12 +693,12 @@ test('rerank failure logs the cause and falls back to top RERANK_RESULT_LIMIT pr
     '/v1/search?country=IL&queryType=name&q=oat%20milk',
   );
   assert.equal(response.statusCode, 200);
-  const body = response.json() as Array<{ itemCode: string; score: number }>;
+  const body = readJson(response, z.array(SearchRowSchema));
   assert.equal(body.length, 2);
   // Item 2 appeared in both keyword (rank 2) and vector (rank 1), so RRF ranks it first.
   assert.equal(body[0]?.itemCode, '2');
   assert.equal(body[1]?.itemCode, '1');
-  assert.ok((body[0]?.score ?? 0) > (body[1]?.score ?? 0));
+  assert.ok(body[0].score > body[1].score);
 
   const fallbackWarn = memory.records.find(
     (record) => record.message === 'rerank failed; falling back to RRF ranking',
@@ -688,19 +728,14 @@ test('upstream stage failure logs the failing stage and underlying error cause',
     transports: [memory],
   }).create();
   const catalog = {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       run: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       return run({
-        async findBySku() {
-          assert.fail('name search reached SKU lookup');
-        },
-        async findNameCandidates() {
-          return [];
-        },
-        async findByDocumentIds() {
-          assert.fail('semantic failure reached hydration');
-        },
+        findBySku: () => assert.fail('name search reached SKU lookup'),
+        findNameCandidates: () => Promise.resolve([]),
+        findByDocumentIds: () =>
+          assert.fail('semantic failure reached hydration'),
       });
     },
   };
@@ -716,12 +751,9 @@ test('upstream stage failure logs the failing stage and underlying error cause',
         chainCap: 6,
         rerankCap: 60,
         resultLimit: 10,
-        async searchVectors() {
-          throw new Error('Query embedder returned HTTP 404');
-        },
-        async rerank() {
-          assert.fail('semantic failure reached reranker');
-        },
+        searchVectors: () =>
+          Promise.reject(new Error('Query embedder returned HTTP 404')),
+        rerank: () => assert.fail('semantic failure reached reranker'),
       }),
     },
   });
@@ -735,14 +767,14 @@ test('upstream stage failure logs the failing stage and underlying error cause',
     (record) => record.message === 'search stage failed',
   );
   assert.equal(stageWarn?.meta.stage, 'semantic');
-  assert.deepEqual(stageWarn?.meta.err, {
+  assert.deepEqual(stageWarn.meta.err, {
     name: 'Error',
     message: 'Query embedder returned HTTP 404',
   });
 
   const errorLog = memory.records.find((record) => record.level === 'error');
   assert.equal(errorLog?.meta.stage, 'semantic');
-  assert.deepEqual(errorLog?.meta.err, {
+  assert.deepEqual(errorLog.meta.err, {
     name: 'HttpError',
     message: 'Search source unavailable',
     code: 'UNAVAILABLE',
@@ -758,9 +790,7 @@ test('a live source deadline returns 503 and keeps the market supported', async 
     transports: [],
   }).create();
   const catalog = {
-    async withSnapshot(): Promise<never> {
-      assert.fail('live-only query opened a snapshot');
-    },
+    withSnapshot: () => assert.fail('live-only query opened a snapshot'),
   };
   const markets = createMarketRegistry([
     { country: 'US', adapterId: 'fixture', kind: 'live', enabled: true },
@@ -772,15 +802,13 @@ test('a live source deadline returns 503 and keeps the market supported', async 
     chainCap: 6,
     rerankCap: 60,
     resultLimit: 10,
-    async rerank() {
-      assert.fail('failed source reached reranker');
-    },
+    rerank: () => assert.fail('failed source reached reranker'),
     liveAdapters: new Map([
       [
         'fixture',
         {
           timeoutMs: 5,
-          async search(_query, _country, signal) {
+          search(_query, _country, signal) {
             signal.addEventListener('abort', () => {
               aborted = true;
             });
@@ -801,12 +829,15 @@ test('a live source deadline returns 503 and keeps the market supported', async 
     '/v1/search?country=US&queryType=name&q=milk',
   );
   assert.equal(failure.statusCode, 503);
-  assert.equal(failure.json().error.message, 'Search source unavailable');
+  assert.equal(readError(failure).error.message, 'Search source unavailable');
   assert.equal(aborted, true);
   const unsupported = await app.inject(
     '/v1/search?country=ES&queryType=name&q=milk',
   );
-  assert.deepEqual(unsupported.json().error.supportedCountries, ['US']);
+  assert.deepEqual(
+    readJson(unsupported, SearchErrorSchema).error.supportedCountries,
+    ['US'],
+  );
 });
 
 test('search validates input and returns an array when nothing matches', async () => {
@@ -816,19 +847,21 @@ test('search validates input and returns an array when nothing matches', async (
     url: '/v1/search?queryType=name&q=חלב',
   });
   assert.equal(missing.statusCode, 400);
-  assert.deepEqual(missing.json().error.details, [{ path: 'country' }]);
+  assert.deepEqual(readError(missing).error.details, [{ path: 'country' }]);
   const noMatches = await app.inject(
     '/v1/search?country=IL&queryType=name&q=חלב',
   );
   assert.equal(noMatches.statusCode, 200);
-  assert.deepEqual(noMatches.json(), []);
+  assert.deepEqual(readJson(noMatches, z.array(SearchRowSchema)), []);
 
   const badLimit = await app.inject({
     method: 'GET',
     url: '/v1/search?country=IL&queryType=name&q=חלב&limitPerChain=11',
   });
   assert.equal(badLimit.statusCode, 400);
-  assert.deepEqual(badLimit.json().error.details, [{ path: 'limitPerChain' }]);
+  assert.deepEqual(readError(badLimit).error.details, [
+    { path: 'limitPerChain' },
+  ]);
 
   const inferred = await app.inject({
     method: 'GET',
@@ -845,16 +878,16 @@ test('single search returns flat scored rows with camelCase columns', async () =
     url: '/v1/search?country=IL&queryType=sku&q=0123',
   });
   assert.equal(response.statusCode, 200);
-  const items = response.json<Array<Record<string, unknown>>>();
+  const items = readJson(response, z.array(JsonObjectSchema));
   assert.equal(items.length, 1);
-  const item = items[0];
-  assert.equal(item?.score, 10000);
-  assert.equal(item?.itemCode, '0123');
-  assert.equal(item?.itemName, 'חלב');
-  assert.equal(item?.itemPrice, '4.5000');
-  assert.equal(item?.subchainId, null);
-  assert.equal(item?.storeId, null);
-  for (const key of Object.keys(item ?? {})) {
+  const item = must(items[0], 'expected single search row');
+  assert.equal(item.score, 10000);
+  assert.equal(item.itemCode, '0123');
+  assert.equal(item.itemName, 'חלב');
+  assert.equal(item.itemPrice, '4.5000');
+  assert.equal(item.subchainId, null);
+  assert.equal(item.storeId, null);
+  for (const key of Object.keys(item)) {
     assert.match(key, /^[a-z][A-Za-z0-9]*$/);
     assert.equal(key.includes('_'), false);
   }
@@ -869,7 +902,7 @@ test('single search returns flat scored rows with camelCase columns', async () =
     'price',
     'currency',
   ]) {
-    assert.equal(item !== undefined && forbidden in item, false);
+    assert.equal(forbidden in item, false);
   }
   await app.close();
 });
@@ -932,10 +965,10 @@ test('search logs type, counts, and database time without the query text', async
     (record) => record.message === 'search',
   );
   assert.equal(search?.meta.queryType, 'name');
-  assert.equal(search?.meta.resultCount, 1);
-  assert.equal(typeof search?.meta.candidatesScored, 'number');
-  assert.equal(typeof search?.meta.databaseMs, 'number');
-  assert.equal(search?.meta.q, undefined);
+  assert.equal(search.meta.resultCount, 1);
+  assert.equal(typeof search.meta.candidatesScored, 'number');
+  assert.equal(typeof search.meta.databaseMs, 'number');
+  assert.equal(search.meta.q, undefined);
   assert.equal(JSON.stringify(search).includes('חלב'), false);
   await app.close();
 });
@@ -980,7 +1013,7 @@ function scopedApp(catalog: CatalogStore) {
 test('scoped search rejects invalid markets and variants before opening a snapshot', async (t) => {
   let snapshots = 0;
   const app = scopedApp({
-    async withSnapshot(fn) {
+    withSnapshot(fn) {
       snapshots++;
       return memory([]).withSnapshot(fn);
     },
@@ -995,29 +1028,30 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
     '&country=IL&country=IL',
   ]) {
     const single = await app.inject(
-      '/v1/search?queryType=sku&q=00123' + suffix,
+      `/v1/search?queryType=sku&q=00123${suffix}`,
     );
     assert.equal(single.statusCode, 400);
-    assert.deepEqual(single.json().error.details, [{ path: 'country' }]);
+    assert.deepEqual(readError(single).error.details, [{ path: 'country' }]);
   }
 
   const response = await app.inject(
     '/v1/search?queryType=sku&q=00123&country=us',
   );
   assert.equal(response.statusCode, 400);
-  assert.deepEqual(response.json().error, {
+  const unsupportedBody = readJson(response, SearchErrorSchema);
+  assert.deepEqual(unsupportedBody.error, {
     code: 'UNSUPPORTED_COUNTRY',
     message: 'Country is not supported',
     supportedCountries: ['ES', 'IL'],
   });
-  assert.equal(response.headers['x-request-id'], response.json().requestId);
+  assert.equal(response.headers['x-request-id'], unsupportedBody.requestId);
 
   const override = await app.inject({
     method: 'GET',
     url: '/v1/search?country=IL&queryType=sku&q=00123&country=ES',
   });
   assert.equal(override.statusCode, 400);
-  assert.deepEqual(override.json().error.details, [{ path: 'country' }]);
+  assert.deepEqual(readError(override).error.details, [{ path: 'country' }]);
 
   for (const [url, path] of [
     [
@@ -1035,7 +1069,7 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
   ] as const) {
     const response = await app.inject(url);
     assert.equal(response.statusCode, 400);
-    assert.deepEqual(response.json().error.details, [{ path }]);
+    assert.deepEqual(readError(response).error.details, [{ path }]);
   }
   assert.equal(snapshots, 0);
 });
@@ -1043,18 +1077,17 @@ test('scoped search rejects invalid markets and variants before opening a snapsh
 test('single search sends canonical country and exact SKU to the scoped reader', async (t) => {
   const calls: Array<[string, CatalogScope]> = [];
   const app = scopedApp({
-    async withSnapshot(fn) {
+    withSnapshot(fn) {
       return fn({
-        async findBySku(code, scope) {
+        findBySku(code, scope) {
           calls.push([code, scope]);
-          if (code !== '00123') return [];
-          return [
+          if (code !== '00123') return Promise.resolve([]);
+          return Promise.resolve([
             { ...product('carrefour', code, 'Oat milk'), countryCode: 'IL' },
-          ];
+          ]);
         },
-        async findNameCandidates() {
-          assert.fail('SKU search called the name reader');
-        },
+        findNameCandidates: () =>
+          assert.fail('SKU search called the name reader'),
       });
     },
   });
@@ -1065,12 +1098,13 @@ test('single search sends canonical country and exact SKU to the scoped reader',
       `/v1/search?queryType=sku&q=00123&country=${country}`,
     );
     assert.equal(single.statusCode, 200);
-    assert.equal(single.json()[0]?.countryCode, 'IL');
-    assert.equal(single.json()[0]?.itemCode, '00123');
+    const singleRows = readJson(single, z.array(SearchRowSchema));
+    assert.equal(singleRows[0]?.countryCode, 'IL');
+    assert.equal(singleRows[0].itemCode, '00123');
   }
   const missing = await app.inject('/v1/search?queryType=sku&q=123&country=IL');
   assert.equal(missing.statusCode, 200);
-  assert.deepEqual(missing.json(), []);
+  assert.deepEqual(readJson(missing, z.array(SearchRowSchema)), []);
   assert.deepEqual(
     calls.map(([code]) => code),
     ['00123', '00123', '00123', '00123', '123'],
@@ -1084,22 +1118,20 @@ test('scoped name search keeps primary and alternative phrases in one snapshot',
   let snapshots = 0;
   const phrases: string[] = [];
   const app = scopedApp({
-    async withSnapshot(fn) {
+    withSnapshot(fn) {
       snapshots++;
       return fn({
-        async findBySku() {
-          assert.fail('name search called the SKU reader');
-        },
-        async findNameCandidates(phrase, scope) {
+        findBySku: () => assert.fail('name search called the SKU reader'),
+        findNameCandidates(phrase, scope) {
           phrases.push(phrase);
           assert.deepEqual(scope, {
             country: 'ES',
             chainIds: ['carrefour-es'],
           });
-          if (phrase !== 'oat milk') return [];
-          return [
+          if (phrase !== 'oat milk') return Promise.resolve([]);
+          return Promise.resolve([
             { ...product('carrefour-es', '1', 'oat milk'), countryCode: 'ES' },
-          ];
+          ]);
         },
       });
     },
@@ -1112,7 +1144,9 @@ test('scoped name search keeps primary and alternative phrases in one snapshot',
   assert.equal(response.statusCode, 200);
   assert.equal(snapshots, 1);
   assert.deepEqual(phrases, ['OTLY BRST 1L', 'oat milk']);
-  assert.equal(response.json()[0]?.countryCode, 'ES');
+  const firstCountry = readJson(response, z.array(SearchRowSchema))[0]
+    ?.countryCode;
+  assert.equal(firstCountry, 'ES');
 });
 
 test('scoped OpenAPI publishes required country and the supported-market error', async (t) => {
@@ -1120,13 +1154,13 @@ test('scoped OpenAPI publishes required country and the supported-market error',
   t.after(() => app.close());
   const response = await app.inject('/openapi.json');
   assert.equal(response.statusCode, 200);
-  const document = response.json();
+  const document = readJson(response, SearchOpenApiSchema);
   const single = document.paths['/v1/search'].get;
   assert.deepEqual(
-    single.parameters.map((parameter: { name: string }) => parameter.name),
+    single.parameters.map((parameter) => parameter.name),
     ['queryType', 'q', 'country', 'alternativeQuery'],
   );
-  assert.equal(single.parameters[2].required, true);
+  assert.equal(single.parameters[2]?.required, true);
   assert.equal(
     document.components.schemas.Error.properties.error.properties
       .supportedCountries.type,
@@ -1142,14 +1176,16 @@ test('a scoped catalog failure returns 503 and leaves the supported market list 
     url: '/v1/search?country=ES&queryType=sku&q=00123',
   });
   assert.equal(failure.statusCode, 503);
-  assert.deepEqual(failure.json().error, {
+  assert.deepEqual(readError(failure).error, {
     code: 'UNAVAILABLE',
     message: 'Database unavailable',
   });
   const unsupported = await app.inject(
     '/v1/search?country=US&queryType=sku&q=00123',
   );
-  assert.deepEqual(unsupported.json().error.supportedCountries, ['ES', 'IL']);
+  const supportedCountries = readJson(unsupported, SearchErrorSchema).error
+    .supportedCountries;
+  assert.deepEqual(supportedCountries, ['ES', 'IL']);
 });
 
 test('semantic failure returns 503 while the keyword read and another phrase are pending', {
@@ -1162,9 +1198,9 @@ test('semantic failure returns 503 while the keyword read and another phrase are
     transports: [],
   }).create();
   const phrases: string[] = [];
-  const primary = Promise.withResolvers<void>();
-  const keywords = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
+  const primary = Promise.withResolvers<undefined>();
+  const keywords = Promise.withResolvers<undefined>();
+  const released = Promise.withResolvers<undefined>();
 
   const catalog = {
     async withSnapshot<T>(
@@ -1172,19 +1208,16 @@ test('semantic failure returns 503 while the keyword read and another phrase are
     ): Promise<T> {
       try {
         return await run({
-          async findBySku() {
-            assert.fail('name search reached SKU lookup');
-          },
+          findBySku: () => assert.fail('name search reached SKU lookup'),
           async findNameCandidates() {
             await keywords.promise;
             return [];
           },
-          async findByDocumentIds() {
-            assert.fail('failed retrieval reached hydration');
-          },
+          findByDocumentIds: () =>
+            assert.fail('failed retrieval reached hydration'),
         });
       } finally {
-        released.resolve();
+        released.resolve(undefined);
       }
     },
   };
@@ -1210,9 +1243,7 @@ test('semantic failure returns 503 while the keyword read and another phrase are
           }
           return [{ documentId: '42', similarity: 0.5 }];
         },
-        async rerank() {
-          assert.fail('semantic failure reached the reranker');
-        },
+        rerank: () => assert.fail('semantic failure reached the reranker'),
       }),
     },
   });
@@ -1221,12 +1252,12 @@ test('semantic failure returns 503 while the keyword read and another phrase are
   const response = await app.inject(
     '/v1/search?country=IL&queryType=name&q=oat%20milk&alternativeQuery=alt',
   );
-  primary.resolve();
-  keywords.resolve();
+  primary.resolve(undefined);
+  keywords.resolve(undefined);
   await released.promise;
   assert.deepEqual(phrases, ['oat milk', 'alt']);
   assert.equal(response.statusCode, 503);
-  assert.deepEqual(response.json().error, {
+  assert.deepEqual(readError(response).error, {
     code: 'UNAVAILABLE',
     message: 'Search source unavailable',
   });

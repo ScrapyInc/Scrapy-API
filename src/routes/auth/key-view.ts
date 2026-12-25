@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import type { ApiKey, ServiceStore } from '../../db/service/types.ts';
 import type { CsrfGuard } from '../../http/csrf-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
@@ -50,8 +52,9 @@ export function keyNotFound(): HttpError {
   return new HttpError(404, 'KEY_NOT_FOUND', 'API key not found');
 }
 
+const KeyParamsSchema = z.looseObject({ id: z.string().optional() });
+
 export function readKeyRecordId(params: unknown): string {
-  if (params === null || typeof params !== 'object') return '';
-  const id = (params as { id?: unknown }).id;
-  return typeof id === 'string' ? id : '';
+  const parsed = KeyParamsSchema.safeParse(params);
+  return parsed.success ? (parsed.data.id ?? '') : '';
 }

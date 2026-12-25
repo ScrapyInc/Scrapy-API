@@ -100,9 +100,9 @@ export function registerSigninRoute(
   );
 }
 
-export const unavailableSignInAdmission: SignInAdmission = {
-  async reserve(): Promise<never> {
-    throw signInUnavailable();
+const unavailableSignInAdmission: SignInAdmission = {
+  reserve(): Promise<never> {
+    return Promise.reject(signInUnavailable());
   },
   release(): Promise<void> {
     return Promise.resolve();

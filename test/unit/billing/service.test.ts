@@ -5,12 +5,15 @@ import { createBillingService } from '../../../src/billing/service.ts';
 import type {
   CreditMutationResult,
   CreditTransactionReason,
-  ServiceReader,
-  ServiceStore,
   Tier,
   User,
 } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
+import { must } from '../../helpers/assert.ts';
+import {
+  createStubServiceReader,
+  createStubServiceStore,
+} from '../../helpers/store-stubs.ts';
 
 const TIERS: Tier[] = [
   {
@@ -79,18 +82,18 @@ function createHarness(options: HarnessOptions = {}) {
     balances.set(USER.id, options.initialBalance);
   }
 
-  const store = {
-    withSnapshot: async <T>(
-      fn: (reader: ServiceReader) => Promise<T>,
-    ): Promise<T> => {
-      const reader = {
-        findAllTiers: async (): Promise<Tier[]> => TIERS,
-        findUserById: async (id: string): Promise<User | null> =>
-          options.userExists === false || id !== USER.id ? null : USER,
-      } as unknown as ServiceReader;
-      return fn(reader);
-    },
-    applyCreditTransaction: async (
+  const store = createStubServiceStore({
+    withSnapshot: (fn) =>
+      fn(
+        createStubServiceReader({
+          findAllTiers: () => Promise.resolve(TIERS),
+          findUserById: (id: string) =>
+            Promise.resolve(
+              options.userExists === false || id !== USER.id ? null : USER,
+            ),
+        }),
+      ),
+    applyCreditTransaction: (
       userId: string,
       amount: number,
       reason: CreditTransactionReason,
@@ -105,16 +108,20 @@ function createHarness(options: HarnessOptions = {}) {
             existing.amount !== amount ||
             existing.amountCents !== amountCents
           ) {
-            throw new HttpError(
-              409,
-              'PAYMENT_REFERENCE_CONFLICT',
-              'Reference was already used for a different purchase',
+            return Promise.reject(
+              new HttpError(
+                409,
+                'PAYMENT_REFERENCE_CONFLICT',
+                'Reference was already used for a different purchase',
+              ),
             );
           }
-          throw new HttpError(
-            409,
-            'DUPLICATE_TRANSACTION',
-            'This transaction was already applied',
+          return Promise.reject(
+            new HttpError(
+              409,
+              'DUPLICATE_TRANSACTION',
+              'This transaction was already applied',
+            ),
           );
         }
         references.set(key, { amount, amountCents });
@@ -125,7 +132,7 @@ function createHarness(options: HarnessOptions = {}) {
       balances.set(userId, newBalance);
       applied.push({ userId, amount, amountCents, reason, referenceId });
 
-      return {
+      return Promise.resolve({
         transaction: {
           id: `txn-${applied.length}`,
           userId,
@@ -138,9 +145,9 @@ function createHarness(options: HarnessOptions = {}) {
         },
         previousBalance,
         newBalance,
-      };
+      });
     },
-  } as unknown as ServiceStore;
+  });
 
   return { store, applied, balances };
 }
@@ -197,11 +204,12 @@ test('topUpCredits writes a positive topup ledger entry tied to the pack', async
   await service.topUpCredits({ userId: USER.id, packId: 'pack_50usd' });
 
   assert.equal(applied.length, 1);
-  assert.equal(applied[0]!.userId, USER.id);
-  assert.equal(applied[0]!.amount, 55000);
-  assert.equal(applied[0]!.amountCents, 5000);
-  assert.equal(applied[0]!.reason, 'topup');
-  assert.ok(applied[0]!.referenceId?.startsWith('pack_50usd:'));
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.userId, USER.id);
+  assert.equal(entry.amount, 55000);
+  assert.equal(entry.amountCents, 5000);
+  assert.equal(entry.reason, 'topup');
+  assert.ok(entry.referenceId?.startsWith('pack_50usd:'));
 });
 
 test('topUpCredits uses an explicit reference id for idempotency', async () => {
@@ -214,7 +222,8 @@ test('topUpCredits uses an explicit reference id for idempotency', async () => {
     referenceId: 'invoice-42',
   });
 
-  assert.equal(applied[0]!.referenceId, 'invoice-42');
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.referenceId, 'invoice-42');
 });
 
 test('topUpCredits accepts amount_usd and credits when they match the pack', async () => {
@@ -230,8 +239,9 @@ test('topUpCredits accepts amount_usd and credits when they match the pack', asy
 
   assert.equal(result.added_credits, 115000);
   assert.equal(result.new_balance, 115000);
-  assert.equal(applied[0]!.amount, 115000);
-  assert.equal(applied[0]!.amountCents, 10000);
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.amount, 115000);
+  assert.equal(entry.amountCents, 10000);
 });
 
 test('topUpCredits rejects an unknown pack without touching the store', async () => {
@@ -332,7 +342,7 @@ test('topUpCredits rejects a replayed reference id and credits the balance once'
   assert.equal(first.new_balance, 10000);
   assert.equal(balances.get(USER.id), 10000);
   assert.equal(applied.length, 1);
-  assert.equal(applied[0]!.amountCents, 1000);
+  assert.equal(must(applied[0], 'expected applied entry').amountCents, 1000);
 });
 
 test('topUpCredits without a reference id generates a distinct reference per purchase', async () => {
@@ -343,7 +353,9 @@ test('topUpCredits without a reference id generates a distinct reference per pur
   await service.topUpCredits({ userId: USER.id, packId: 'pack_10usd' });
 
   assert.equal(applied.length, 2);
-  assert.notEqual(applied[0]!.referenceId, applied[1]!.referenceId);
+  const first = must(applied[0], 'entry 0');
+  const second = must(applied[1], 'entry 1');
+  assert.notEqual(first.referenceId, second.referenceId);
   assert.equal(balances.get(USER.id), 20000);
 });
 
@@ -377,12 +389,13 @@ test('mockTopUpCredits writes mock_topup with mock:<uuid> when referenceId is om
   await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_50usd' });
 
   assert.equal(applied.length, 1);
-  assert.equal(applied[0]!.userId, USER.id);
-  assert.equal(applied[0]!.amount, 55000);
-  assert.equal(applied[0]!.amountCents, 5000);
-  assert.equal(applied[0]!.reason, 'mock_topup');
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.userId, USER.id);
+  assert.equal(entry.amount, 55000);
+  assert.equal(entry.amountCents, 5000);
+  assert.equal(entry.reason, 'mock_topup');
   assert.match(
-    applied[0]!.referenceId ?? '',
+    entry.referenceId ?? '',
     /^mock:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
   );
 });
@@ -398,9 +411,10 @@ test('mockTopUpCredits passes the exact referenceId when provided', async () => 
   });
 
   assert.equal(applied.length, 1);
-  assert.equal(applied[0]!.reason, 'mock_topup');
-  assert.equal(applied[0]!.amountCents, 10000);
-  assert.equal(applied[0]!.referenceId, '  console-topup-1  ');
+  const entry = must(applied[0], 'expected applied entry');
+  assert.equal(entry.reason, 'mock_topup');
+  assert.equal(entry.amountCents, 10000);
+  assert.equal(entry.referenceId, '  console-topup-1  ');
 });
 
 test('mockTopUpCredits rejects an unknown pack with 400 INVALID_PACK', async () => {
@@ -422,10 +436,12 @@ test('mockTopUpCredits without referenceId generates distinct references across 
   await service.mockTopUpCredits({ userId: USER.id, packId: 'pack_10usd' });
 
   assert.equal(applied.length, 2);
-  assert.notEqual(applied[0]!.referenceId, applied[1]!.referenceId);
+  const first = must(applied[0], 'entry 0');
+  const second = must(applied[1], 'entry 1');
+  assert.notEqual(first.referenceId, second.referenceId);
   assert.equal(balances.get(USER.id), 20000);
-  assert.equal(applied[0]!.amountCents, 1000);
-  assert.equal(applied[1]!.amountCents, 1000);
+  assert.equal(first.amountCents, 1000);
+  assert.equal(second.amountCents, 1000);
 });
 
 test('mockTopUpCredits distinguishes a matching replay from a conflicting pack reference', async () => {
@@ -460,5 +476,5 @@ test('mockTopUpCredits distinguishes a matching replay from a conflicting pack r
 
   assert.equal(applied.length, 1);
   assert.equal(balances.get(USER.id), 10000);
-  assert.equal(applied[0]!.amountCents, 1000);
+  assert.equal(must(applied[0], 'expected applied entry').amountCents, 1000);
 });

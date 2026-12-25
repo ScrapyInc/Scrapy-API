@@ -9,6 +9,7 @@ import {
   createPaddleHttpClient,
   type PaddleHttpClient,
   PaddleHttpError,
+  type PaddleSubscription,
 } from './paddle-http.ts';
 import {
   assertPaddleEnvironment,
@@ -145,7 +146,7 @@ export function createSubscriptionChangeContext(deps: SubscriptionChangeDeps) {
       priceId: string,
       conflict: () => HttpError,
     ) {
-      let source;
+      let source: PaddleSubscription;
       try {
         source = await client.getSubscription(scope.subscriptionId);
       } catch (error) {
@@ -162,7 +163,7 @@ export function createSubscriptionChangeContext(deps: SubscriptionChangeDeps) {
         !Array.isArray(source.items) ||
         source.items.length !== 1 ||
         source.items[0]?.quantity !== 1 ||
-        source.items[0].price?.id !== priceId ||
+        source.items[0].price.id !== priceId ||
         !period ||
         Date.parse(period.starts_at) !== +scope.periodStart ||
         Date.parse(period.ends_at) !== +scope.periodEnd

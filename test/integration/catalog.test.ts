@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 
 import pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import { loadConfig } from '../../src/config.ts';
@@ -23,6 +24,7 @@ import {
   type VectorDocumentRequest,
 } from '../../src/db/catalog.ts';
 import { assertLocalTestDatabase, createPool } from '../../src/db/pool.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -38,8 +40,29 @@ import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { normalizeQuery, tokenize } from '../../src/search/score.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import { must, readJson } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 import { applyScraperSchema } from './scraper-schema.ts';
+
+const SkuRowSchema = z.object({
+  chainId: z.string(),
+  itemCode: z.string(),
+  countryCode: z.string(),
+  score: z.number(),
+});
+
+const BaselineResponseItemSchema = z.object({
+  itemCode: z.string(),
+  chainId: z.string(),
+  itemPrice: z.string(),
+  score: z.number(),
+});
+
+const Task4ProductDataSchema = z.looseObject({
+  chainId: z.string(),
+  itemCode: z.string(),
+  itemPrice: z.string().optional(),
+});
 
 const RUN_ID = '00000000-0000-4000-8000-000000000010';
 const CAMEL_CASE = /^[a-z][A-Za-z0-9]*$/;
@@ -176,9 +199,12 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
     }
   }
 
-  const carrefour = names.items.find((row) => row.chainId === 'carrefour');
-  assert.equal(carrefour?.subchainId, '001');
-  assert.equal(carrefour?.storeId, 'store-1');
+  const carrefour = must(
+    names.items.find((row) => row.chainId === 'carrefour'),
+    'expected carrefour row',
+  );
+  assert.equal(carrefour.subchainId, '001');
+  assert.equal(carrefour.storeId, 'store-1');
 
   await pool.query(`ALTER TABLE public.products ADD COLUMN future_note text`);
   await pool.query(
@@ -206,9 +232,9 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
 
   if ('runId' in first) {
     await refresh.recordDispatch(first.runId, 'uncertain');
-    const status = await refresh.getRun(first.runId, new Date(), 48);
-    assert.equal(status?.dispatchState, 'UNCERTAIN');
-    assert.equal(status?.status, 'PENDING');
+    const status = must(await refresh.getRun(first.runId), 'expected run');
+    assert.equal(status.dispatchState, 'UNCERTAIN');
+    assert.equal(status.status, 'PENDING');
     await pool.query(
       `UPDATE public.refresh_run_chains SET error_message = $2 WHERE run_id = $1`,
       [
@@ -217,10 +243,13 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
       ],
     );
     await refresh.recordDispatch(first.runId, 'rejected');
-    const failed = await refresh.getRun(first.runId, new Date(), 48);
-    assert.equal(failed?.status, 'FAILED');
-    assert.equal(failed?.dispatchState, 'REJECTED');
-    const planted = failed?.chains[0]?.errorMessage ?? '';
+    const failed = must(
+      await refresh.getRun(first.runId),
+      'expected failed run',
+    );
+    assert.equal(failed.status, 'FAILED');
+    assert.equal(failed.dispatchState, 'REJECTED');
+    const planted = failed.chains[0]?.errorMessage ?? '';
     assert.match(planted, /bearer \[redacted\]/);
     assert.equal(planted.includes('super-secret'), false);
     assert.equal(planted.includes('user:pass'), false);
@@ -230,11 +259,14 @@ test('search reads the scraper schema and returns scored camelCase rows', async 
     new Date('2026-10-31T12:00:00.000Z'),
     48,
   );
-  const quiet = chains.find((chain) => chain.id === 'keshet-teamim');
-  assert.equal(quiet?.productCount, 0);
-  assert.equal(quiet?.catalogUpdatedAt, null);
-  assert.equal(quiet?.sourceUpdatedAt, null);
-  assert.equal(quiet?.isStale, false);
+  const quiet = must(
+    chains.find((chain) => chain.id === 'keshet-teamim'),
+    'expected keshet-teamim chain',
+  );
+  assert.equal(quiet.productCount, 0);
+  assert.equal(quiet.catalogUpdatedAt, null);
+  assert.equal(quiet.sourceUpdatedAt, null);
+  assert.equal(quiet.isStale, false);
 
   const raced = await Promise.all([
     refresh.admit(['victory']),
@@ -374,13 +406,11 @@ test('batched keyword candidates preserve scoping, predicates, and per-phrase ra
         tokenize(phrase.trim()),
       );
     }
-    const explain = await pool.query(
+    const explain = await pool.query<{ 'QUERY PLAN'?: string }>(
       `EXPLAIN ${nameCandidatesBatchSql(phrases.length)}`,
       planValues,
     );
-    const plan = explain.rows
-      .map((row) => (row as { 'QUERY PLAN'?: string })['QUERY PLAN'] ?? '')
-      .join('\n');
+    const plan = explain.rows.map((row) => row['QUERY PLAN'] ?? '').join('\n');
     assert.ok(plan.length > 0, 'EXPLAIN returned a plan');
     assert.equal(
       /\bLimit\b/.test(plan),
@@ -450,21 +480,14 @@ async function verifyScopedSearch(
     const sku = await app.inject('/v1/search?country=es&queryType=sku&q=00123');
     assert.equal(sku.statusCode, 200);
     assert.deepEqual(
-      sku
-        .json()
-        .map(
-          ({
-            chainId,
-            itemCode,
-            countryCode,
-            score,
-          }: Record<string, unknown>) => [
-            chainId,
-            itemCode,
-            countryCode,
-            score,
-          ],
-        ),
+      readJson(sku, z.array(SkuRowSchema)).map(
+        ({ chainId, itemCode, countryCode, score }) => [
+          chainId,
+          itemCode,
+          countryCode,
+          score,
+        ],
+      ),
       [['carrefour-es', '00123', 'ES', 10000]],
     );
 
@@ -1179,7 +1202,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         readerB,
         SNAPSHOT_PHRASE,
         SNAPSHOT_DOCUMENT_IDS,
-        async () => undefined,
+        () => Promise.resolve(undefined),
       );
       assert.equal(stable.equal, true);
       assert.equal(stable.reused, true);
@@ -1243,7 +1266,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         readerB,
         SNAPSHOT_PHRASE,
         SNAPSHOT_DOCUMENT_IDS,
-        async () => undefined,
+        () => Promise.resolve(undefined),
       );
       assert.equal(inFlight.equal, true);
       assert.equal(inFlight.reused, true);
@@ -1268,7 +1291,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         readerB,
         SNAPSHOT_PHRASE,
         SNAPSHOT_DOCUMENT_IDS,
-        async () => undefined,
+        () => Promise.resolve(undefined),
       );
       assert.equal(afterCommit.equal, true);
       assert.deepEqual(
@@ -1331,7 +1354,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         readerB,
         SNAPSHOT_PHRASE,
         SNAPSHOT_DOCUMENT_IDS,
-        async () => undefined,
+        () => Promise.resolve(undefined),
       );
       assert.equal(afterBetweenCommit.reread, false);
       assert.deepEqual(
@@ -1522,7 +1545,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         readerB,
         costPhrases,
         costDocumentIds,
-        async () => undefined,
+        () => Promise.resolve(undefined),
       );
       await measureGuardedLocalMs(
         readerA,
@@ -1552,7 +1575,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
             readerB,
             costPhrases,
             costDocumentIds,
-            async () => undefined,
+            () => Promise.resolve(undefined),
           )
         ).localMs,
       );
@@ -1608,7 +1631,7 @@ test('snapshot guard preserves repeatable-read visibility on two real clients', 
         guardedMismatchWithReread: roundedSummary(guardedMismatchCosts),
       },
     };
-    console.log(`TASK1_SNAPSHOT ${JSON.stringify(snapshotReport)}`);
+    process.stdout.write(`TASK1_SNAPSHOT ${JSON.stringify(snapshotReport)}\n`);
   } finally {
     await Promise.all(
       [readerA, readerB, writer, reference].map((client) =>
@@ -1687,13 +1710,6 @@ interface BaselineVersion {
   label: 'v1' | 'v2';
   runId: string;
   prices: Readonly<Record<BaselineSku, string>>;
-}
-
-interface BaselineResponseItem {
-  itemCode: string;
-  chainId: string;
-  itemPrice: string;
-  score: number;
 }
 
 interface BaselineScenarioSpec {
@@ -1971,8 +1987,9 @@ function validateBaselineResponse(
           ['B02', 6],
           ['B03', 4],
         ];
-  assert.ok(Array.isArray(body), 'baseline search response must be an array');
-  const items = body as BaselineResponseItem[];
+  const parsed = z.array(BaselineResponseItemSchema).safeParse(body);
+  assert.ok(parsed.success, 'baseline search response must be an array');
+  const items = parsed.data;
   assert.deepEqual(
     items.map((item) => [item.itemCode, item.score]),
     expected,
@@ -2033,7 +2050,27 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     chainIds: [...BASELINE_CHAIN_IDS],
   };
   const markets = createMarketRegistry([localBinding]);
-  const catalog = new PgCatalog(pool, logger);
+  const poolWaitSamples: number[] = [];
+  let poolAcquisitions = 0;
+  let poolConnectErrors = 0;
+  const realPoolConnect = pool.connect.bind(pool);
+  const instrumentedPool: SqlPool = {
+    query: (sql, params) =>
+      params === undefined ? pool.query(sql) : pool.query(sql, [...params]),
+    connect: async () => {
+      const started = performance.now();
+      try {
+        const client = await realPoolConnect();
+        poolWaitSamples.push(performance.now() - started);
+        poolAcquisitions += 1;
+        return client;
+      } catch (error) {
+        poolConnectErrors += 1;
+        throw error;
+      }
+    },
+  };
+  const catalog = new PgCatalog(instrumentedPool, logger);
   const hybridSearch = createHybridSearch({
     catalog,
     logger,
@@ -2153,22 +2190,6 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
     );
     for (const client of warmedClients) client.release();
 
-    const poolWaitSamples: number[] = [];
-    let poolAcquisitions = 0;
-    let poolConnectErrors = 0;
-    const realPoolConnect = pool.connect.bind(pool);
-    pool.connect = (async () => {
-      const started = performance.now();
-      try {
-        const client = await realPoolConnect();
-        poolWaitSamples.push(performance.now() - started);
-        poolAcquisitions += 1;
-        return client;
-      } catch (error) {
-        poolConnectErrors += 1;
-        throw error;
-      }
-    }) as typeof pool.connect;
     const resetPoolMetrics = (): void => {
       poolWaitSamples.length = 0;
       poolAcquisitions = 0;
@@ -2242,13 +2263,13 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       if (spec.refreshWriter) {
         const writerClient = new pg.Client({ connectionString: databaseUrl });
         await writerClient.connect();
-        let stopWriter = false;
+        const writerState = { stopped: false };
         let replacementsCommitted = 0;
         let writerErrors = 0;
         const errorMessages: string[] = [];
         const writerTask = (async () => {
           let useV2 = true;
-          while (!stopWriter) {
+          while (!writerState.stopped) {
             const version = useV2 ? BASELINE_V2 : BASELINE_V1;
             try {
               await beginBaselineReplacement(writerClient, version);
@@ -2269,7 +2290,7 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
         try {
           await runWorkload(true);
         } finally {
-          stopWriter = true;
+          writerState.stopped = true;
           await writerTask;
           await writerClient.end().catch(() => undefined);
         }
@@ -2424,7 +2445,9 @@ test('hybrid search records rankings, latency, and pool waits', async () => {
       },
       scenarios,
     };
-    console.log(`HYBRID_SEARCH_MEASUREMENT ${JSON.stringify(baselineReport)}`);
+    process.stdout.write(
+      `HYBRID_SEARCH_MEASUREMENT ${JSON.stringify(baselineReport)}\n`,
+    );
 
     for (const scenario of scenarios) {
       assert.equal(
@@ -2855,16 +2878,18 @@ function task4VectorIds(): Map<string, readonly string[]> {
 }
 
 function assertTask4ProductVersion(
-  product: StoredProduct,
+  product: { chainId: string; itemCode: string; itemPrice?: string },
   prices: Readonly<Record<Task4ItemCode, string>>,
+  rawObject: object = product,
 ): void {
-  assert.ok(
-    product.itemCode in prices,
-    `unexpected product ${product.chainId}/${product.itemCode}`,
+  const expectedPrice = new Map<string, string>(Object.entries(prices)).get(
+    product.itemCode,
   );
-  assert.equal(product.itemPrice, prices[product.itemCode as Task4ItemCode]);
+  const msg = `unexpected product ${product.chainId}/${product.itemCode}`;
+  assert.notEqual(expectedPrice, undefined, msg);
+  assert.equal(product.itemPrice, expectedPrice);
   for (const key of ['phrase_idx', 'phraseIdx', 'hit_idx', 'hitIdx']) {
-    assert.equal(key in product, false, `leaked internal ordinal ${key}`);
+    assert.equal(key in rawObject, false, `leaked internal ordinal ${key}`);
   }
 }
 
@@ -2937,9 +2962,10 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
     ];
 
     const groups = await catalog.withSnapshot((reader) => {
-      const batch = reader.findByDocumentIdsBatch;
-      if (!batch) throw new Error('batch hydration is required');
-      return batch.call(reader, requests, TASK4_SCOPE);
+      if (!reader.findByDocumentIdsBatch) {
+        throw new Error('batch hydration is required');
+      }
+      return reader.findByDocumentIdsBatch(requests, TASK4_SCOPE);
     });
 
     assert.deepEqual(
@@ -2991,10 +3017,10 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
       chainIds: ['shufersal', 'victory'],
     };
     const alternate = await catalog.withSnapshot((reader) => {
-      const batch = reader.findByDocumentIdsBatch;
-      if (!batch) throw new Error('batch hydration is required');
-      return batch.call(
-        reader,
+      if (!reader.findByDocumentIdsBatch) {
+        throw new Error('batch hydration is required');
+      }
+      return reader.findByDocumentIdsBatch(
         [
           {
             phrase: 'mixed scope',
@@ -3008,7 +3034,9 @@ test('batched vector hydration preserves ordinals, bigint precision, duplicates,
         altScope,
       );
     });
-    assert.deepEqual(task4Codes(alternate[0]!.products), [
+    const alternateGroup = must(alternate[0], 'expected alternate group');
+    const alternateCodes = task4Codes(alternateGroup.products);
+    assert.deepEqual(alternateCodes, [
       ['shufersal', 'P1'],
       ['victory', 'V1'],
     ]);
@@ -3207,13 +3235,16 @@ test('production-like refresh committed between local phases forces one authorit
           ],
         ],
       );
+      const firstVectorProducts = must(
+        resolution.vectorLists[0],
+        'expected first vector list',
+      ).products;
       assert.equal(
-        new Set(task4Codes(resolution.vectorLists[0]!.products).map(String))
-          .size,
+        new Set(task4Codes(firstVectorProducts).map(String)).size,
         2,
       );
       assert.ok(
-        resolution.vectorLists[0]!.products.length > 2,
+        firstVectorProducts.length > 2,
         'fixture must keep the repeated hydrated row',
       );
 
@@ -3254,9 +3285,12 @@ test('production-like refresh committed between local phases forces one authorit
       assert.ok(fused.some((group) => group.rows[0]?.rowId === 'P1'));
       for (const group of fused) {
         for (const row of group.rows) {
+          const parsedData = Task4ProductDataSchema.safeParse(row.data);
+          assert.ok(parsedData.success, 'expected stored product row data');
           assertTask4ProductVersion(
-            row.data as StoredProduct,
+            parsedData.data,
             TASK4_VERSION_V2.prices,
+            row.data,
           );
         }
       }
@@ -3271,6 +3305,28 @@ test('production-like refresh committed between local phases forces one authorit
   }
 });
 
+async function runTask4LocalPhaseReuse(
+  catalog: PgCatalog,
+  pool: ReturnType<typeof createTask4SinglePool>,
+  prices: Readonly<Record<Task4ItemCode, string>>,
+) {
+  const phase = await readLocalKeywordPhase(catalog, TASK4_QUERY, TASK4_SCOPE);
+  await assertTask4PoolReleased(pool);
+  assertTask4KeywordVersion(phase.lists, prices);
+  const resolution = await resolveLocalVectorPhase(
+    catalog,
+    phase,
+    task4VectorIds(),
+    TASK4_SCOPE,
+  );
+  await assertTask4PoolReleased(pool);
+  assertTask4KeywordVersion(resolution.keywordLists, prices);
+  for (const { products } of resolution.vectorLists) {
+    for (const product of products) assertTask4ProductVersion(product, prices);
+  }
+  return { phase, resolution };
+}
+
 test('in-flight production-like refresh race with local phases preserves snapshot consistency and releases clients', async () => {
   const databaseUrl = await task4FixtureDatabase();
   const setup = new pg.Client({ connectionString: databaseUrl });
@@ -3284,58 +3340,23 @@ test('in-flight production-like refresh race with local phases preserves snapsho
       // Replacement already in flight before phase 1: both phases see v1 and reuse safely.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
       await beginTask4Replacement(writer, TASK4_VERSION_V2, 'shufersal');
-      const inFlightPhase = await readLocalKeywordPhase(
+      const inFlight = await runTask4LocalPhaseReuse(
         catalog,
-        TASK4_QUERY,
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assert.ok(inFlightPhase.snapshot);
-      assertTask4KeywordVersion(inFlightPhase.lists, TASK4_VERSION_V1.prices);
-      const inFlightResolution = await resolveLocalVectorPhase(
-        catalog,
-        inFlightPhase,
-        task4VectorIds(),
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assert.equal(inFlightResolution.reread, false);
-      assert.equal(inFlightResolution.snapshot, inFlightPhase.snapshot);
-      assertTask4KeywordVersion(
-        inFlightResolution.keywordLists,
+        pool,
         TASK4_VERSION_V1.prices,
       );
-      for (const { products } of inFlightResolution.vectorLists) {
-        for (const product of products)
-          assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
-      }
+      assert.ok(inFlight.phase.snapshot);
+      assert.equal(inFlight.resolution.reread, false);
+      assert.equal(inFlight.resolution.snapshot, inFlight.phase.snapshot);
       await writer.query('COMMIT');
-
-      const afterPhase = await readLocalKeywordPhase(
+      const after = await runTask4LocalPhaseReuse(
         catalog,
-        TASK4_QUERY,
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assert.ok(afterPhase.snapshot);
-      assertTask4KeywordVersion(afterPhase.lists, TASK4_VERSION_V2.prices);
-      const afterResolution = await resolveLocalVectorPhase(
-        catalog,
-        afterPhase,
-        task4VectorIds(),
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assert.equal(afterResolution.reread, false);
-      assert.equal(afterResolution.snapshot, afterPhase.snapshot);
-      assertTask4KeywordVersion(
-        afterResolution.keywordLists,
+        pool,
         TASK4_VERSION_V2.prices,
       );
-      for (const { products } of afterResolution.vectorLists) {
-        for (const product of products)
-          assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
-      }
+      assert.ok(after.phase.snapshot);
+      assert.equal(after.resolution.reread, false);
+      assert.equal(after.resolution.snapshot, after.phase.snapshot);
 
       // Writer starts between phases and stays uncommitted while phase 2 runs.
       await resetTask4Catalog(setup, TASK4_VERSION_V1);
@@ -3366,31 +3387,14 @@ test('in-flight production-like refresh race with local phases preserves snapsho
           assertTask4ProductVersion(product, TASK4_VERSION_V1.prices);
       }
       await writer.query('COMMIT');
-
-      const afterStartPhase = await readLocalKeywordPhase(
+      const afterStart = await runTask4LocalPhaseReuse(
         catalog,
-        TASK4_QUERY,
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assertTask4KeywordVersion(afterStartPhase.lists, TASK4_VERSION_V2.prices);
-      const afterStartResolution = await resolveLocalVectorPhase(
-        catalog,
-        afterStartPhase,
-        task4VectorIds(),
-        TASK4_SCOPE,
-      );
-      await assertTask4PoolReleased(pool);
-      assert.equal(afterStartResolution.reread, false);
-      assert.equal(afterStartResolution.snapshot, afterStartPhase.snapshot);
-      assertTask4KeywordVersion(
-        afterStartResolution.keywordLists,
+        pool,
         TASK4_VERSION_V2.prices,
       );
-      for (const { products } of afterStartResolution.vectorLists) {
-        for (const product of products)
-          assertTask4ProductVersion(product, TASK4_VERSION_V2.prices);
-      }
+      assert.ok(afterStart.phase.snapshot);
+      assert.equal(afterStart.resolution.reread, false);
+      assert.equal(afterStart.resolution.snapshot, afterStart.phase.snapshot);
     }
   } finally {
     await pool.end().catch(() => undefined);

@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { z } from 'zod';
 
+import { decodeWithSchema, parseJsonUnknown } from './contracts/decode.ts';
 import {
   createMarketRegistry,
   LOCAL_CATALOG_ADAPTER,
@@ -8,11 +10,10 @@ import {
   parseSourceBindings,
   type SourceAdapters,
 } from './contracts/markets.ts';
+import type { LogLevel } from './logger/types.ts';
 import type { SearchTraceConfigSnapshot } from './search/trace-types.ts';
 
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
-
-export interface SandboxPaymentConfig {
+interface SandboxPaymentConfig {
   enabled: true;
   serviceDatabaseUrl: string;
 }
@@ -26,7 +27,7 @@ export interface AuthConfig {
   googleOAuthFlowKey: Buffer;
 }
 
-export interface BillingConfig {
+interface BillingConfig {
   mockTopUpEnabled: boolean;
 }
 
@@ -113,13 +114,7 @@ const GITHUB_SETTINGS = [
   'GITHUB_TOKEN',
 ] as const;
 
-const LOG_LEVELS: readonly LogLevel[] = [
-  'debug',
-  'info',
-  'warn',
-  'error',
-  'fatal',
-];
+const LogLevelSchema = z.enum(['debug', 'info', 'warn', 'error', 'fatal']);
 const DUMMY_TURNSTILE_SECRET = /^[123]x0+AA$/;
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 10,
@@ -133,11 +128,11 @@ type Env = Readonly<Record<string, string | undefined>>;
 const DEFAULT_SEARCH_ADAPTERS = { [LOCAL_CATALOG_ADAPTER]: 'local' } as const;
 
 export const DEFAULT_RRF_K = 60;
-export const DEFAULT_EMBEDDING_BASE_URL =
+const DEFAULT_EMBEDDING_BASE_URL =
   'https://generativelanguage.googleapis.com/v1beta';
-export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
+const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
 
-export interface SemanticSearchSettings {
+interface SemanticSearchSettings {
   embeddingModel: string;
   embeddingApiKey: string;
   embeddingBaseUrl: string;
@@ -186,21 +181,6 @@ export function buildSearchTraceConfigSnapshot(
     zillizCollection: semantic ? semantic.collection : null,
     rerankModel: config.reranker ? config.reranker.model : null,
   };
-}
-
-export function requireDatabaseUrl(env: Env): string {
-  const missing: string[] = [];
-  const invalid: string[] = [];
-  if (!present(env.DATABASE_URL)) missing.push('DATABASE_URL');
-  const databaseUrl = readDatabaseUrl(
-    env.DATABASE_URL,
-    'DATABASE_URL',
-    invalid,
-  );
-  if (missing.length > 0 || invalid.length > 0 || databaseUrl === undefined) {
-    throw new ConfigError(missing, invalid);
-  }
-  return databaseUrl;
 }
 
 export function loadConfig(
@@ -282,6 +262,8 @@ export function loadConfig(
     invalid,
   );
 
+  const databaseSslRootCert = nonEmptyString(env.DATABASE_SSLROOTCERT);
+
   const config: StartupConfig = {
     port: readInt(env, 'PORT', 3000, 1, 65535, invalid),
     host: '0.0.0.0',
@@ -300,9 +282,7 @@ export function loadConfig(
     serviceDatabaseUrl: serviceDatabaseUrl ?? '',
     redisUrl: redisUrl ?? '',
     apiKeyPepper: apiKeyPepper ?? '',
-    ...(present(env.DATABASE_SSLROOTCERT)
-      ? { databaseSslRootCert: env.DATABASE_SSLROOTCERT }
-      : {}),
+    ...(databaseSslRootCert !== undefined ? { databaseSslRootCert } : {}),
     githubRepository: github.repository,
     githubWorkflowId: github.workflowId,
     githubRef: github.ref,
@@ -367,6 +347,88 @@ export function loadConfig(
   return config;
 }
 
+function readRerankerSettings(
+  env: Env,
+  timeoutMs: number,
+  invalid: string[],
+): { model: string; apiKey: string; timeoutMs: number } | undefined {
+  const model = env.RERANK_MODEL;
+  const rerankApiKey = readSecret(
+    env.RERANK_API_KEY,
+    'RERANK_API_KEY',
+    1,
+    invalid,
+  );
+  if (model && rerankApiKey) {
+    return { model, apiKey: rerankApiKey, timeoutMs };
+  }
+  return undefined;
+}
+
+function readSemanticSearchSettings(
+  env: Env,
+  timeoutMs: number,
+  options: {
+    embeddingModel: string;
+    embeddingBaseUrl: string;
+    dimensions: number;
+    topK: number;
+    similarityThreshold: number | undefined;
+  },
+  invalid: string[],
+): SemanticSearchSettings | undefined {
+  const embeddingApiKey = readSecret(
+    env.EMBEDDING_API_KEY,
+    'EMBEDDING_API_KEY',
+    1,
+    invalid,
+  );
+  const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
+  const zillizUri = nonEmptyString(env.ZILLIZ_URI);
+  const collection = nonEmptyString(env.ZILLIZ_COLLECTION);
+  if (zillizUri !== undefined && !isClusterUrl(zillizUri)) {
+    invalid.push('ZILLIZ_URI');
+  }
+  if (
+    collection !== undefined &&
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection)
+  ) {
+    invalid.push('ZILLIZ_COLLECTION');
+  }
+  if (!embeddingApiKey || !zillizToken || !collection || !zillizUri) {
+    return undefined;
+  }
+  return {
+    embeddingModel: options.embeddingModel,
+    embeddingApiKey,
+    embeddingBaseUrl: options.embeddingBaseUrl,
+    dimensions: options.dimensions,
+    topK: options.topK,
+    similarityThreshold: options.similarityThreshold,
+    zillizUri,
+    zillizToken,
+    collection,
+    timeoutMs,
+  };
+}
+
+function pushMissingHybridEnvVars(
+  env: Env,
+  vectorEnabled: boolean,
+  model: string | undefined,
+  zilliz: readonly string[],
+  missing: string[],
+): void {
+  if (vectorEnabled) {
+    if (model === undefined) missing.push('RERANK_MODEL');
+    for (const name of zilliz) {
+      if (!present(env[name])) missing.push(name);
+    }
+    if (!present(env.EMBEDDING_API_KEY)) missing.push('EMBEDDING_API_KEY');
+  }
+  if (!present(env.RERANK_API_KEY)) missing.push('RERANK_API_KEY');
+}
+
 function readHybridSettings(
   env: Env,
   timeoutMs: number,
@@ -413,51 +475,24 @@ function readHybridSettings(
   const vectorEnabled = zilliz.some((name) => env[name] !== undefined);
   if (model === undefined && !vectorEnabled) return { rerankLenCap };
 
-  if (vectorEnabled) {
-    if (model === undefined) missing.push('RERANK_MODEL');
-    for (const name of zilliz) {
-      if (!present(env[name])) missing.push(name);
-    }
-    if (!present(env.EMBEDDING_API_KEY)) missing.push('EMBEDDING_API_KEY');
-  }
-  if (!present(env.RERANK_API_KEY)) missing.push('RERANK_API_KEY');
+  pushMissingHybridEnvVars(env, vectorEnabled, model, zilliz, missing);
 
-  const embeddingApiKey = vectorEnabled
-    ? readSecret(env.EMBEDDING_API_KEY, 'EMBEDDING_API_KEY', 1, invalid)
-    : undefined;
-  const rerankApiKey = readSecret(
-    env.RERANK_API_KEY,
-    'RERANK_API_KEY',
-    1,
-    invalid,
-  );
-  const reranker =
-    model && rerankApiKey
-      ? { model, apiKey: rerankApiKey, timeoutMs }
-      : undefined;
+  const reranker = readRerankerSettings(env, timeoutMs, invalid);
   if (!vectorEnabled) return { rerankLenCap, reranker };
 
-  const zillizToken = readSecret(env.ZILLIZ_TOKEN, 'ZILLIZ_TOKEN', 1, invalid);
-  const zillizUri = env.ZILLIZ_URI;
-  const collection = env.ZILLIZ_COLLECTION;
-  if (present(zillizUri) && !isClusterUrl(zillizUri))
-    invalid.push('ZILLIZ_URI');
-  if (present(collection) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(collection))
-    invalid.push('ZILLIZ_COLLECTION');
-  if (!embeddingApiKey || !zillizToken || !collection || !zillizUri)
-    return { rerankLenCap, reranker };
-  const semanticSearch: SemanticSearchSettings = {
-    embeddingModel,
-    embeddingApiKey,
-    embeddingBaseUrl,
-    dimensions,
-    topK,
-    similarityThreshold,
-    zillizUri,
-    zillizToken,
-    collection,
+  const semanticSearch = readSemanticSearchSettings(
+    env,
     timeoutMs,
-  };
+    {
+      embeddingModel,
+      embeddingBaseUrl,
+      dimensions,
+      topK,
+      similarityThreshold,
+    },
+    invalid,
+  );
+  if (!semanticSearch) return { rerankLenCap, reranker };
   return { rerankLenCap, reranker, semanticSearch };
 }
 
@@ -558,15 +593,16 @@ function readManifest(path: string) {
 }
 
 function parseJson(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return undefined;
-  }
+  const parsed = parseJsonUnknown(value);
+  return parsed.ok ? parsed.value : undefined;
 }
 
-function present(value: string | undefined): value is string {
-  return value !== undefined && value.trim() !== '';
+function nonEmptyString(value: string | undefined): string | undefined {
+  return value !== undefined && value.trim() !== '' ? value : undefined;
+}
+
+function present(value: string | undefined): boolean {
+  return nonEmptyString(value) !== undefined;
 }
 
 function readSandboxPayments(
@@ -668,8 +704,8 @@ function readLogLevel(
   invalid: string[],
 ): LogLevel {
   if (value === undefined) return fallback;
-  if ((LOG_LEVELS as readonly string[]).includes(value))
-    return value as LogLevel;
+  const decoded = decodeWithSchema(LogLevelSchema, value);
+  if (decoded !== undefined) return decoded;
   invalid.push('LOG_LEVEL');
   return fallback;
 }
@@ -715,6 +751,17 @@ function readLastUsedSpacerMs(env: Env, invalid: string[]): number {
   return parsed;
 }
 
+function isDecimalString(value: string): boolean {
+  const unsigned = value.startsWith('-') ? value.slice(1) : value;
+  const dotIndex = unsigned.indexOf('.');
+  if (dotIndex === -1) {
+    return /^\d+$/.test(unsigned);
+  }
+  const integerPart = unsigned.slice(0, dotIndex);
+  const fractionalPart = unsigned.slice(dotIndex + 1);
+  return /^\d+$/.test(integerPart) && /^\d+$/.test(fractionalPart);
+}
+
 function readNumber<Fallback extends number | undefined>(
   env: Env,
   name: string,
@@ -725,7 +772,7 @@ function readNumber<Fallback extends number | undefined>(
 ): number | Fallback {
   const value = env[name];
   if (value === undefined) return fallback;
-  if (!/^-?\d+(?:\.\d+)?$/.test(value)) {
+  if (!isDecimalString(value)) {
     invalid.push(name);
     return fallback;
   }
@@ -756,14 +803,10 @@ function readAuthConfig(
       invalid,
     ) ?? '';
 
-  if (!present(env.GOOGLE_CLIENT_ID)) missing.push('GOOGLE_CLIENT_ID');
-  const googleClientId = present(env.GOOGLE_CLIENT_ID)
-    ? env.GOOGLE_CLIENT_ID
-    : '';
-  if (!present(env.GOOGLE_CLIENT_SECRET)) missing.push('GOOGLE_CLIENT_SECRET');
-  const googleClientSecret = present(env.GOOGLE_CLIENT_SECRET)
-    ? env.GOOGLE_CLIENT_SECRET
-    : '';
+  const googleClientId = nonEmptyString(env.GOOGLE_CLIENT_ID) ?? '';
+  if (googleClientId === '') missing.push('GOOGLE_CLIENT_ID');
+  const googleClientSecret = nonEmptyString(env.GOOGLE_CLIENT_SECRET) ?? '';
+  if (googleClientSecret === '') missing.push('GOOGLE_CLIENT_SECRET');
   const googleOAuthFlowKey = readGoogleFlowKey(
     env.GOOGLE_OAUTH_FLOW_KEY,
     missing,
@@ -788,7 +831,7 @@ const CONSOLE_MOCK_TOPUP_ELIGIBLE_ENVS: ReadonlySet<string> = new Set([
   'sandbox',
 ]);
 
-export function isConsoleMockTopUpEnvironmentEligible(
+function isConsoleMockTopUpEnvironmentEligible(
   logEnv: string,
   sandboxPaymentsEnabled = false,
 ): boolean {
@@ -830,7 +873,7 @@ function readBillingConfig(
   };
 }
 
-export function isMockTopUpEnabled(
+function isMockTopUpEnabled(
   value: string | undefined,
   invalid?: string[],
 ): boolean {
@@ -839,6 +882,32 @@ export function isMockTopUpEnabled(
   if (value === 'false' || value === '0') return false;
   invalid?.push('BILLING_MOCK_TOPUP_ENABLED');
   return false;
+}
+
+function pushMissingPaddleEnvVars(
+  env: Env,
+  checkoutEnvironment: 'sandbox' | 'live',
+  missing: string[],
+): void {
+  const vars =
+    checkoutEnvironment === 'sandbox'
+      ? [
+          'PADDLE_SANDBOX_API_KEY',
+          'PADDLE_SANDBOX_CLIENT_TOKEN',
+          'PADDLE_SANDBOX_WEBHOOK_SECRET',
+          'PADDLE_SANDBOX_STARTER_PRICE_ID',
+          'PADDLE_SANDBOX_PRO_PRICE_ID',
+        ]
+      : [
+          'PADDLE_LIVE_API_KEY',
+          'PADDLE_LIVE_CLIENT_TOKEN',
+          'PADDLE_LIVE_WEBHOOK_SECRET',
+          'PADDLE_LIVE_STARTER_PRICE_ID',
+          'PADDLE_LIVE_PRO_PRICE_ID',
+        ];
+  for (const name of vars) {
+    if (!present(env[name])) missing.push(name);
+  }
 }
 
 function readPaddleConfig(
@@ -868,25 +937,7 @@ function readPaddleConfig(
   if (subscriptionsEnabled && checkoutEnvironment !== undefined) {
     const activeConfig = checkoutEnvironment === 'sandbox' ? sandbox : live;
     if (!activeConfig) {
-      const vars =
-        checkoutEnvironment === 'sandbox'
-          ? [
-              'PADDLE_SANDBOX_API_KEY',
-              'PADDLE_SANDBOX_CLIENT_TOKEN',
-              'PADDLE_SANDBOX_WEBHOOK_SECRET',
-              'PADDLE_SANDBOX_STARTER_PRICE_ID',
-              'PADDLE_SANDBOX_PRO_PRICE_ID',
-            ]
-          : [
-              'PADDLE_LIVE_API_KEY',
-              'PADDLE_LIVE_CLIENT_TOKEN',
-              'PADDLE_LIVE_WEBHOOK_SECRET',
-              'PADDLE_LIVE_STARTER_PRICE_ID',
-              'PADDLE_LIVE_PRO_PRICE_ID',
-            ];
-      for (const name of vars) {
-        if (!present(env[name])) missing.push(name);
-      }
+      pushMissingPaddleEnvVars(env, checkoutEnvironment, missing);
     }
   }
 
@@ -905,26 +956,42 @@ function readPaddleEnvConfig(
   invalid: string[],
 ): PaddleEnvConfig | undefined {
   const prefix = environment === 'sandbox' ? 'PADDLE_SANDBOX_' : 'PADDLE_LIVE_';
-  const vars = [
-    `${prefix}API_KEY`,
-    `${prefix}CLIENT_TOKEN`,
-    `${prefix}WEBHOOK_SECRET`,
-    `${prefix}STARTER_PRICE_ID`,
-    `${prefix}PRO_PRICE_ID`,
+  const rawApiKey = env[`${prefix}API_KEY`];
+  const rawClientToken = env[`${prefix}CLIENT_TOKEN`];
+  const rawWebhookSecret = env[`${prefix}WEBHOOK_SECRET`];
+  const rawStarterPriceId = env[`${prefix}STARTER_PRICE_ID`];
+  const rawProPriceId = env[`${prefix}PRO_PRICE_ID`];
+
+  const entries = [
+    [`${prefix}API_KEY`, rawApiKey],
+    [`${prefix}CLIENT_TOKEN`, rawClientToken],
+    [`${prefix}WEBHOOK_SECRET`, rawWebhookSecret],
+    [`${prefix}STARTER_PRICE_ID`, rawStarterPriceId],
+    [`${prefix}PRO_PRICE_ID`, rawProPriceId],
   ] as const;
 
-  const anyPresent = vars.some((name) => present(env[name]));
-  if (!anyPresent) return undefined;
+  if (!entries.some(([, value]) => present(value))) return undefined;
 
-  for (const name of vars) {
-    if (!present(env[name])) missing.push(name);
+  let anyMissing = false;
+  for (const [name, value] of entries) {
+    if (!present(value)) {
+      missing.push(name);
+      anyMissing = true;
+    }
+  }
+  if (
+    anyMissing ||
+    rawApiKey === undefined ||
+    rawClientToken === undefined ||
+    rawWebhookSecret === undefined ||
+    rawStarterPriceId === undefined ||
+    rawProPriceId === undefined
+  ) {
+    return undefined;
   }
 
-  const varSet = new Set<string>(vars);
-  if (missing.some((m) => varSet.has(m))) return undefined;
-
-  const starterPriceId = env[`${prefix}STARTER_PRICE_ID`]!.trim();
-  const proPriceId = env[`${prefix}PRO_PRICE_ID`]!.trim();
+  const starterPriceId = rawStarterPriceId.trim();
+  const proPriceId = rawProPriceId.trim();
   if (starterPriceId === proPriceId) {
     invalid.push(`${prefix}STARTER_PRICE_ID`);
     invalid.push(`${prefix}PRO_PRICE_ID`);
@@ -932,9 +999,9 @@ function readPaddleEnvConfig(
   }
 
   return {
-    apiKey: env[`${prefix}API_KEY`]!.trim(),
-    clientToken: env[`${prefix}CLIENT_TOKEN`]!.trim(),
-    webhookSecret: env[`${prefix}WEBHOOK_SECRET`]!.trim(),
+    apiKey: rawApiKey.trim(),
+    clientToken: rawClientToken.trim(),
+    webhookSecret: rawWebhookSecret.trim(),
     starterPriceId,
     proPriceId,
   };
@@ -1033,14 +1100,15 @@ function readAppOrigin(
   missing: string[],
   invalid: string[],
 ): string {
-  if (!present(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) {
     if (!production) return 'http://localhost:5173';
     missing.push('APP_ORIGIN');
     return '';
   }
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push('APP_ORIGIN');
     return '';
@@ -1054,7 +1122,7 @@ function readAppOrigin(
     url.pathname !== '/' ||
     url.search !== '' ||
     url.hash !== '' ||
-    url.origin !== value
+    url.origin !== raw
   ) {
     invalid.push('APP_ORIGIN');
     return '';
@@ -1079,16 +1147,17 @@ function readGoogleFlowKey(
   missing: string[],
   invalid: string[],
 ): Buffer {
-  if (!present(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) {
     missing.push('GOOGLE_OAUTH_FLOW_KEY');
     return Buffer.alloc(0);
   }
-  if (/^[0-9a-fA-F]{64}$/.test(value)) {
-    return Buffer.from(value, 'hex');
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, 'hex');
   }
-  if (/^[A-Za-z0-9_-]{43}$/.test(value)) {
-    const decoded = Buffer.from(value, 'base64url');
-    if (decoded.length === 32 && decoded.toString('base64url') === value) {
+  if (/^[A-Za-z0-9_-]{43}$/.test(raw)) {
+    const decoded = Buffer.from(raw, 'base64url');
+    if (decoded.length === 32 && decoded.toString('base64url') === raw) {
       return decoded;
     }
   }
@@ -1102,12 +1171,13 @@ function readSecret(
   minLength: number,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
-  if (value.length < minLength || /\s/.test(value)) {
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
+  if (raw.length < minLength || /\s/.test(raw)) {
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }
 
 function readPattern(
@@ -1116,11 +1186,13 @@ function readPattern(
   pattern: RegExp,
   invalid: string[],
 ): string {
-  if (!present(value) || !pattern.test(value)) {
-    if (present(value)) invalid.push(name);
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return '';
+  if (!pattern.test(raw)) {
+    invalid.push(name);
     return '';
   }
-  return value;
+  return raw;
 }
 
 function readBounded(
@@ -1130,11 +1202,13 @@ function readBounded(
   pattern: RegExp,
   invalid: string[],
 ): string {
-  if (!present(value) || value.length > max || !pattern.test(value)) {
-    if (present(value)) invalid.push(name);
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return '';
+  if (raw.length > max || !pattern.test(raw)) {
+    invalid.push(name);
     return '';
   }
-  return value;
+  return raw;
 }
 
 function readOptionalDatabaseUrl(
@@ -1155,10 +1229,11 @@ function readDatabaseUrl(
   name: string,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push(name);
     return undefined;
@@ -1180,7 +1255,7 @@ function readDatabaseUrl(
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }
 
 function readRedisUrl(
@@ -1188,10 +1263,11 @@ function readRedisUrl(
   name: string,
   invalid: string[],
 ): string | undefined {
-  if (!present(value)) return undefined;
+  const raw = nonEmptyString(value);
+  if (raw === undefined) return undefined;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(raw);
   } catch {
     invalid.push(name);
     return undefined;
@@ -1209,5 +1285,5 @@ function readRedisUrl(
     invalid.push(name);
     return undefined;
   }
-  return value;
+  return raw;
 }

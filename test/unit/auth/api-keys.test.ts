@@ -47,8 +47,8 @@ test('parseApiKey correctly parses valid keys', async () => {
   const parsed = parseApiKey(generated.plaintext);
 
   assert.ok(parsed);
-  assert.equal(parsed?.keyId, generated.keyId);
-  assert.equal(parsed?.secret, generated.secret);
+  assert.equal(parsed.keyId, generated.keyId);
+  assert.equal(parsed.secret, generated.secret);
 });
 
 test('parseApiKey returns null for invalid keys', async () => {

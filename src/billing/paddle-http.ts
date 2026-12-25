@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import type {
   PaddleEnvironment,
   PaddleProviderStatus,
@@ -7,6 +9,132 @@ const origins: Record<PaddleEnvironment, string> = {
   sandbox: 'https://sandbox-api.paddle.com',
   live: 'https://api.paddle.com',
 };
+
+const PaddleBillingPeriodSchema = z.object({
+  starts_at: z.string(),
+  ends_at: z.string(),
+});
+
+const PaddleItemSchema = z.object({
+  price: z.object({ id: z.string() }),
+  quantity: z.number(),
+  trial_dates: PaddleBillingPeriodSchema.nullable().optional(),
+});
+
+const PaddleProviderStatusSchema = z.enum([
+  'active',
+  'trialing',
+  'past_due',
+  'paused',
+  'canceled',
+]);
+
+const PaddleScheduledChangeSchema = z.object({
+  action: z.enum(['cancel', 'pause', 'resume']),
+  effective_at: z.string(),
+});
+
+const PaddleCustomDataSchema = z.record(z.string(), z.unknown()).nullable();
+
+const PaddleSubscriptionSchema = z.object({
+  id: z.string(),
+  customer_id: z.string(),
+  status: PaddleProviderStatusSchema,
+  items: z.array(PaddleItemSchema),
+  current_billing_period: PaddleBillingPeriodSchema.nullable(),
+  scheduled_change: PaddleScheduledChangeSchema.nullable(),
+  canceled_at: z.string().nullable(),
+  next_billed_at: z.string().nullable(),
+  custom_data: PaddleCustomDataSchema,
+});
+
+const PaddleTransactionStatusSchema = z.enum([
+  'draft',
+  'ready',
+  'billed',
+  'paid',
+  'completed',
+  'canceled',
+  'past_due',
+]);
+
+const PaddleTransactionOriginSchema = z.enum([
+  'api',
+  'web',
+  'subscription_charge',
+  'subscription_payment_method_change',
+  'subscription_recurring',
+  'subscription_update',
+]);
+
+const PaddleTransactionSchema = z.object({
+  id: z.string(),
+  customer_id: z.string().nullable(),
+  subscription_id: z.string().nullable(),
+  status: PaddleTransactionStatusSchema,
+  origin: PaddleTransactionOriginSchema,
+  items: z.array(PaddleItemSchema),
+  billing_period: PaddleBillingPeriodSchema.nullable(),
+  payments: z.array(z.object({ status: z.string(), created_at: z.string() })),
+  custom_data: PaddleCustomDataSchema,
+  checkout: z.object({ url: z.string() }).nullable(),
+  updated_at: z.string(),
+});
+
+const PaddleCustomerSchema = z.object({
+  id: z.string(),
+  email: z.string(),
+  status: z.enum(['active', 'archived']),
+  custom_data: PaddleCustomDataSchema,
+});
+
+const PaddlePreviewTransactionDetailsSchema = z.object({
+  totals: z.object({
+    balance: z.string(),
+    grand_total: z.string(),
+    currency_code: z.string(),
+  }),
+});
+
+const PaddlePreviewTransactionSchema = z.object({
+  details: PaddlePreviewTransactionDetailsSchema,
+});
+
+const PaddleSubscriptionPreviewSchema = z.object({
+  customer_id: z.string(),
+  next_billed_at: z.string().nullable(),
+  immediate_transaction: PaddlePreviewTransactionSchema.nullable(),
+  next_transaction: PaddlePreviewTransactionSchema.nullable(),
+  recurring_transaction_details:
+    PaddlePreviewTransactionDetailsSchema.nullable(),
+});
+
+const PaddlePortalSessionSchema = z.object({
+  customer_id: z.string(),
+  urls: z.object({
+    general: z.object({ overview: z.string() }),
+    subscriptions: z
+      .array(
+        z.object({
+          id: z.string(),
+          update_subscription_payment_method: z.string().optional(),
+          cancel_subscription: z.string(),
+        }),
+      )
+      .optional(),
+  }),
+});
+
+const PaddleSubscriptionsArraySchema = z.array(PaddleSubscriptionSchema);
+const PaddleTransactionsArraySchema = z.array(PaddleTransactionSchema);
+
+function decodePaddleData<T>(schema: z.ZodType<T>, data: unknown): T {
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) {
+    throw new Error('Invalid Paddle response');
+  }
+  return parsed.data;
+}
 
 export interface PaddleBillingPeriod {
   starts_at: string;
@@ -34,7 +162,7 @@ export interface PaddleSubscription {
   custom_data: Record<string, unknown> | null;
 }
 
-export type PaddleTransactionStatus =
+type PaddleTransactionStatus =
   'draft' | 'ready' | 'billed' | 'paid' | 'completed' | 'canceled' | 'past_due';
 export type PaddleTransactionOrigin =
   | 'api'
@@ -56,13 +184,6 @@ export interface PaddleTransaction {
   custom_data: Record<string, unknown> | null;
   checkout: { url: string } | null;
   updated_at: string;
-}
-
-interface PaddleCustomer {
-  id: string;
-  email: string;
-  status: 'active' | 'archived';
-  custom_data: Record<string, unknown> | null;
 }
 
 interface PaddlePriceItem {
@@ -88,32 +209,6 @@ export interface PaddleSubscriptionUpdate {
   on_payment_failure?: 'prevent_change' | 'apply_change';
   scheduled_change?: null;
   custom_data?: Record<string, unknown> | null;
-}
-
-interface PaddlePreviewTransaction {
-  details: {
-    totals: { balance: string; grand_total: string; currency_code: string };
-  };
-}
-
-interface PaddleSubscriptionPreview {
-  customer_id: string;
-  next_billed_at: string | null;
-  immediate_transaction: PaddlePreviewTransaction | null;
-  next_transaction: PaddlePreviewTransaction | null;
-  recurring_transaction_details: PaddlePreviewTransaction['details'] | null;
-}
-
-interface PaddlePortalSession {
-  customer_id: string;
-  urls: {
-    general: { overview: string };
-    subscriptions?: {
-      id: string;
-      update_subscription_payment_method?: string;
-      cancel_subscription: string;
-    }[];
-  };
 }
 
 interface TransactionFilters {
@@ -213,20 +308,19 @@ export function createPaddleHttpClient(
   }
 
   async function one<T>(
+    schema: z.ZodType<T>,
     path: string,
     method: 'GET' | 'POST' | 'PATCH' = 'GET',
     body?: object,
   ): Promise<T> {
     const { data } = await request(path, method, body);
-    if (typeof data !== 'object' || data === null || Array.isArray(data))
-      throw new Error('Invalid Paddle response');
-    return data as T;
+    return decodePaddleData(schema, data);
   }
 
   return {
     environment,
     getSubscription: (id: string) =>
-      one<PaddleSubscription>(resourcePath('subscriptions', id, 'sub_')),
+      one(PaddleSubscriptionSchema, resourcePath('subscriptions', id, 'sub_')),
     async listSubscriptionsByCustomer(
       customerId: string,
     ): Promise<PaddleSubscription[]> {
@@ -244,8 +338,9 @@ export function createPaddleHttpClient(
           undefined,
           query,
         );
-        if (!Array.isArray(data)) throw new Error('Invalid Paddle response');
-        subscriptions.push(...(data as PaddleSubscription[]));
+        subscriptions.push(
+          ...decodePaddleData(PaddleSubscriptionsArraySchema, data),
+        );
         if (!meta?.pagination?.has_more) return subscriptions;
         const next = meta.pagination.next;
         const cursor =
@@ -259,7 +354,7 @@ export function createPaddleHttpClient(
       }
     },
     getTransaction: (id: string) =>
-      one<PaddleTransaction>(resourcePath('transactions', id, 'txn_')),
+      one(PaddleTransactionSchema, resourcePath('transactions', id, 'txn_')),
     async listTransactions(
       filters: TransactionFilters,
     ): Promise<PaddleTransaction[]> {
@@ -271,25 +366,26 @@ export function createPaddleHttpClient(
         if (value !== undefined) query.set(key, String(value));
       }
       const { data } = await request('/transactions', 'GET', undefined, query);
-      if (!Array.isArray(data)) throw new Error('Invalid Paddle response');
-      return data as PaddleTransaction[];
+      return decodePaddleData(PaddleTransactionsArraySchema, data);
     },
     createCustomer: (body: {
       email: string;
       custom_data?: Record<string, unknown>;
-    }) => one<PaddleCustomer>('/customers', 'POST', body),
+    }) => one(PaddleCustomerSchema, '/customers', 'POST', body),
     getCustomer: (id: string) =>
-      one<PaddleCustomer>(resourcePath('customers', id, 'ctm_')),
+      one(PaddleCustomerSchema, resourcePath('customers', id, 'ctm_')),
     createTransaction: (body: CreateTransaction) =>
-      one<PaddleTransaction>('/transactions', 'POST', body),
+      one(PaddleTransactionSchema, '/transactions', 'POST', body),
     previewSubscriptionUpdate: (id: string, body: PaddleSubscriptionUpdate) =>
-      one<PaddleSubscriptionPreview>(
+      one(
+        PaddleSubscriptionPreviewSchema,
         `${resourcePath('subscriptions', id, 'sub_')}/preview`,
         'PATCH',
         body,
       ),
     updateSubscription: (id: string, body: PaddleSubscriptionUpdate) =>
-      one<PaddleSubscription>(
+      one(
+        PaddleSubscriptionSchema,
         resourcePath('subscriptions', id, 'sub_'),
         'PATCH',
         body,
@@ -298,13 +394,15 @@ export function createPaddleHttpClient(
       id: string,
       body: { effective_from: 'immediately' | 'next_billing_period' },
     ) =>
-      one<PaddleSubscription>(
+      one(
+        PaddleSubscriptionSchema,
         `${resourcePath('subscriptions', id, 'sub_')}/cancel`,
         'POST',
         body,
       ),
     createCustomerPortalSession: (id: string, subscriptionIds?: string[]) =>
-      one<PaddlePortalSession>(
+      one(
+        PaddlePortalSessionSchema,
         `${resourcePath('customers', id, 'ctm_')}/portal-sessions`,
         'POST',
         {

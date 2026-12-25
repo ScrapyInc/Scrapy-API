@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyReply, FastifyRequest } from 'fastify';
-import type pg from 'pg';
 
 import { hashSecret } from '../../../src/auth/api-keys.ts';
+import type { SqlClient, SqlPool } from '../../../src/db/rows.ts';
 import { createApiKeyMiddleware } from '../../../src/http/api-key-middleware.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const PEPPER = 'test-pepper-32-characters-minimum-length';
 const SECRET = 'unit-test-secret';
@@ -16,21 +16,20 @@ process.env.API_KEY_PEPPER = PEPPER;
 
 function fakePool(
   tierId: string,
-  apiKeyOverrides: Record<string, unknown> = {},
-): pg.Pool {
-  const client = {
-    async query(sql: string) {
+  apiKeyOverrides: { [key: string]: unknown } = {},
+): SqlPool {
+  const client: SqlClient = {
+    query(sql: string) {
       const query = sql.replace(/\s+/g, ' ');
       if (query.includes('FROM api_keys WHERE key_id')) {
-        // Convert last_used_at from string to Date if provided
-        const overrides: Record<string, unknown> = { ...apiKeyOverrides };
+        const overrides: { [key: string]: unknown } = { ...apiKeyOverrides };
         if (
           overrides.last_used_at &&
           typeof overrides.last_used_at === 'string'
         ) {
           overrides.last_used_at = new Date(overrides.last_used_at);
         }
-        return {
+        return Promise.resolve({
           rows: [
             {
               id: '00000000-0000-4000-8000-000000000001',
@@ -50,10 +49,11 @@ function fakePool(
               ...overrides,
             },
           ],
-        };
+          rowCount: 1,
+        });
       }
       if (query.includes('FROM users WHERE id')) {
-        return {
+        return Promise.resolve({
           rows: [
             {
               id: '00000000-0000-4000-8000-000000000002',
@@ -68,44 +68,20 @@ function fakePool(
               updated_at: new Date(),
             },
           ],
-        };
+          rowCount: 1,
+        });
       }
-      return { rows: [] };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
-    release() {
-      return undefined;
-    },
+    release: () => undefined,
   };
   return {
-    async connect() {
-      return client;
-    },
-    async query(sql: string) {
-      return client.query(sql);
-    },
-  } as unknown as pg.Pool;
+    connect: () => Promise.resolve(client),
+    query: (sql) => client.query(sql),
+  };
 }
 
-function requestFor(): FastifyRequest {
-  return {
-    headers: { authorization: `Bearer sk_live_${KEY_ID}_${SECRET}` },
-    log: {
-      error: () => undefined,
-      info: () => undefined,
-      warn: () => undefined,
-      debug: () => undefined,
-      fatal: () => undefined,
-      child: () => ({
-        error: () => undefined,
-        info: () => undefined,
-        warn: () => undefined,
-        debug: () => undefined,
-        fatal: () => undefined,
-        child: () => ({}),
-      }),
-    },
-  } as unknown as FastifyRequest;
-}
+const AUTH_HEADERS = { authorization: `Bearer sk_live_${KEY_ID}_${SECRET}` };
 
 const logger = createLoggerFactory({
   level: 'error',
@@ -116,11 +92,16 @@ const logger = createLoggerFactory({
 
 test('API key middleware attaches the user persisted tier', async () => {
   const middleware = createApiKeyMiddleware(fakePool('paid_starter'), logger);
-  const request = requestFor();
+  const { result, error } = await runWithFastify(
+    { headers: AUTH_HEADERS },
+    async (request, reply) => {
+      await middleware(request, reply);
+      return request.apiKeyUser?.tier;
+    },
+  );
 
-  await middleware(request, {} as FastifyReply);
-
-  assert.equal(request.apiKeyUser?.tier, 'paid_starter');
+  assert.equal(error, undefined);
+  assert.equal(result, 'paid_starter');
 });
 
 test('last_used_at is updated on first auth (null)', async () => {
@@ -129,15 +110,18 @@ test('last_used_at is updated on first auth (null)', async () => {
 
   const middleware = createApiKeyMiddleware(fakePool('free'), logger, {
     lastUsedSpacerMs: 60_000,
-    touchApiKeyLastUsed: async (id, now, spacer) => {
+    touchApiKeyLastUsed: (id, now, spacer) => {
       updateCalled = true;
       updateArgs = [id, now, spacer];
+      return Promise.resolve();
     },
   });
-  const request = requestFor();
+  const { error } = await runWithFastify(
+    { headers: AUTH_HEADERS },
+    (request, reply) => middleware(request, reply),
+  );
 
-  await middleware(request, {} as FastifyReply);
-
+  assert.equal(error, undefined);
   assert.equal(updateCalled, true);
   assert.equal(updateArgs[0], '00000000-0000-4000-8000-000000000001');
   assert.ok(updateArgs[1] instanceof Date);
@@ -146,45 +130,51 @@ test('last_used_at is updated on first auth (null)', async () => {
 
 test('last_used_at is NOT updated when within spacer', async () => {
   let updateCalled = false;
-  const past = new Date(Date.now() - 10_000); // 10 seconds ago
+  const past = new Date(Date.now() - 10_000);
 
   const middleware = createApiKeyMiddleware(
     fakePool('free', { last_used_at: past.toISOString() }),
     logger,
     {
       lastUsedSpacerMs: 60_000,
-      touchApiKeyLastUsed: async () => {
+      touchApiKeyLastUsed: () => {
         updateCalled = true;
+        return Promise.resolve();
       },
       now: () => new Date(),
     },
   );
-  const request = requestFor();
+  const { error } = await runWithFastify(
+    { headers: AUTH_HEADERS },
+    (request, reply) => middleware(request, reply),
+  );
 
-  await middleware(request, {} as FastifyReply);
-
+  assert.equal(error, undefined);
   assert.equal(updateCalled, false);
 });
 
 test('last_used_at IS updated when at/after spacer', async () => {
   let updateCalled = false;
-  const past = new Date(Date.now() - 70_000); // 70 seconds ago
+  const past = new Date(Date.now() - 70_000);
 
   const middleware = createApiKeyMiddleware(
     fakePool('free', { last_used_at: past.toISOString() }),
     logger,
     {
       lastUsedSpacerMs: 60_000,
-      touchApiKeyLastUsed: async () => {
+      touchApiKeyLastUsed: () => {
         updateCalled = true;
+        return Promise.resolve();
       },
       now: () => new Date(),
     },
   );
-  const request = requestFor();
+  const { error } = await runWithFastify(
+    { headers: AUTH_HEADERS },
+    (request, reply) => middleware(request, reply),
+  );
 
-  await middleware(request, {} as FastifyReply);
-
+  assert.equal(error, undefined);
   assert.equal(updateCalled, true);
 });
 
@@ -194,15 +184,20 @@ test('last_used_at IS updated every call when spacerMs === 0', async () => {
 
   const middleware = createApiKeyMiddleware(fakePool('free'), logger, {
     lastUsedSpacerMs: 0,
-    touchApiKeyLastUsed: async () => {
+    touchApiKeyLastUsed: () => {
       updateCount++;
+      return Promise.resolve();
     },
     now: nowFn,
   });
 
-  await middleware(requestFor(), {} as FastifyReply);
-  await middleware(requestFor(), {} as FastifyReply);
-  await middleware(requestFor(), {} as FastifyReply);
+  for (let i = 0; i < 3; i += 1) {
+    const { error } = await runWithFastify(
+      { headers: AUTH_HEADERS },
+      (request, reply) => middleware(request, reply),
+    );
+    assert.equal(error, undefined);
+  }
 
   assert.equal(updateCount, 3);
 });
@@ -212,18 +207,21 @@ test('DB error during last_used_at update is caught and logged, auth succeeds', 
 
   const middleware = createApiKeyMiddleware(fakePool('free'), logger, {
     lastUsedSpacerMs: 60_000,
-    touchApiKeyLastUsed: async () => {
-      throw new Error('DB down');
-    },
+    touchApiKeyLastUsed: () => Promise.reject(new Error('DB down')),
     now: () => new Date(),
   });
-  const request = requestFor();
-  request.log.error = () => {
-    errorLogged = true;
-  };
+  const { result, error } = await runWithFastify(
+    { headers: AUTH_HEADERS },
+    async (request, reply) => {
+      request.log.error = () => {
+        errorLogged = true;
+      };
+      await middleware(request, reply);
+      return request.apiKeyUser;
+    },
+  );
 
-  await middleware(request, {} as FastifyReply);
-
+  assert.equal(error, undefined);
   assert.equal(errorLogged, true);
-  assert.ok(request.apiKeyUser);
+  assert.ok(result);
 });

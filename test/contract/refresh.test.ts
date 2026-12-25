@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
@@ -10,6 +11,18 @@ import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { DispatchOutcome } from '../../src/refresh/dispatch.ts';
 import type { RefreshStore } from '../../src/refresh/store.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import { readError, readJson } from '../helpers/assert.ts';
+
+const RefreshCreatedSchema = z.object({
+  status: z.string(),
+  dispatchState: z.string(),
+  statusUrl: z.string(),
+});
+const ConflictErrorSchema = z.object({
+  error: z.object({
+    details: z.array(z.object({ runId: z.string().optional() })),
+  }),
+});
 
 function config(github = false): AppConfig {
   return createTestConfig({
@@ -26,19 +39,18 @@ function store(
   const calls: string[] = [];
   return {
     calls,
-    async admit(chains) {
+    admit(chains) {
       calls.push(`admit:${chains.join(',')}`);
-      return { runId: '00000000-0000-4000-8000-000000000001' };
+      return Promise.resolve({
+        runId: '00000000-0000-4000-8000-000000000001',
+      });
     },
-    async recordDispatch(_runId, outcome) {
+    recordDispatch(_runId, outcome) {
       calls.push(`dispatch:${outcome}`);
+      return Promise.resolve();
     },
-    async getRun() {
-      return null;
-    },
-    async listChains() {
-      return [];
-    },
+    getRun: () => Promise.resolve(null),
+    listChains: () => Promise.resolve([]),
     ...overrides,
   };
 }
@@ -76,28 +88,21 @@ test('refresh rejects a bad chain list and does not admit when dispatch is not c
     payload: {},
   });
   assert.equal(unconfigured.statusCode, 503);
-  assert.equal(
-    unconfigured.json<{ error: { code: string } }>().error.code,
-    'DISPATCH_UNAVAILABLE',
-  );
+  assert.equal(readError(unconfigured).error.code, 'DISPATCH_UNAVAILABLE');
   assert.deepEqual(refreshStore.calls, []);
   await app.close();
 });
 
 test('refresh returns 202, 409, or 503 from admission and dispatch without calling GitHub', async () => {
   const accepted = store();
-  const app = appFor(accepted, true, async () => 'acknowledged');
+  const app = appFor(accepted, true, () => Promise.resolve('acknowledged'));
   const created = await app.inject({
     method: 'POST',
     url: '/v1/refreshes',
     payload: { chains: ['victory', 'victory'] },
   });
   assert.equal(created.statusCode, 202);
-  const createdBody = created.json<{
-    status: string;
-    dispatchState: string;
-    statusUrl: string;
-  }>();
+  const createdBody = readJson(created, RefreshCreatedSchema);
   assert.equal(createdBody.status, 'PENDING');
   assert.equal(createdBody.dispatchState, 'ACKNOWLEDGED');
   assert.equal(
@@ -106,7 +111,9 @@ test('refresh returns 202, 409, or 503 from admission and dispatch without calli
   );
   assert.equal(accepted.calls[0], 'admit:victory');
 
-  const uncertainApp = appFor(store(), true, async () => 'uncertain');
+  const uncertainApp = appFor(store(), true, () =>
+    Promise.resolve('uncertain'),
+  );
   const uncertain = await uncertainApp.inject({
     method: 'POST',
     url: '/v1/refreshes',
@@ -114,7 +121,7 @@ test('refresh returns 202, 409, or 503 from admission and dispatch without calli
   });
   assert.equal(uncertain.statusCode, 202);
   assert.equal(
-    uncertain.json<{ dispatchState: string }>().dispatchState,
+    readJson(uncertain, RefreshCreatedSchema).dispatchState,
     'UNCERTAIN',
   );
 
@@ -130,15 +137,16 @@ test('refresh returns 202, 409, or 503 from admission and dispatch without calli
   assert.equal(accepted.calls.at(-2), `admit:${expected}`);
 
   const conflicted = store({
-    async admit() {
-      return {
+    admit: () =>
+      Promise.resolve({
         conflicts: [
           { chainId: 'victory', runId: '00000000-0000-4000-8000-000000000009' },
         ],
-      };
-    },
+      }),
   });
-  const conflictApp = appFor(conflicted, true, async () => 'acknowledged');
+  const conflictApp = appFor(conflicted, true, () =>
+    Promise.resolve('acknowledged'),
+  );
   const conflict = await conflictApp.inject({
     method: 'POST',
     url: '/v1/refreshes',
@@ -146,13 +154,12 @@ test('refresh returns 202, 409, or 503 from admission and dispatch without calli
   });
   assert.equal(conflict.statusCode, 409);
   assert.equal(
-    conflict.json<{ error: { details: Array<{ runId?: string }> } }>().error
-      .details[0]?.runId,
+    readJson(conflict, ConflictErrorSchema).error.details[0]?.runId,
     '00000000-0000-4000-8000-000000000009',
   );
 
   const rejected = store();
-  const rejectApp = appFor(rejected, true, async () => 'rejected');
+  const rejectApp = appFor(rejected, true, () => Promise.resolve('rejected'));
   const rejection = await rejectApp.inject({
     method: 'POST',
     url: '/v1/refreshes',
@@ -167,7 +174,7 @@ test('refresh returns 202, 409, or 503 from admission and dispatch without calli
 });
 
 test('an unknown run is 404 and readiness fails closed', async () => {
-  const app = appFor(store(), true, async () => 'uncertain');
+  const app = appFor(store(), true, () => Promise.resolve('uncertain'));
   const missing = await app.inject({
     method: 'GET',
     url: '/v1/refreshes/00000000-0000-4000-8000-000000000099',

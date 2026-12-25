@@ -2,18 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { decryptPkceVerifier } from '../../../src/auth/google-attempts.ts';
 import { GOOGLE_AUTH_ENDPOINT } from '../../../src/auth/google-oidc.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
-import type {
-  ServiceStore,
-  User,
-  UserSession,
-} from '../../../src/db/service/types.ts';
+import type { User, UserSession } from '../../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import {
   createMemoryTransport,
@@ -27,7 +23,16 @@ import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
 } from '../../fixtures/google.ts';
+import { must, readError, readJson } from '../../helpers/assert.ts';
+import {
+  createStubRedis,
+  type TestAppRedis,
+} from '../../helpers/store-stubs.ts';
 import { FakeAuthStore } from './fake-store.ts';
+
+const CsrfSchema = z.object({ token: z.string() });
+const StartGoogleSchema = z.object({ authorizationUrl: z.string() });
+const StatusSchema = z.object({ enabled: z.boolean() });
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const ORIGIN = 'http://localhost:5173';
@@ -35,23 +40,25 @@ const CLIENT_ID = 'test-google-client-id';
 const FLOW_KEY = Buffer.alloc(32, 7);
 const DAY = 24 * 60 * 60 * 1000;
 
-const OK_REDIS = {
-  async eval() {
-    return 1;
-  },
-} as unknown as RedisInstance;
+const OK_REDIS = createStubRedis({ eval: () => Promise.resolve(1) });
+const DENYING_REDIS = createStubRedis({ eval: () => Promise.resolve(0) });
+const BROKEN_REDIS = createStubRedis({
+  eval: () => Promise.reject(new Error('redis is down')),
+});
 
-const DENYING_REDIS = {
-  async eval() {
-    return 0;
-  },
-} as unknown as RedisInstance;
+function headerText(value: string | string[] | number | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
 
-const BROKEN_REDIS = {
-  async eval(): Promise<never> {
-    throw new Error('redis is down');
-  },
-} as unknown as RedisInstance;
+function readFormBody(init: RequestInit | undefined): URLSearchParams {
+  const body = init?.body;
+  if (typeof body !== 'string' && !(body instanceof URLSearchParams)) {
+    assert.fail('Expected string or URLSearchParams body');
+  }
+  return new URLSearchParams(body);
+}
 
 interface Harness {
   app: FastifyInstance;
@@ -63,7 +70,7 @@ interface Harness {
 async function harness(
   options: {
     store?: FakeAuthStore;
-    redis?: RedisInstance;
+    redis?: TestAppRedis;
     fetch?: typeof fetch;
     jwks?: Awaited<ReturnType<typeof createGoogleTestAuthority>>['jwks'];
   } = {},
@@ -71,10 +78,7 @@ async function harness(
   const clock = { now: NOW };
   const store = options.store ?? new FakeAuthStore();
   const transport = createMemoryTransport();
-  const authority = options.jwks
-    ? undefined
-    : await createGoogleTestAuthority();
-  const jwks = options.jwks ?? authority!.jwks;
+  const jwks = options.jwks ?? (await createGoogleTestAuthority()).jwks;
 
   const app = buildApp({
     config: createTestConfig({
@@ -90,7 +94,7 @@ async function harness(
       version: 'test',
       transports: [transport],
     }).create(),
-    serviceStore: store as unknown as ServiceStore,
+    serviceStore: store.toServiceStore(),
     redis: options.redis ?? OK_REDIS,
     now: () => clock.now,
     googleOidc: {
@@ -113,9 +117,11 @@ async function bootstrapContext(app: FastifyInstance): Promise<{
     headers: { origin: ORIGIN },
   });
   assert.equal(response.statusCode, 200);
-  const cookie = String(response.headers['set-cookie']).split(';')[0]!;
-  const secret = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(cookie)![1]!;
-  return { cookie, secret, token: response.json().token };
+  const rawCookie = headerText(response.headers['set-cookie']);
+  const cookie = must(rawCookie.split(';')[0], 'expected context cookie');
+  const secretMatch = /scrapy-context-local=([A-Za-z0-9_-]{43})/.exec(cookie);
+  const secret = must(secretMatch?.[1], 'expected context cookie secret');
+  return { cookie, secret, token: readJson(response, CsrfSchema).token };
 }
 
 function seedSession(
@@ -142,7 +148,7 @@ test('GET /v1/auth/google/status always returns enabled true with no-store', asy
     url: '/v1/auth/google/status',
   });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), { enabled: true });
+  assert.deepEqual(readJson(response, StatusSchema), { enabled: true });
   assert.equal(response.headers['cache-control'], 'no-store');
   await app.close();
 });
@@ -164,7 +170,7 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
   });
   assert.equal(started.statusCode, 200);
   assert.equal(started.headers['cache-control'], 'no-store');
-  const url = new URL(started.json().authorizationUrl);
+  const url = new URL(readJson(started, StartGoogleSchema).authorizationUrl);
   assert.equal(`${url.origin}${url.pathname}`, GOOGLE_AUTH_ENDPOINT);
   assert.equal(url.searchParams.get('client_id'), CLIENT_ID);
   assert.equal(
@@ -175,8 +181,8 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
   assert.equal(url.searchParams.get('scope'), 'openid email profile');
   assert.equal(url.searchParams.get('prompt'), 'select_account');
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
-  const state = url.searchParams.get('state')!;
-  const nonce = url.searchParams.get('nonce')!;
+  const state = must(url.searchParams.get('state'), 'expected OAuth state');
+  const nonce = must(url.searchParams.get('nonce'), 'expected OAuth nonce');
   assert.match(state, /^[A-Za-z0-9_-]{43}$/);
   assert.match(nonce, /^[A-Za-z0-9_-]{43}$/);
 
@@ -184,7 +190,7 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
   assert.ok(stored);
   assert.equal(stored.contextDigest, digestSessionSecret(ctx.secret));
   const decryptedVerifier = decryptPkceVerifier(
-    stored.encryptedVerifier!,
+    must(stored.encryptedVerifier, 'expected encrypted PKCE verifier'),
     digestSessionSecret(state),
     FLOW_KEY,
   );
@@ -221,7 +227,7 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
     payload: { purpose: 'sign_in' },
   });
   assert.equal(fourth.statusCode, 429);
-  assert.equal(fourth.json().error.code, 'GOOGLE_ATTEMPT_LIMIT');
+  assert.equal(readError(fourth).error.code, 'GOOGLE_ATTEMPT_LIMIT');
 
   // After 5 minutes those expired attempts no longer count.
   clock.now = new Date(NOW.getTime() + 5 * 60 * 1000);
@@ -256,7 +262,7 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
       payload,
     });
     assert.equal(bad.statusCode, 400);
-    assert.equal(bad.json().error.code, 'VALIDATION_ERROR');
+    assert.equal(readError(bad).error.code, 'VALIDATION_ERROR');
   }
 
   const badOrigin = await app.inject({
@@ -296,7 +302,7 @@ test('POST /v1/auth/google/start creates a sign_in attempt, caps at 3, and rejec
     payload: { purpose: 'sign_in' },
   });
   assert.equal(noContext.statusCode, 403);
-  assert.equal(noContext.json().error.message, 'Browser context expired');
+  assert.equal(readError(noContext).error.message, 'Browser context expired');
 
   const huge = await app.inject({
     method: 'POST',
@@ -351,7 +357,7 @@ test('POST /v1/auth/google/start enforces live session rules for sign_in and lin
     payload: { purpose: 'sign_in' },
   });
   assert.equal(conflict.statusCode, 409);
-  assert.equal(conflict.json().error.code, 'GOOGLE_SESSION_CHANGED');
+  assert.equal(readError(conflict).error.code, 'GOOGLE_SESSION_CHANGED');
 
   // link without session is 401.
   const anonLink = await app.inject({
@@ -391,12 +397,18 @@ test('POST /v1/auth/google/start enforces live session rules for sign_in and lin
     payload: { purpose: 'link' },
   });
   assert.equal(linkedStart.statusCode, 200);
-  const state = new URL(linkedStart.json().authorizationUrl).searchParams.get(
-    'state',
-  )!;
-  const attempt = store.googleAttempts.get(digestSessionSecret(state));
-  assert.equal(attempt?.sessionId, session.id);
-  assert.equal(attempt?.linkRevision, 2);
+  const state = must(
+    new URL(
+      readJson(linkedStart, StartGoogleSchema).authorizationUrl,
+    ).searchParams.get('state'),
+    'expected OAuth state',
+  );
+  const attempt = must(
+    store.googleAttempts.get(digestSessionSecret(state)),
+    'expected google attempt',
+  );
+  assert.equal(attempt.sessionId, session.id);
+  assert.equal(attempt.linkRevision, 2);
 
   await app.close();
 });
@@ -420,7 +432,7 @@ test('POST /v1/auth/google/start honors the 12/min Redis write limiter and fails
       payload: { purpose: 'sign_in' },
     });
     assert.equal(response.statusCode, status);
-    assert.equal(response.json().error.code, code);
+    assert.equal(readError(response).error.code, code);
     assert.equal(store.googleAttempts.size, 0);
     await app.close();
   }
@@ -435,29 +447,30 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
   });
   store.addGoogleIdentity(linkedUser.id, 'sub-existing');
 
-  let expectedNonce = '';
+  const nonceState = { expected: '' };
+  const fetchToken: typeof fetch = async (_url, init) => {
+    const form = readFormBody(init);
+    assert.equal(form.get('code'), 'raw-oauth-code-secret');
+    const idToken = await authority.signIdToken({
+      iss: 'https://accounts.google.com',
+      aud: CLIENT_ID,
+      azp: CLIENT_ID,
+      sub: 'sub-existing',
+      nonce: nonceState.expected,
+      exp: Math.floor(NOW.getTime() / 1000) + 300,
+      email: 'existing@example.com',
+      email_verified: true,
+      name: 'Existing User',
+    });
+    return createJsonFetchResponse(200, {
+      id_token: idToken,
+      access_token: 'discarded-access-token',
+    });
+  };
   const { app, logs } = await harness({
     store,
     jwks: authority.jwks,
-    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
-      const form = new URLSearchParams(String(init?.body));
-      assert.equal(form.get('code'), 'raw-oauth-code-secret');
-      const idToken = await authority.signIdToken({
-        iss: 'https://accounts.google.com',
-        aud: CLIENT_ID,
-        azp: CLIENT_ID,
-        sub: 'sub-existing',
-        nonce: expectedNonce,
-        exp: Math.floor(NOW.getTime() / 1000) + 300,
-        email: 'existing@example.com',
-        email_verified: true,
-        name: 'Existing User',
-      });
-      return createJsonFetchResponse(200, {
-        id_token: idToken,
-        access_token: 'discarded-access-token',
-      });
-    }) as typeof fetch,
+    fetch: fetchToken,
   });
 
   const ctx = await bootstrapContext(app);
@@ -472,9 +485,12 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
     },
     payload: { purpose: 'sign_in' },
   });
-  const authUrl = new URL(start.json().authorizationUrl);
-  const state = authUrl.searchParams.get('state')!;
-  expectedNonce = authUrl.searchParams.get('nonce')!;
+  const authUrl = new URL(readJson(start, StartGoogleSchema).authorizationUrl);
+  const state = must(authUrl.searchParams.get('state'), 'expected OAuth state');
+  nonceState.expected = must(
+    authUrl.searchParams.get('nonce'),
+    'expected OAuth nonce',
+  );
 
   const callback = await app.inject({
     method: 'GET',
@@ -484,15 +500,18 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
   assert.equal(callback.statusCode, 303);
   assert.equal(callback.headers['cache-control'], 'no-store');
   assert.equal(callback.headers['referrer-policy'], 'no-referrer');
-  const location = String(callback.headers.location);
+  const location = headerText(callback.headers.location);
   const match = /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})$/.exec(
     location,
   );
   assert.ok(match, location);
-  const completionId = match[1]!;
+  const completionId = must(match[1], 'expected completionId');
 
   // Verifier & nonce are nulled; completion proof records observedLink.
-  const attempt = store.googleAttempts.get(digestSessionSecret(state))!;
+  const attempt = must(
+    store.googleAttempts.get(digestSessionSecret(state)),
+    'expected stored attempt',
+  );
   assert.equal(attempt.nonce, null);
   assert.equal(attempt.encryptedVerifier, null);
   assert.equal(attempt.completionDigest, digestSessionSecret(completionId));
@@ -514,7 +533,7 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
   const serializedLogs = JSON.stringify(logs);
   for (const secret of [
     state,
-    expectedNonce,
+    nonceState.expected,
     completionId,
     'raw-oauth-code-secret',
     'discarded-access-token',
@@ -531,35 +550,39 @@ test('GET /v1/auth/google/callback exchanges code, verifies ID token, publishes 
 
 test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/unavailable to the right page', async () => {
   const authority = await createGoogleTestAuthority();
-  let fetchMode: 'ok' | 'invalid_grant' | 'outage' = 'ok';
-  let expectedNonce = '';
+  const modeState: { mode: 'ok' | 'invalid_grant' | 'outage'; nonce: string } =
+    {
+      mode: 'ok',
+      nonce: '',
+    };
 
   const store = new FakeAuthStore();
   const user = store.addUser({ email: 'linker@example.com' });
   const sessionSecret = 't'.repeat(43);
   seedSession(store, user, sessionSecret);
 
+  const fetchLink: typeof fetch = async () => {
+    if (modeState.mode === 'invalid_grant') {
+      return createJsonFetchResponse(400, { error: 'invalid_grant' });
+    }
+    if (modeState.mode === 'outage') {
+      return createJsonFetchResponse(500, { error: 'internal_error' });
+    }
+    const idToken = await authority.signIdToken({
+      iss: 'https://accounts.google.com',
+      aud: CLIENT_ID,
+      sub: 'sub-link-new',
+      nonce: modeState.nonce,
+      exp: Math.floor(NOW.getTime() / 1000) + 300,
+      email_verified: true,
+      email: 'linker@example.com',
+    });
+    return createJsonFetchResponse(200, { id_token: idToken });
+  };
   const { app } = await harness({
     store,
     jwks: authority.jwks,
-    fetch: (async () => {
-      if (fetchMode === 'invalid_grant') {
-        return createJsonFetchResponse(400, { error: 'invalid_grant' });
-      }
-      if (fetchMode === 'outage') {
-        return createJsonFetchResponse(500, { error: 'internal_error' });
-      }
-      const idToken = await authority.signIdToken({
-        iss: 'https://accounts.google.com',
-        aud: CLIENT_ID,
-        sub: 'sub-link-new',
-        nonce: expectedNonce,
-        exp: Math.floor(NOW.getTime() / 1000) + 300,
-        email_verified: true,
-        email: 'linker@example.com',
-      });
-      return createJsonFetchResponse(200, { id_token: idToken });
-    }) as typeof fetch,
+    fetch: fetchLink,
   });
 
   async function startLink(): Promise<string> {
@@ -575,9 +598,9 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
       payload: { purpose: 'link' },
     });
     assert.equal(start.statusCode, 200);
-    const url = new URL(start.json().authorizationUrl);
-    expectedNonce = url.searchParams.get('nonce')!;
-    return url.searchParams.get('state')!;
+    const url = new URL(readJson(start, StartGoogleSchema).authorizationUrl);
+    modeState.nonce = must(url.searchParams.get('nonce'), 'expected nonce');
+    return must(url.searchParams.get('state'), 'expected state');
   }
 
   const stateOk = await startLink();
@@ -588,7 +611,7 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   });
   assert.equal(cbOk.statusCode, 303);
   assert.match(
-    String(cbOk.headers.location),
+    headerText(cbOk.headers.location),
     /^\/auth\/complete#completionId=[A-Za-z0-9_-]{43}&purpose=link$/,
   );
 
@@ -607,7 +630,7 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   );
 
   // invalid_grant -> retry on /account and deletes the attempt.
-  fetchMode = 'invalid_grant';
+  modeState.mode = 'invalid_grant';
   const stateGrant = await startLink();
   const cbGrant = await app.inject({
     method: 'GET',
@@ -622,7 +645,7 @@ test('GET /v1/auth/google/callback supports link purpose and maps cancel/retry/u
   );
 
   // Provider 5xx -> unavailable on /account.
-  fetchMode = 'outage';
+  modeState.mode = 'outage';
   const stateOutage = await startLink();
   const cbOutage = await app.inject({
     method: 'GET',

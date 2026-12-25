@@ -19,6 +19,7 @@ import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import type { Logger } from '../../src/logger/types.ts';
 import { createTestConfig } from '../fixtures/config.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -132,11 +133,12 @@ test('tiers → top-up updates the balance and ledger', async () => {
   assert.equal(firstBody.new_balance, 10000);
   assert.ok(firstBody.transaction_id);
 
-  let balance = await servicePool.query(
+  let balance = await servicePool.query<{ balance: string }>(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(Number(balance.rows[0]!.balance), 10000);
+  const firstBalance = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(firstBalance.balance), 10000);
 
   const secondTopUp = await app.inject({
     method: 'POST',
@@ -152,29 +154,37 @@ test('tiers → top-up updates the balance and ledger', async () => {
   assert.equal(secondBody.previous_balance, 10000);
   assert.equal(secondBody.new_balance, 65000);
 
-  balance = await servicePool.query(
+  balance = await servicePool.query<{ balance: string }>(
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(Number(balance.rows[0]!.balance), 65000);
+  const secondBalance = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(secondBalance.balance), 65000);
 
-  const transactions = await servicePool.query(
+  const transactions = await servicePool.query<{
+    amount: string;
+    amount_cents: string | null;
+    reason: string;
+    reference_id: string | null;
+  }>(
     `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
      WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
     [userId],
   );
   assert.equal(transactions.rows.length, 2);
-  assert.equal(Number(transactions.rows[0]!.amount), 10000);
-  assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
-  assert.equal(transactions.rows[0]!.reason, 'topup');
-  assert.match(transactions.rows[0]!.reference_id, /^pack_10usd:/);
-  assert.equal(Number(transactions.rows[1]!.amount), 55000);
-  assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
-  assert.equal(transactions.rows[1]!.reason, 'topup');
-  assert.match(transactions.rows[1]!.reference_id, /^pack_50usd:/);
+  const firstTx = must(transactions.rows[0], 'expected first transaction');
+  const secondTx = must(transactions.rows[1], 'expected second transaction');
+  assert.equal(Number(firstTx.amount), 10000);
+  assert.equal(Number(firstTx.amount_cents), 1000);
+  assert.equal(firstTx.reason, 'topup');
+  assert.match(must(firstTx.reference_id, 'expected ref'), /^pack_10usd:/);
+  assert.equal(Number(secondTx.amount), 55000);
+  assert.equal(Number(secondTx.amount_cents), 5000);
+  assert.equal(secondTx.reason, 'topup');
+  assert.match(must(secondTx.reference_id, 'expected ref'), /^pack_50usd:/);
 
   // The balance can cover at least one search at the free tier's rate.
-  assert.ok(Number(balance.rows[0]!.balance) >= 1);
+  assert.ok(Number(must(balance.rows[0], 'expected balance row').balance) >= 1);
 });
 
 test('console mock top-up persists catalog cents, enforces policy, and rejects reference conflicts', async () => {
@@ -317,26 +327,34 @@ test('console mock top-up persists catalog cents, enforces policy, and rejects r
     });
     assert.equal(productionApiTopUp.statusCode, 200);
 
-    const balance = await servicePool.query(
+    const balance = await servicePool.query<{ balance: string }>(
       'SELECT balance FROM credit_balances WHERE user_id = $1',
       [user.id],
     );
-    assert.equal(Number(balance.rows[0]!.balance), 65000);
+    const balanceRow = must(balance.rows[0], 'expected balance row');
+    assert.equal(Number(balanceRow.balance), 65000);
 
-    const transactions = await servicePool.query(
+    const transactions = await servicePool.query<{
+      amount: string;
+      amount_cents: string | null;
+      reason: string;
+      reference_id: string | null;
+    }>(
       `SELECT amount, amount_cents, reason, reference_id FROM credit_transactions
        WHERE user_id = $1 ORDER BY created_at ASC, id ASC`,
       [user.id],
     );
     assert.equal(transactions.rows.length, 2);
-    assert.equal(Number(transactions.rows[0]!.amount), 10000);
-    assert.equal(Number(transactions.rows[0]!.amount_cents), 1000);
-    assert.equal(transactions.rows[0]!.reason, 'mock_topup');
-    assert.equal(transactions.rows[0]!.reference_id, 'staging-ref-1');
-    assert.equal(Number(transactions.rows[1]!.amount), 55000);
-    assert.equal(Number(transactions.rows[1]!.amount_cents), 5000);
-    assert.equal(transactions.rows[1]!.reason, 'topup');
-    assert.equal(transactions.rows[1]!.reference_id, 'prod-api-ref-1');
+    const firstTx = must(transactions.rows[0], 'expected first transaction');
+    const secondTx = must(transactions.rows[1], 'expected second transaction');
+    assert.equal(Number(firstTx.amount), 10000);
+    assert.equal(Number(firstTx.amount_cents), 1000);
+    assert.equal(firstTx.reason, 'mock_topup');
+    assert.equal(firstTx.reference_id, 'staging-ref-1');
+    assert.equal(Number(secondTx.amount), 55000);
+    assert.equal(Number(secondTx.amount_cents), 5000);
+    assert.equal(secondTx.reason, 'topup');
+    assert.equal(secondTx.reference_id, 'prod-api-ref-1');
   } finally {
     await stagingApp.close();
     await productionApp.close();
@@ -449,12 +467,13 @@ test('billing summary includes just-committed purchases and isolates accounts', 
     assert.equal(afterApi.money_spent_cents, 6000);
     assert.equal(afterApi.has_unpriced_purchases, false);
 
-    const latest = await servicePool.query(
+    const latest = await servicePool.query<{ latest: Date }>(
       'SELECT max(created_at) AS latest FROM credit_transactions WHERE user_id = $1',
       [userA.id],
     );
     assert.ok(
-      Date.parse(afterApi.as_of) > (latest.rows[0]!.latest as Date).getTime(),
+      Date.parse(afterApi.as_of) >
+        must(latest.rows[0], 'expected latest row').latest.getTime(),
     );
 
     // Another account's purchase never leaks into A's totals, in either direction.
@@ -684,8 +703,9 @@ test('billing history shares the summary window with exact counts, stable order,
     assert.equal(lastPage.total, 5);
     assert.equal(lastPage.has_more, false);
     assert.equal(lastPage.transactions.length, 1);
-    assert.equal(lastPage.transactions[0]?.reason, 'topup');
-    assert.equal(lastPage.transactions[0]?.amount_cents, 1000);
+    const lastTx = must(lastPage.transactions[0], 'expected last page row');
+    assert.equal(lastTx.reason, 'topup');
+    assert.equal(lastTx.amount_cents, 1000);
 
     // Past the end the exact total still comes back with an empty page.
     const pastEnd = await readHistory(headersA, '?offset=99');
@@ -696,7 +716,11 @@ test('billing history shares the summary window with exact counts, stable order,
     // The wider window gains exactly the earlier purchase.
     const wider = await readHistory(headersA, '?period=60d');
     assert.equal(wider.total, 6);
-    assert.equal(wider.transactions.at(-1)?.reason, 'mock_topup');
+    const lastTxRow = must(
+      wider.transactions.at(-1),
+      'expected last transaction',
+    );
+    assert.equal(lastTxRow.reason, 'mock_topup');
 
     // Another account never sees A's rows, and A's count stays unchanged.
     const otherAccount = await readHistory(headersB, '');

@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export type QueryEmbedder = (
   phrase: string,
   signal?: AbortSignal,
@@ -67,31 +69,26 @@ export function createGeminiQueryEmbedder(
   };
 }
 
+const GeminiEmbeddingSchema = z.looseObject({
+  embedding: z.looseObject({
+    values: z.array(z.number()),
+  }),
+});
+
 function readEmbedding(result: unknown, dimensions: number): number[] {
-  const embedding = object(object(result)?.embedding);
-  const values: unknown = embedding?.values;
-  if (!Array.isArray(values) || values.length !== dimensions) {
+  const parsed = GeminiEmbeddingSchema.safeParse(result);
+  if (!parsed.success || parsed.data.embedding.values.length !== dimensions) {
     throw new Error('Invalid Gemini query embedding');
   }
-  for (const value of values) {
-    if (
-      typeof value !== 'number' ||
-      !Number.isFinite(value) ||
-      !Number.isFinite(Math.fround(value))
-    ) {
+  const vector = parsed.data.embedding.values;
+  for (const value of vector) {
+    if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value))) {
       throw new Error('Invalid Gemini query embedding');
     }
   }
-  const vector = values as number[];
   const norm = Math.hypot(...vector);
   if (!Number.isFinite(norm) || norm === 0) {
     throw new Error('Invalid Gemini query embedding');
   }
   return vector.map((value) => value / norm);
-}
-
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : undefined;
 }

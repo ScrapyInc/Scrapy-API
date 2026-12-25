@@ -20,7 +20,7 @@ import {
   type SubscriptionViewDeps,
 } from './subscription-checkout.ts';
 
-export type SubscriptionCancellationHttpClient = Pick<
+type SubscriptionCancellationHttpClient = Pick<
   PaddleHttpClient,
   | 'environment'
   | 'cancelSubscription'

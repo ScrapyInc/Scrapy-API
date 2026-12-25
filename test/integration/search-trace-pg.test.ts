@@ -12,7 +12,6 @@ import {
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import { PgCatalog, type VectorCatalogReader } from '../../src/db/catalog.ts';
 import { assertLocalTestDatabase, createEvalsPool } from '../../src/db/pool.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
@@ -27,6 +26,8 @@ import type {
   SearchTraceTimingsMs,
 } from '../../src/search/trace-types.ts';
 import { createTestPlaygroundConfig } from '../fixtures/config.ts';
+import { must } from '../helpers/assert.ts';
+import { createStubRedis } from '../helpers/store-stubs.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 after(async () => {
@@ -128,12 +129,12 @@ async function provisionEvalsDatabase(baseUrl: string): Promise<string> {
 
 function pendingRetrieval() {
   return {
-    keywordStarted: Promise.withResolvers<void>(),
-    keywordReady: Promise.withResolvers<void>(),
-    catalogReleased: Promise.withResolvers<void>(),
-    primaryStarted: Promise.withResolvers<void>(),
+    keywordStarted: Promise.withResolvers<undefined>(),
+    keywordReady: Promise.withResolvers<undefined>(),
+    catalogReleased: Promise.withResolvers<undefined>(),
+    primaryStarted: Promise.withResolvers<undefined>(),
     primary: Promise.withResolvers<VectorHit[]>(),
-    alternativeStarted: Promise.withResolvers<void>(),
+    alternativeStarted: Promise.withResolvers<undefined>(),
     alternative: Promise.withResolvers<VectorHit[]>(),
   };
 }
@@ -214,12 +215,14 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
       try {
         return await pgCatalog.withSnapshot(() =>
           fn({
-            async findBySku(code) {
-              return PRODUCTS.filter((product) => product.itemCode === code);
+            findBySku(code) {
+              return Promise.resolve(
+                PRODUCTS.filter((product) => product.itemCode === code),
+              );
             },
             async findNameCandidates(phrase) {
               if (retrieval) {
-                retrieval.keywordStarted.resolve();
+                retrieval.keywordStarted.resolve(undefined);
                 await retrieval.keywordReady.promise;
               }
               if (phrase.includes('שיבולת') || phrase.includes('oat')) {
@@ -227,16 +230,18 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
               }
               return [];
             },
-            async findByDocumentIds(ids) {
+            findByDocumentIds(ids) {
               if (ids.includes('100234')) {
-                return [PRODUCTS[0]!];
+                return Promise.resolve([
+                  must(PRODUCTS[0], 'expected first product'),
+                ]);
               }
-              return [];
+              return Promise.resolve([]);
             },
           }),
         );
       } finally {
-        retrieval?.catalogReleased.resolve();
+        retrieval?.catalogReleased.resolve(undefined);
       }
     },
   };
@@ -248,24 +253,26 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     chainCap: startupConfig.chainShortlistCap,
     rerankCap: startupConfig.rerankLenCap,
     resultLimit: startupConfig.rerankResultLimit,
-    async searchVectors(phrase) {
+    searchVectors(phrase) {
       if (pending) {
         if (phrase === 'oat milk') {
-          pending.primaryStarted.resolve();
+          pending.primaryStarted.resolve(undefined);
           return pending.primary.promise;
         }
-        pending.alternativeStarted.resolve();
+        pending.alternativeStarted.resolve(undefined);
         return pending.alternative.promise;
       }
       if (phrase.includes('שיבולת')) {
-        return [{ documentId: '100234', similarity: 0.8231 }];
+        return Promise.resolve([{ documentId: '100234', similarity: 0.8231 }]);
       }
-      return [];
+      return Promise.resolve([]);
     },
-    async rerank(_query, passages) {
+    rerank(_query, passages) {
       rerankPassagesSeen.push(...passages);
-      return passages.map((passage) =>
-        passage.includes('משקה שיבולת שועל') ? 8.42 : 3.1,
+      return Promise.resolve(
+        passages.map((passage) =>
+          passage.includes('משקה שיבולת שועל') ? 8.42 : 3.1,
+        ),
       );
     },
   });
@@ -275,8 +282,8 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     chainCap: disabledSemanticConfig.chainShortlistCap,
     rerankCap: disabledSemanticConfig.rerankLenCap,
     resultLimit: disabledSemanticConfig.rerankResultLimit,
-    async rerank(_query, passages) {
-      return passages.map(() => 1);
+    rerank(_query, passages) {
+      return Promise.resolve(passages.map(() => 1));
     },
   });
 
@@ -286,11 +293,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
   assert.equal(traceConfigSnapshot.vectorDimensions, 1536);
   assert.equal(typeof traceConfigSnapshot.vectorDimensions, 'number');
   assertTraceRedacted('config snapshot', traceConfigSnapshot);
-  const redis = {
-    async eval() {
-      return [0, 1];
-    },
-  } as unknown as RedisInstance;
+  const redis = createStubRedis({ eval: () => Promise.resolve([0, 1]) });
 
   const app = buildApp({
     config: {
@@ -304,8 +307,8 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
     catalog,
     redis,
     turnstileVerifier: {
-      async verify() {
-        return { status: 'verified' };
+      verify() {
+        return Promise.resolve({ status: 'verified' });
       },
     },
     searchConfig: {
@@ -390,8 +393,12 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
       "SELECT jsonb_typeof(config_snapshot->'vectorDimensions') AS dim_type, config_snapshot->>'vectorDimensions' AS dim FROM public.search_traces WHERE request_id = $1",
       [nameRequestId],
     );
-    assert.equal(configuredDimension.rows[0]?.dim_type, 'number');
-    assert.equal(configuredDimension.rows[0]?.dim, '1536');
+    const configuredDimRow = must(
+      configuredDimension.rows[0],
+      'expected configured dimension row',
+    );
+    assert.equal(configuredDimRow.dim_type, 'number');
+    assert.equal(configuredDimRow.dim, '1536');
     assert.equal(nameRow.timings_ms.totalMs >= 0, true);
     assert.equal(nameRow.stage_outputs.vectorRawHits.length, 1);
     assert.equal(nameRow.stage_outputs.vectorResolved.length, 1);
@@ -402,11 +409,15 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
       nameRow.stage_outputs.rerankShortlist.map((entry) => entry.passage),
       rerankPassagesSeen,
     );
-    assert.equal(nameRow.stage_outputs.finalResults[0]?.sku, '7290012345678');
-    assert.equal(nameRow.stage_outputs.finalResults[0]?.score, 8.42);
+    const firstFinalResult = must(
+      nameRow.stage_outputs.finalResults[0],
+      'expected final result',
+    );
+    assert.equal(firstFinalResult.sku, '7290012345678');
+    assert.equal(firstFinalResult.score, 8.42);
     assert.equal(
-      nameRow.stage_outputs.finalResults[0]?.passage,
-      buildRerankPassage(PRODUCTS[0]!),
+      firstFinalResult.passage,
+      buildRerankPassage(must(PRODUCTS[0], 'expected first product')),
     );
 
     // 2. SKU search and 0-result name search
@@ -486,7 +497,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
           assert.equal(errorRow.timings_ms.localDbMs, 0);
           assert.deepEqual(errorRow.stage_outputs.vectorRawHits, []);
           assert.equal(catalogPool.idleCount, 0);
-          retrieval.keywordReady.resolve();
+          retrieval.keywordReady.resolve(undefined);
           retrieval.alternative.reject(
             new Error('late semantic sibling failure'),
           );
@@ -507,7 +518,7 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
         await traceSink.drain(3_000);
         assert.deepEqual(await fetchRow(requestId), errorRow);
       } finally {
-        retrieval.keywordReady.resolve();
+        retrieval.keywordReady.resolve(undefined);
         retrieval.primary.resolve([]);
         retrieval.alternative.resolve([]);
         pending = undefined;
@@ -580,8 +591,12 @@ test('search traces persist to Postgres keyed by x-request-id for ok, sku, 0-res
       "SELECT jsonb_typeof(config_snapshot->'vectorDimensions') AS dim_type, config_snapshot->>'vectorDimensions' AS dim FROM public.search_traces WHERE request_id = $1",
       [disabledRequestId],
     );
-    assert.equal(disabledDimension.rows[0]?.dim_type, 'null');
-    assert.equal(disabledDimension.rows[0]?.dim, null);
+    const disabledDimRow = must(
+      disabledDimension.rows[0],
+      'expected disabled dimension row',
+    );
+    assert.equal(disabledDimRow.dim_type, 'null');
+    assert.equal(disabledDimRow.dim, null);
 
     const badRow = await fetchRow(String(badRes.headers['x-request-id']));
     assert.equal(badRow, undefined);

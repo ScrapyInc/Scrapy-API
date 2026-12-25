@@ -51,7 +51,7 @@ export function parseApiKey(
   const match = plaintext.match(
     /^sk_(live|test)_([a-z0-9]{8})_([A-Za-z0-9_-]+)$/,
   );
-  if (!match || !match[2] || !match[3]) return null;
+  if (!match?.[2] || !match[3]) return null;
   return { keyId: match[2], secret: match[3] };
 }
 

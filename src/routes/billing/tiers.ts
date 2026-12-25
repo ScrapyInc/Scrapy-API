@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import type pg from 'pg';
 
 import { createBillingService } from '../../billing/service.ts';
+import type { SqlPool } from '../../db/rows.ts';
 import { createServiceStore } from '../../db/service/index.ts';
 import type { Tier } from '../../db/service/types.ts';
 import type { Logger } from '../../logger/types.ts';
@@ -19,7 +19,7 @@ function toTierResponse(tier: Tier) {
 
 export function registerTiers(
   app: FastifyInstance,
-  servicePool: pg.Pool,
+  servicePool: SqlPool,
   logger: Logger,
 ): void {
   app.get('/v1/billing/tiers', async (_request, reply) => {

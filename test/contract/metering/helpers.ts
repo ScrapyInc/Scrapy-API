@@ -4,10 +4,13 @@ import type pg from 'pg';
 import { buildApp } from '../../../src/app.ts';
 import type { AppConfig } from '../../../src/config.ts';
 import type { CatalogStore } from '../../../src/db/catalog.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { testSearchConfig } from '../../fixtures/search-config.ts';
+import {
+  createStubRedis,
+  type TestAppRedis,
+} from '../../helpers/store-stubs.ts';
 import {
   cleanupBillingTestData,
   createDeveloper,
@@ -25,7 +28,7 @@ export const TIER_PREFIX = 'metering_test_';
 export interface MeteringHarness {
   app: FastifyInstance;
   servicePool: pg.Pool;
-  redis: RedisInstance;
+  redis: TestAppRedis;
   config: AppConfig;
   createUser(): Promise<TestDeveloper>;
   createTier(options: {
@@ -45,7 +48,7 @@ export interface MeteringHarness {
   close(): Promise<void>;
 }
 
-function createRedis(): RedisInstance {
+function createRedis(): TestAppRedis {
   const values = new Map<string, string>();
   type Command = {
     cmd: 'incr' | 'decr' | 'get' | 'expire';
@@ -54,7 +57,7 @@ function createRedis(): RedisInstance {
   };
   let commands: Command[] = [];
 
-  const pipeline = {
+  const pipeline: ReturnType<TestAppRedis['pipeline']> = {
     incr(key: string) {
       commands.push({ cmd: 'incr', key });
       return pipeline;
@@ -71,7 +74,7 @@ function createRedis(): RedisInstance {
       commands.push({ cmd: 'expire', key, seconds });
       return pipeline;
     },
-    async exec() {
+    exec() {
       const results: Array<[null, number | string | null]> = [];
       for (const command of commands) {
         if (command.cmd === 'incr') {
@@ -89,51 +92,20 @@ function createRedis(): RedisInstance {
         }
       }
       commands = [];
-      return results;
+      return Promise.resolve(results);
     },
   };
 
-  return {
-    values,
+  return createStubRedis({
     pipeline: () => pipeline,
-    async incr(key: string) {
-      const next = Number(values.get(key) ?? '0') + 1;
-      values.set(key, String(next));
-      return next;
-    },
-    async get(key: string) {
-      return values.get(key) ?? null;
-    },
-    async set(key: string, value: string) {
-      values.set(key, value);
-      return 'OK';
-    },
-    async expire() {
-      return 1;
-    },
-    async del(key: string) {
-      values.delete(key);
-      return 1;
-    },
-    quit() {
-      return Promise.resolve();
-    },
-    on() {
-      return undefined;
-    },
-    options: { lazyConnect: true, retryStrategy: () => null },
-  } as unknown as RedisInstance;
+  });
 }
 
 const catalog: CatalogStore = {
-  async withSnapshot(fn) {
+  withSnapshot(fn) {
     return fn({
-      async findBySku() {
-        return [];
-      },
-      async findNameCandidates() {
-        return [];
-      },
+      findBySku: () => Promise.resolve([]),
+      findNameCandidates: () => Promise.resolve([]),
     });
   },
 };
@@ -141,7 +113,7 @@ const catalog: CatalogStore = {
 let userCounter = 0;
 let tierCounter = 0;
 
-export async function createHarness(): Promise<MeteringHarness> {
+export function createHarness(): Promise<MeteringHarness> {
   process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
   loadEnvFile();
 
@@ -165,12 +137,12 @@ export async function createHarness(): Promise<MeteringHarness> {
     metering: { servicePool, redis, logger },
   });
 
-  return {
+  return Promise.resolve({
     app,
     servicePool,
     redis,
     config,
-    async createUser() {
+    createUser() {
       userCounter += 1;
       return createDeveloper(
         servicePool,
@@ -222,5 +194,5 @@ export async function createHarness(): Promise<MeteringHarness> {
       await app.close();
       await servicePool.end();
     },
-  };
+  });
 }

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
+import { z } from 'zod';
 import { buildApp } from '../../src/app.ts';
+import type { CredentialWriteRedis } from '../../src/auth/credential-write-limiter.ts';
+import type { SignInRedis } from '../../src/auth/signin-limiter.ts';
 import {
   buildSearchTraceConfigSnapshot,
   loadConfig,
@@ -9,11 +11,11 @@ import {
 import type { SourceBinding } from '../../src/contracts/markets.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
 import type { VectorCatalogReader } from '../../src/db/catalog.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import type { MeteringRedis } from '../../src/metering/redis-counters.ts';
 import { createHybridSearch } from '../../src/search/hybrid-search.ts';
 import type { StoredProduct } from '../../src/search/rank.ts';
 import { buildRerankPassage } from '../../src/search/rerank.ts';
@@ -34,6 +36,7 @@ import {
   createTestConfig,
   createTestPlaygroundConfig,
 } from '../fixtures/config.ts';
+import { must, readError, readJson } from '../helpers/assert.ts';
 
 function makeLogger() {
   return createLoggerFactory({
@@ -48,7 +51,7 @@ function product(
   chainId: string,
   itemCode: string,
   itemName: string,
-  extra: Record<string, unknown> = {},
+  extra: { [key: string]: unknown } = {},
 ): StoredProduct {
   return {
     chainId,
@@ -78,7 +81,7 @@ const MIXED_SOURCES: readonly SourceBinding[] = [
 ];
 
 test('search timing events report stages and rereads without recording phrases, vectors, credentials or upstream bodies', async () => {
-  const timingEvents: Record<string, unknown>[] = [];
+  const timingEvents: { [key: string]: unknown }[] = [];
   const secretPhrase = 'private customer phrase';
   const secretToken = 'private-zilliz-token';
   const semanticSearch = createSemanticSearch(
@@ -89,12 +92,14 @@ test('search timing events report stages and rereads without recording phrases, 
       topK: 2,
       timeoutMs: 1000,
     },
-    async () => [0.25, 0.75],
-    async () =>
-      Response.json({
-        code: 0,
-        data: [{ primary_key: '1', distance: 0.9 }],
-      }),
+    () => Promise.resolve([0.25, 0.75]),
+    () =>
+      Promise.resolve(
+        Response.json({
+          code: 0,
+          data: [{ primary_key: '1', distance: 0.9 }],
+        }),
+      ),
     (event) => timingEvents.push({ ...event }),
   );
 
@@ -118,41 +123,32 @@ test('search timing events report stages and rereads without recording phrases, 
     resultLimit: 5,
     onTiming: (event) => timingEvents.push({ ...event }),
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         run: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         snapshotRead += 1;
         return run({
-          async findBySku() {
-            return [];
-          },
-          async findNameCandidates() {
-            return [productRow];
-          },
-          async findNameCandidatesBatch(phrases) {
-            return phrases.map((phrase) => ({
-              phrase,
-              products: [productRow],
-            }));
-          },
-          async readSnapshotIdentity() {
-            return snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b';
-          },
-          async findByDocumentIds() {
-            return [productRow];
-          },
+          findBySku: () => Promise.resolve([]),
+          findNameCandidates: () => Promise.resolve([productRow]),
+          findNameCandidatesBatch: (phrases) =>
+            Promise.resolve(
+              phrases.map((phrase) => ({
+                phrase,
+                products: [productRow],
+              })),
+            ),
+          readSnapshotIdentity: () =>
+            Promise.resolve(snapshotRead === 1 ? 'snapshot-a' : 'snapshot-b'),
+          findByDocumentIds: () => Promise.resolve([productRow]),
         });
       },
     },
-    async searchVectors() {
-      return [{ documentId: '1', similarity: 0.9 }];
-    },
-    async rerank(_query, passages) {
-      return passages.map(() => 1);
-    },
+    searchVectors: () =>
+      Promise.resolve([{ documentId: '1', similarity: 0.9 }]),
+    rerank: (_query, passages) => Promise.resolve(passages.map(() => 1)),
   });
   await search({ queryType: 'name', q: secretPhrase }, 'IL', [
-    MIXED_SOURCES[0]!,
+    must(MIXED_SOURCES[0], 'expected local source'),
   ]);
 
   const timingJson = JSON.stringify(timingEvents);
@@ -185,35 +181,31 @@ test('hybrid name search populates all 7 stageOutputs arrays with exact rerank p
     rerankCap: 60,
     resultLimit: 2,
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         fn: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         return fn({
-          async findBySku() {
-            return [];
-          },
-          async findNameCandidates(phrase) {
-            return phrase === 'oat milk' ? [keywordProduct] : [];
-          },
-          async findByDocumentIds(ids) {
-            return ids.includes('doc-1') ? [vectorProduct] : [];
-          },
+          findBySku: () => Promise.resolve([]),
+          findNameCandidates: (phrase) =>
+            Promise.resolve(phrase === 'oat milk' ? [keywordProduct] : []),
+          findByDocumentIds: (ids) =>
+            Promise.resolve(ids.includes('doc-1') ? [vectorProduct] : []),
         });
       },
     },
-    async searchVectors(phrase) {
+    searchVectors: (phrase) => {
       if (phrase === 'oat milk') {
-        return [{ documentId: 'doc-1', similarity: 0.91 }];
+        return Promise.resolve([{ documentId: 'doc-1', similarity: 0.91 }]);
       }
-      return [{ documentId: 'doc-stale', similarity: 0.55 }];
+      return Promise.resolve([{ documentId: 'doc-stale', similarity: 0.55 }]);
     },
     liveAdapters: new Map([
       [
         'adapter-x',
         {
           timeoutMs: 500,
-          async search(_query, country) {
-            return [
+          search: (_query, country) =>
+            Promise.resolve([
               {
                 countryCode: country,
                 chainId: 'chain-x',
@@ -227,18 +219,19 @@ test('hybrid name search populates all 7 stageOutputs arrays with exact rerank p
                   unitQty: 'L',
                 },
               },
-            ];
-          },
+            ]),
         },
       ],
     ]),
-    async rerank(_query, passages) {
+    rerank: (_query, passages) => {
       rerankPassagesSeen.push(...passages);
-      return passages.map((text) => {
-        if (text.includes('barista')) return 9.5;
-        if (text.includes('organic')) return 5.0;
-        return 2.0;
-      });
+      return Promise.resolve(
+        passages.map((text) => {
+          if (text.includes('barista')) return 9.5;
+          if (text.includes('organic')) return 5.0;
+          return 2.0;
+        }),
+      );
     },
   });
 
@@ -343,26 +336,19 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         fn: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         return fn({
-          async findBySku(code) {
-            return code === '00123' ? [skuItem] : [];
-          },
-          async findNameCandidates() {
-            return [];
-          },
-          async findByDocumentIds() {
-            return [];
-          },
+          findBySku: (code) =>
+            Promise.resolve(code === '00123' ? [skuItem] : []),
+          findNameCandidates: () => Promise.resolve([]),
+          findByDocumentIds: () => Promise.resolve([]),
         });
       },
     },
-    async searchVectors() {
-      return [];
-    },
-    async rerank() {
+    searchVectors: () => Promise.resolve([]),
+    rerank: () => {
       assert.fail('rerank should not run for sku or 0-result searches');
     },
   });
@@ -392,8 +378,12 @@ test('hybrid sku search and 0-result name search emit valid traces with empty un
   assert.deepEqual(skuOutcome.trace.stageOutputs.fusedResults, []);
   assert.deepEqual(skuOutcome.trace.stageOutputs.rerankShortlist, []);
   assert.equal(skuOutcome.trace.stageOutputs.finalResults.length, 1);
-  assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.sku, '00123');
-  assert.equal(skuOutcome.trace.stageOutputs.finalResults[0]?.score, 10000);
+  const skuFinal = must(
+    skuOutcome.trace.stageOutputs.finalResults[0],
+    'expected final sku result',
+  );
+  assert.equal(skuFinal.sku, '00123');
+  assert.equal(skuFinal.score, 10000);
 
   const emptyOutcome = await search(
     { queryType: 'name', q: 'missing' },
@@ -426,15 +416,13 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 10,
     catalog: emptyCatalog(),
-    async searchVectors(phrase) {
+    searchVectors: (phrase) => {
       if (phrase === 'alt') {
-        throw new Error('zilliz down');
+        return Promise.reject(new Error('zilliz down'));
       }
-      return [{ documentId: 'doc-1', similarity: 0.8 }];
+      return Promise.resolve([{ documentId: 'doc-1', similarity: 0.8 }]);
     },
-    async rerank() {
-      return [];
-    },
+    rerank: () => Promise.resolve([]),
   });
 
   await assert.rejects(
@@ -464,25 +452,24 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         run: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         if (++localSnapshots === 1) return emptyCatalog().withSnapshot(run);
-        throw new HttpError(
-          503,
-          'UNAVAILABLE',
-          'Database unavailable',
-          undefined,
-          5,
+        return Promise.reject(
+          new HttpError(
+            503,
+            'UNAVAILABLE',
+            'Database unavailable',
+            undefined,
+            5,
+          ),
         );
       },
     },
-    async searchVectors() {
-      return [{ documentId: 'doc-1', similarity: 0.8 }];
-    },
-    async rerank() {
-      return [];
-    },
+    searchVectors: () =>
+      Promise.resolve([{ documentId: 'doc-1', similarity: 0.8 }]),
+    rerank: () => Promise.resolve([]),
   });
 
   await assert.rejects(
@@ -505,19 +492,13 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 10,
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         fn: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         return fn({
-          async findBySku() {
-            return [];
-          },
-          async findNameCandidates() {
-            return [kwProduct];
-          },
-          async findByDocumentIds() {
-            return [];
-          },
+          findBySku: () => Promise.resolve([]),
+          findNameCandidates: () => Promise.resolve([kwProduct]),
+          findByDocumentIds: () => Promise.resolve([]),
         });
       },
     },
@@ -526,15 +507,11 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
         'adapter-x',
         {
           timeoutMs: 500,
-          async search() {
-            throw new Error('upstream boom');
-          },
+          search: () => Promise.reject(new Error('upstream boom')),
         },
       ],
     ]),
-    async rerank() {
-      return [];
-    },
+    rerank: () => Promise.resolve([]),
   });
 
   await assert.rejects(
@@ -558,28 +535,26 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
     rerankCap: 60,
     resultLimit: 1,
     catalog: {
-      async withSnapshot<T>(
+      withSnapshot<T>(
         fn: (reader: VectorCatalogReader) => Promise<T>,
       ): Promise<T> {
         return fn({
-          async findBySku() {
-            return [];
-          },
-          async findNameCandidates() {
-            return [kwProduct, product('shufersal', '200', 'oat milk barista')];
-          },
-          async findByDocumentIds() {
-            return [];
-          },
+          findBySku: () => Promise.resolve([]),
+          findNameCandidates: () =>
+            Promise.resolve([
+              kwProduct,
+              product('shufersal', '200', 'oat milk barista'),
+            ]),
+          findByDocumentIds: () => Promise.resolve([]),
         });
       },
     },
-    async searchVectors() {
-      return [{ documentId: 'doc-1', similarity: 0.77 }];
-    },
-    async rerank() {
-      throw new Error('Cohere reranker failed (rerank-v5.0-fast): HTTP 404');
-    },
+    searchVectors: () =>
+      Promise.resolve([{ documentId: 'doc-1', similarity: 0.77 }]),
+    rerank: () =>
+      Promise.reject(
+        new Error('Cohere reranker failed (rerank-v5.0-fast): HTTP 404'),
+      ),
   });
 
   const fallbackOutcome = await rerankFallback(
@@ -590,9 +565,10 @@ test('upstream stage failures throw HttpError 503 and attach partial traces for 
   assert.equal(fallbackOutcome.rerankFallback, true);
   assert.equal(fallbackOutcome.items.length, 1);
   assert.equal(fallbackOutcome.items[0]?.itemCode, '100');
-  assert.equal(fallbackOutcome.trace?.stageOutputs.rerankShortlist.length, 2);
-  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults.length, 1);
-  assert.equal(fallbackOutcome.trace?.stageOutputs.finalResults[0]?.sku, '100');
+  const fallbackTrace = must(fallbackOutcome.trace, 'expected fallback trace');
+  assert.equal(fallbackTrace.stageOutputs.rerankShortlist.length, 2);
+  assert.equal(fallbackTrace.stageOutputs.finalResults.length, 1);
+  assert.equal(fallbackTrace.stageOutputs.finalResults[0]?.sku, '100');
 });
 
 const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
@@ -611,22 +587,17 @@ const SAMPLE_CONFIG_SNAPSHOT: SearchTraceConfigSnapshot = {
 
 function makeCatalog(rows: StoredProduct[], fail = false) {
   return {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       fn: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       if (fail) {
-        throw new Error('catalog offline');
+        return Promise.reject(new Error('catalog offline'));
       }
       return fn({
-        async findBySku(code) {
-          return rows.filter((row) => row.itemCode === code);
-        },
-        async findNameCandidates() {
-          return rows;
-        },
-        async findByDocumentIds() {
-          return [];
-        },
+        findBySku: (code) =>
+          Promise.resolve(rows.filter((row) => row.itemCode === code)),
+        findNameCandidates: () => Promise.resolve(rows),
+        findByDocumentIds: () => Promise.resolve([]),
       });
     },
   };
@@ -652,7 +623,7 @@ const TRACE_SECRETS = {
 } as const;
 const UPSTREAM_RESPONSE_BODY = 'fixture-upstream-body-not-for-traces';
 
-function traceConfigBaseEnv(): Record<string, string> {
+function traceConfigBaseEnv(): { [key: string]: string } {
   return {
     DATABASE_URL: 'postgresql://app@127.0.0.1:5432/supermarket_api_test',
     SERVICE_DATABASE_URL:
@@ -720,17 +691,17 @@ test('configured semantic traces capture numeric vectorDimensions without creden
     chainCap: config.chainShortlistCap,
     rerankCap: config.rerankLenCap,
     resultLimit: config.rerankResultLimit,
-    async searchVectors() {
+    searchVectors: () => {
       if (failSemantic) {
-        throw new Error(
-          `upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`,
+        return Promise.reject(
+          new Error(
+            `upstream semantic failed with body ${UPSTREAM_RESPONSE_BODY}`,
+          ),
         );
       }
-      return [];
+      return Promise.resolve([]);
     },
-    async rerank(_query, passages) {
-      return passages.map(() => 1);
-    },
+    rerank: (_query, passages) => Promise.resolve(passages.map(() => 1)),
   });
   const app = buildApp({
     config,
@@ -819,9 +790,10 @@ test('disabled semantic traces capture null vectorDimensions', async () => {
     );
     assert.equal(res.statusCode, 200);
     assert.equal(traces.length, 1);
-    assert.equal(traces[0]?.status, 'ok');
-    assert.equal(traces[0]?.configSnapshot.embeddingModel, null);
-    assert.equal(traces[0]?.configSnapshot.vectorDimensions, null);
+    const trace = must(traces[0], 'expected trace');
+    assert.equal(trace.status, 'ok');
+    assert.equal(trace.configSnapshot.embeddingModel, null);
+    assert.equal(trace.configSnapshot.vectorDimensions, null);
     assertTraceRedacted('disabled semantic trace', traces);
   } finally {
     await app.close();
@@ -839,11 +811,13 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
       chainIds: ['shufersal'],
     },
   ]);
-  const redis = {
-    async eval() {
-      return [0, 1];
+  const redis: MeteringRedis & CredentialWriteRedis & SignInRedis = {
+    eval: () => Promise.resolve([0, 1]),
+    zrem: () => Promise.resolve(1),
+    pipeline: () => {
+      assert.fail('Unexpected pipeline call');
     },
-  } as unknown as RedisInstance;
+  };
   const config = createTestConfig({
     playground: createTestPlaygroundConfig({
       enabled: true,
@@ -858,9 +832,7 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     searchConfig: { markets, chainShortlistCap: 6 },
     redis,
     turnstileVerifier: {
-      async verify() {
-        return { status: 'verified' };
-      },
+      verify: () => Promise.resolve({ status: 'verified' }),
     },
   });
 
@@ -874,9 +846,7 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     traceConfigSnapshot: SAMPLE_CONFIG_SNAPSHOT,
     redis,
     turnstileVerifier: {
-      async verify() {
-        return { status: 'verified' };
-      },
+      verify: () => Promise.resolve({ status: 'verified' }),
     },
   });
 
@@ -906,18 +876,20 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
     assert.equal(tracedPlay.body, basePlay.body);
 
     assert.equal(traces.length, 2);
-    assert.equal(traces[0]?.source, 'search');
-    assert.equal(traces[0]?.searchMode, 'keyword_only');
-    assert.equal(traces[0]?.status, 'ok');
-    assert.equal(traces[0]?.requestId, tracedSearch.headers['x-request-id']);
-    assert.deepEqual(traces[0]?.configSnapshot, SAMPLE_CONFIG_SNAPSHOT);
-    assert.equal(traces[0]?.resultCount, 1);
-    assert.equal(traces[0]?.shortlistCount, 0);
-    assert.equal(traces[0]?.stageOutputs.finalResults.length, 1);
+    const trace0 = must(traces[0], 'expected trace 0');
+    const trace1 = must(traces[1], 'expected trace 1');
+    assert.equal(trace0.source, 'search');
+    assert.equal(trace0.searchMode, 'keyword_only');
+    assert.equal(trace0.status, 'ok');
+    assert.equal(trace0.requestId, tracedSearch.headers['x-request-id']);
+    assert.deepEqual(trace0.configSnapshot, SAMPLE_CONFIG_SNAPSHOT);
+    assert.equal(trace0.resultCount, 1);
+    assert.equal(trace0.shortlistCount, 0);
+    assert.equal(trace0.stageOutputs.finalResults.length, 1);
 
-    assert.equal(traces[1]?.source, 'playground_search');
-    assert.equal(traces[1]?.requestId, tracedPlay.headers['x-request-id']);
-    assert.equal(traces[1]?.status, 'ok');
+    assert.equal(trace1.source, 'playground_search');
+    assert.equal(trace1.requestId, tracedPlay.headers['x-request-id']);
+    assert.equal(trace1.status, 'ok');
   } finally {
     await baselineApp.close();
     await tracedApp.close();
@@ -968,12 +940,8 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
         chainCap: 6,
         rerankCap: 60,
         resultLimit: 10,
-        async searchVectors() {
-          throw new Error('semantic down');
-        },
-        async rerank() {
-          return [];
-        },
+        searchVectors: () => Promise.reject(new Error('semantic down')),
+        rerank: () => Promise.resolve([]),
       }),
     },
   });
@@ -998,7 +966,7 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
       '/v1/search?country=IL&queryType=name&q=nothing',
     );
     assert.equal(zero.statusCode, 200);
-    assert.deepEqual(zero.json(), []);
+    assert.deepEqual(readJson(zero, z.array(z.unknown())), []);
 
     const okTwo = await emptyApp.inject(
       '/v1/search?country=IL&queryType=sku&q=999',
@@ -1014,28 +982,32 @@ test('400 and 429 responses are not traced while 0-result 200 and 503 failures a
       '/v1/search?country=IL&queryType=name&q=oat%20milk',
     );
     assert.equal(hybridErr.statusCode, 503);
-    assert.equal(hybridErr.json().error.code, 'UNAVAILABLE');
+    assert.equal(readError(hybridErr).error.code, 'UNAVAILABLE');
 
     const kwErr = await failingKeywordApp.inject(
       '/v1/search?country=IL&queryType=name&q=oat%20milk',
     );
     assert.equal(kwErr.statusCode, 503);
-    assert.equal(kwErr.json().error.code, 'UNAVAILABLE');
+    assert.equal(readError(kwErr).error.code, 'UNAVAILABLE');
 
     assert.equal(traces.length, 4);
-    assert.equal(traces[0]?.status, 'ok');
-    assert.equal(traces[0]?.resultCount, 0);
-    assert.equal(traces[1]?.status, 'ok');
-    assert.equal(traces[1]?.queryType, 'sku');
-    assert.equal(traces[2]?.status, 'error');
-    assert.equal(traces[2]?.searchMode, 'hybrid');
-    assert.equal(traces[2]?.errorStage, 'semantic');
-    assert.equal(traces[2]?.errorCode, 'UNAVAILABLE');
-    assert.equal(traces[2]?.shortlistCount, 0);
-    assert.equal(traces[3]?.status, 'error');
-    assert.equal(traces[3]?.searchMode, 'keyword_only');
-    assert.equal(traces[3]?.errorStage, 'local_db');
-    assert.equal(traces[3]?.errorCode, 'UNAVAILABLE');
+    const trace0 = must(traces[0], 'trace 0');
+    const trace1 = must(traces[1], 'trace 1');
+    const trace2 = must(traces[2], 'trace 2');
+    const trace3 = must(traces[3], 'trace 3');
+    assert.equal(trace0.status, 'ok');
+    assert.equal(trace0.resultCount, 0);
+    assert.equal(trace1.status, 'ok');
+    assert.equal(trace1.queryType, 'sku');
+    assert.equal(trace2.status, 'error');
+    assert.equal(trace2.searchMode, 'hybrid');
+    assert.equal(trace2.errorStage, 'semantic');
+    assert.equal(trace2.errorCode, 'UNAVAILABLE');
+    assert.equal(trace2.shortlistCount, 0);
+    assert.equal(trace3.status, 'error');
+    assert.equal(trace3.searchMode, 'keyword_only');
+    assert.equal(trace3.errorStage, 'local_db');
+    assert.equal(trace3.errorCode, 'UNAVAILABLE');
   } finally {
     await emptyApp.close();
     await failingHybridApp.close();
@@ -1057,9 +1029,11 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
   const sink = createPgSearchTraceSink(
     {
       query() {
-        return new Promise((resolve) => {
-          const timer = setTimeout(resolve, 500);
-          timer.unref?.();
+        return new Promise<undefined>((resolve) => {
+          const timer = setTimeout(() => {
+            resolve(undefined);
+          }, 500);
+          timer.unref();
         });
       },
     },
@@ -1068,7 +1042,7 @@ test('hanging Eval DB writes never block /v1/search or fail /health/ready', asyn
   const app = buildApp({
     config: createTestConfig(),
     logger,
-    readyCheck: async () => true,
+    readyCheck: () => Promise.resolve(true),
     catalog: makeCatalog([product('shufersal', '100', 'oat milk')]),
     searchConfig: {
       markets,
@@ -1107,19 +1081,13 @@ const LOCAL_ONLY: readonly SourceBinding[] = [
 
 function emptyCatalog() {
   return {
-    async withSnapshot<T>(
+    withSnapshot<T>(
       fn: (reader: VectorCatalogReader) => Promise<T>,
     ): Promise<T> {
       return fn({
-        async findBySku() {
-          return [];
-        },
-        async findNameCandidates() {
-          return [];
-        },
-        async findByDocumentIds() {
-          return [];
-        },
+        findBySku: () => Promise.resolve([]),
+        findNameCandidates: () => Promise.resolve([]),
+        findByDocumentIds: () => Promise.resolve([]),
       });
     },
   };
@@ -1127,9 +1095,11 @@ function emptyCatalog() {
 
 test('parallel semantic pipelines run one pipeline per phrase; alternative completes while primary embedding is pending and output stays phrase-ordered', async () => {
   const zillizPhrases: string[] = [];
-  let releasePrimary!: () => void;
+  const primaryGate: { release: (() => void) | undefined } = {
+    release: undefined,
+  };
   const primaryReady = new Promise<void>((resolve) => {
-    releasePrimary = resolve;
+    primaryGate.release = resolve;
   });
 
   const search = createHybridSearch({
@@ -1145,9 +1115,7 @@ test('parallel semantic pipelines run one pipeline per phrase; alternative compl
       zillizPhrases.push(phrase);
       return [{ documentId: `doc-${phrase}`, similarity: 0.9 }];
     },
-    async rerank() {
-      return [];
-    },
+    rerank: () => Promise.resolve([]),
   });
 
   const promise = search(
@@ -1159,11 +1127,11 @@ test('parallel semantic pipelines run one pipeline per phrase; alternative compl
   // the alternative pipeline proceeded while the primary embedding is pending
   assert.deepEqual(zillizPhrases, ['milk']);
 
-  releasePrimary();
+  must(primaryGate.release, 'expected primary release')();
   const outcome = await promise;
   assert.deepEqual(zillizPhrases, ['milk', 'oat milk']);
-  assert.ok(outcome.trace);
-  assert.deepEqual(outcome.trace!.stageOutputs.vectorRawHits, [
+  const trace = must(outcome.trace, 'expected trace');
+  assert.deepEqual(trace.stageOutputs.vectorRawHits, [
     {
       phrase: 'oat milk',
       rank: 1,
@@ -1172,7 +1140,7 @@ test('parallel semantic pipelines run one pipeline per phrase; alternative compl
     },
     { phrase: 'milk', rank: 1, documentId: 'doc-milk', similarity: 0.9 },
   ]);
-  for (const duration of Object.values(outcome.trace!.timingsMs)) {
+  for (const duration of Object.values(trace.timingsMs)) {
     assert.equal(Number.isInteger(duration) && duration >= 0, true);
   }
 });
@@ -1184,7 +1152,7 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     const keywords = Promise.withResolvers<StoredProduct[]>();
     const primary = Promise.withResolvers<VectorHit[]>();
     const alternative = Promise.withResolvers<VectorHit[]>();
-    const released = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<undefined>();
     const started: string[] = [];
     const search = createHybridSearch({
       logger: makeLogger(),
@@ -1197,31 +1165,29 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
         ): Promise<T> {
           try {
             return await run({
-              async findBySku() {
-                return [];
-              },
-              async findNameCandidates() {
+              findBySku: () => Promise.resolve([]),
+              findNameCandidates: () => {
                 assert.fail('expected a batched keyword read');
               },
-              async findNameCandidatesBatch(phrases) {
+              findNameCandidatesBatch: async (phrases) => {
                 started.push('keywords');
                 const products = await keywords.promise;
                 return phrases.map((phrase) => ({ phrase, products }));
               },
-              async findByDocumentIds() {
+              findByDocumentIds: () => {
                 assert.fail('failed retrieval reached hydration');
               },
             });
           } finally {
-            released.resolve();
+            released.resolve(undefined);
           }
         },
       },
-      async searchVectors(phrase) {
+      searchVectors: (phrase) => {
         started.push(phrase);
         return phrase === 'oat milk' ? primary.promise : alternative.promise;
       },
-      async rerank() {
+      rerank: () => {
         assert.fail('failed retrieval reached reranking');
       },
     });
@@ -1230,7 +1196,11 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
       'IL',
       LOCAL_ONLY,
     ).catch((error: unknown) => error);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<undefined>((resolve) =>
+      setImmediate(() => {
+        resolve(undefined);
+      }),
+    );
     assert.deepEqual([...started].sort(), ['keywords', 'milk', 'oat milk']);
 
     now = 7;
@@ -1273,7 +1243,11 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     }
     alternative.reject(new Error('late vector failure'));
     await released.promise;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<undefined>((resolve) =>
+      setImmediate(() => {
+        resolve(undefined);
+      }),
+    );
     assert.deepEqual(readSearchErrorTrace(error), frozenTrace);
   });
 
@@ -1284,7 +1258,7 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
     const second = Promise.withResolvers<VectorHit[]>();
     const keywords = Promise.withResolvers<StoredProduct[]>();
     const hydration = Promise.withResolvers<StoredProduct[]>();
-    const hydrationStarted = Promise.withResolvers<void>();
+    const hydrationStarted = Promise.withResolvers<undefined>();
     const catalogProduct = product('shufersal', '100', 'oat milk');
     let released = 0;
     const search = createHybridSearch({
@@ -1298,18 +1272,16 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
         ): Promise<T> {
           try {
             return await run({
-              async findBySku() {
-                return [];
-              },
-              async findNameCandidates() {
+              findBySku: () => Promise.resolve([]),
+              findNameCandidates: () => {
                 assert.fail('expected a batched keyword read');
               },
-              async findNameCandidatesBatch(phrases) {
+              findNameCandidatesBatch: async (phrases) => {
                 const products = await keywords.promise;
                 return phrases.map((phrase) => ({ phrase, products }));
               },
-              async findByDocumentIds() {
-                hydrationStarted.resolve();
+              findByDocumentIds: () => {
+                hydrationStarted.resolve(undefined);
                 return hydration.promise;
               },
             });
@@ -1318,10 +1290,9 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
           }
         },
       },
-      async searchVectors(phrase) {
-        return phrase === 'oat milk' ? first.promise : second.promise;
-      },
-      async rerank() {
+      searchVectors: (phrase) =>
+        phrase === 'oat milk' ? first.promise : second.promise,
+      rerank: () => {
         assert.fail('failed retrieval reached reranking');
       },
     });
@@ -1333,11 +1304,19 @@ for (const failureStage of ['semantic', 'local_db'] as const) {
 
     now = 8;
     keywords.resolve([catalogProduct]);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<undefined>((resolve) =>
+      setImmediate(() => {
+        resolve(undefined);
+      }),
+    );
     assert.equal(released, 1);
     now = 13;
     first.resolve([{ documentId: '1', similarity: 0.8 }]);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<undefined>((resolve) =>
+      setImmediate(() => {
+        resolve(undefined);
+      }),
+    );
     now = 17;
     if (failureStage === 'semantic') {
       second.reject(new Error('vector search failed'));

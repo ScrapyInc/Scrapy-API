@@ -6,10 +6,11 @@ import {
   normalizeSignInEmail,
   SIGNIN_KEY_PREFIX,
   SignInLimiter,
+  type SignInRedis,
   signInAccountKey,
   signInIpKey,
 } from '../../../src/auth/signin-limiter.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
+import { must } from '../../helpers/assert.ts';
 
 const SECRET = 's'.repeat(32);
 
@@ -19,23 +20,29 @@ interface EvalCall {
 }
 
 function fakeRedis(handler: (call: EvalCall) => unknown): {
-  redis: RedisInstance;
+  redis: SignInRedis;
   calls: EvalCall[];
   removals: string[][];
 } {
   const calls: EvalCall[] = [];
   const removals: string[][] = [];
-  const redis = {
-    async eval(_script: string, numKeys: number, ...args: string[]) {
+  const redis: SignInRedis = {
+    eval(_script: string, numKeys: number, ...args: string[]) {
       const call = { numKeys, args };
       calls.push(call);
-      return handler(call);
+      try {
+        return Promise.resolve(handler(call));
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error ? error : new Error('Redis eval failed'),
+        );
+      }
     },
-    async zrem(...args: string[]) {
+    zrem(...args: string[]) {
       removals.push(args);
-      return 1;
+      return Promise.resolve(1);
     },
-  } as unknown as RedisInstance;
+  };
   return { redis, calls, removals };
 }
 
@@ -68,8 +75,9 @@ test('reserve sends both keys, the limits, and the attempt id in one atomic call
     attemptId: 'attempt-1',
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.numKeys, 2);
-  assert.deepEqual(calls[0]!.args, [
+  const call = must(calls[0], 'expected reserve eval call');
+  assert.equal(call.numKeys, 2);
+  assert.deepEqual(call.args, [
     reservation.accountKey,
     reservation.ipKey,
     '1000000',
@@ -156,10 +164,9 @@ test('release removes only the account reservation and swallows failures', async
     false,
   );
 
-  const broken = {
-    async zrem() {
-      throw new Error('connection refused');
-    },
-  } as unknown as RedisInstance;
+  const broken: SignInRedis = {
+    eval: () => Promise.reject(new Error('connection refused')),
+    zrem: () => Promise.reject(new Error('connection refused')),
+  };
   await new SignInLimiter(broken, SECRET).release(reservation);
 });

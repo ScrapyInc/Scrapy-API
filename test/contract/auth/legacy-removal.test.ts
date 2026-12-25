@@ -9,6 +9,7 @@ import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { openApiDocument } from '../../../src/openapi.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
+import { readError } from '../../helpers/assert.ts';
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -30,7 +31,7 @@ test('B32 JWT login and refresh are gone', async () => {
   for (const url of ['/v1/auth/login', '/v1/auth/refresh']) {
     const response = await app.inject({ method: 'POST', url });
     assert.equal(response.statusCode, 404, url);
-    assert.equal(response.json().error.code, 'NOT_FOUND');
+    assert.equal(readError(response).error.code, 'NOT_FOUND');
   }
   await app.close();
 

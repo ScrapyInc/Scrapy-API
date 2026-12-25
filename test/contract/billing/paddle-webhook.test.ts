@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
 
 import { buildApp } from '../../../src/app.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
+import { must, readJsonObject } from '../../helpers/assert.ts';
+import { createStubSqlPool } from '../../helpers/store-stubs.ts';
 
 const secret = 'test-sandbox-webhook-secret';
 const now = new Date('2026-04-01T12:00:00.123Z');
@@ -17,7 +18,7 @@ const event = {
   occurred_at: '2026-04-01T15:00:00+03:00',
   data: { id: 'sub_123', description: 'תשלום café' },
 };
-const payload = JSON.stringify(event, null, 2) + '\n';
+const payload = `${JSON.stringify(event, null, 2)}\n`;
 const url = '/v1/billing/webhooks/paddle/sandbox';
 
 function sign(body: string | Buffer = payload, ts = timestamp): string {
@@ -36,17 +37,22 @@ function setup() {
     version: 'test',
     transports: [transport],
   }).create();
-  const inbox = new Map<string, unknown[]>();
-  const servicePool = {
-    async query(sql: string, params: unknown[]) {
+  const inbox = new Map<string, readonly unknown[]>();
+  const servicePool = createStubSqlPool({
+    query(sql, params = []) {
       assert.match(sql, /INSERT INTO paddle_event_inbox/);
       assert.match(sql, /ON CONFLICT \(environment, event_id\) DO NOTHING/);
-      const key = `${params[0]}:${params[1]}`;
-      if (inbox.has(key)) return { rowCount: 0 };
+      const env = params[0];
+      const eventId = params[1];
+      if (typeof env !== 'string' || typeof eventId !== 'string') {
+        assert.fail('Expected string environment and event_id params');
+      }
+      const key = `${env}:${eventId}`;
+      if (inbox.has(key)) return Promise.resolve({ rows: [], rowCount: 0 });
       inbox.set(key, params);
-      return { rowCount: 1 };
+      return Promise.resolve({ rows: [], rowCount: 1 });
     },
-  } as unknown as Pool;
+  });
   const app = buildApp({
     config: createTestConfig({
       paddle: {
@@ -65,7 +71,7 @@ function setup() {
     servicePool,
     now: () => now,
   });
-  app.post('/json-probe', async (request) => ({ body: request.body }));
+  app.post('/json-probe', (request) => Promise.resolve({ body: request.body }));
   return { app, inbox, transport };
 }
 
@@ -84,16 +90,19 @@ test('a public webhook verifies the exact UTF-8 bytes and acknowledges duplicate
       },
     });
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), { received: true });
+    assert.deepEqual(readJsonObject(response), { received: true });
   }
   assert.equal(inbox.size, 1);
-  assert.deepEqual(inbox.values().next().value?.slice(0, 5), [
-    'sandbox',
-    event.event_id,
-    event.event_type,
-    new Date('2026-04-01T12:00:00Z'),
-    JSON.stringify(event.data),
-  ]);
+  assert.deepEqual(
+    must(inbox.values().next().value, 'expected inbox row').slice(0, 5),
+    [
+      'sandbox',
+      event.event_id,
+      event.event_type,
+      new Date('2026-04-01T12:00:00Z'),
+      JSON.stringify(event.data),
+    ],
+  );
 
   const unrelated = await app.inject({
     method: 'POST',
@@ -101,7 +110,7 @@ test('a public webhook verifies the exact UTF-8 bytes and acknowledges duplicate
     payload: event.data,
   });
   assert.equal(unrelated.statusCode, 200);
-  assert.deepEqual(unrelated.json(), { body: event.data });
+  assert.deepEqual(readJsonObject(unrelated), { body: event.data });
 });
 
 test('invalid signatures, media, envelopes and environments never enter the inbox', async (t) => {

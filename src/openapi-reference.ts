@@ -1,4 +1,8 @@
+import { z } from 'zod';
+
 type JsonObject = Record<string, unknown>;
+
+const JsonObjectSchema = z.record(z.string(), z.unknown());
 
 const httpMethods = [
   'get',
@@ -105,7 +109,7 @@ export function documentedOpenApiOperations(
     const pathItem = asJsonObject(pathItemValue);
     for (const method of httpMethods) {
       const operationValue = pathItem[method];
-      if (!isJsonObject(operationValue)) {
+      if (readJsonObject(operationValue) === undefined) {
         continue;
       }
       entries.push({ method, path });
@@ -113,6 +117,14 @@ export function documentedOpenApiOperations(
   }
   entries.sort(compareOperations);
   return entries;
+}
+
+const METHOD_RANK = new Map<string, number>(
+  httpMethods.map((method, index) => [method, index]),
+);
+
+function methodRank(method: string): number {
+  return METHOD_RANK.get(method) ?? -1;
 }
 
 function compareOperations(
@@ -125,10 +137,7 @@ function compareOperations(
   if (left.path > right.path) {
     return 1;
   }
-  return (
-    httpMethods.indexOf(left.method as (typeof httpMethods)[number]) -
-    httpMethods.indexOf(right.method as (typeof httpMethods)[number])
-  );
+  return methodRank(left.method) - methodRank(right.method);
 }
 
 function collectOperations(document: JsonObject): OperationEntry[] {
@@ -324,8 +333,8 @@ function renderResponses(
 }
 
 function renderMediaSchema(lines: string[], media: JsonObject): void {
-  const schema = media.schema;
-  const ref = isJsonObject(schema) ? readString(schema.$ref) : undefined;
+  const schema = readJsonObject(media.schema);
+  const ref = schema !== undefined ? readString(schema.$ref) : undefined;
   if (ref) {
     lines.push('');
     lines.push(`Schema: ${describeSchema(schema)}`);
@@ -507,10 +516,11 @@ function describeSecurityRequirement(
   requirement: unknown,
   schemes: JsonObject,
 ): string {
-  if (!isJsonObject(requirement)) {
+  const record = readJsonObject(requirement);
+  if (record === undefined) {
     return 'unknown';
   }
-  const names = Object.keys(requirement);
+  const names = Object.keys(record);
   if (names.length === 0) {
     return 'public (no authentication)';
   }
@@ -532,14 +542,15 @@ function describeSecurityScheme(name: string, scheme: JsonObject): string {
 
 function hasCsrfParameter(operation: JsonObject): boolean {
   for (const rawParameter of readArray(operation.parameters)) {
-    if (!isJsonObject(rawParameter)) {
+    const parameter = readJsonObject(rawParameter);
+    if (parameter === undefined) {
       continue;
     }
-    const ref = readString(rawParameter.$ref);
+    const ref = readString(parameter.$ref);
     if (ref && componentName(ref) === 'CsrfToken') {
       return true;
     }
-    if (readString(rawParameter.name) === 'X-CSRF-Token') {
+    if (readString(parameter.name) === 'X-CSRF-Token') {
       return true;
     }
   }
@@ -589,18 +600,19 @@ function resolveParameter(
   document: JsonObject,
   rawParameter: unknown,
 ): JsonObject {
-  if (!isJsonObject(rawParameter)) {
+  const parameter = readJsonObject(rawParameter);
+  if (parameter === undefined) {
     return {};
   }
-  const ref = readString(rawParameter.$ref);
+  const ref = readString(parameter.$ref);
   if (!ref) {
-    return rawParameter;
+    return parameter;
   }
-  const resolved = resolveRef(document, ref);
-  if (isJsonObject(resolved)) {
+  const resolved = readJsonObject(resolveRef(document, ref));
+  if (resolved !== undefined) {
     return resolved;
   }
-  return rawParameter;
+  return parameter;
 }
 
 function describeParameter(parameter: JsonObject): string {
@@ -664,18 +676,17 @@ function responseHeaderNames(
   return [...new Set(names)].sort();
 }
 
-function describeSchema(schemaValue: unknown): string {
-  if (!isJsonObject(schemaValue)) {
-    return '`unspecified`';
-  }
-  const ref = readString(schemaValue.$ref);
-  if (ref) {
-    const name = componentName(ref);
-    if (name) {
-      return `\`${name}\``;
-    }
-    return `\`${ref}\``;
-  }
+const SCHEMA_NUMBER_DETAILS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'minimum', label: 'minimum' },
+  { key: 'maximum', label: 'maximum' },
+  { key: 'minLength', label: 'minLength' },
+  { key: 'maxLength', label: 'maxLength' },
+  { key: 'minItems', label: 'minItems' },
+  { key: 'maxItems', label: 'maxItems' },
+  { key: 'minProperties', label: 'minProperties' },
+];
+
+function collectSchemaDetails(schemaValue: JsonObject): string[] {
   const details: string[] = [];
   const format = readString(schemaValue.format);
   if (format) {
@@ -691,33 +702,11 @@ function describeSchema(schemaValue: unknown): string {
   if (schemaValue.nullable === true) {
     details.push('nullable');
   }
-  const minimum = readNumber(schemaValue.minimum);
-  if (minimum !== undefined) {
-    details.push(`minimum ${minimum}`);
-  }
-  const maximum = readNumber(schemaValue.maximum);
-  if (maximum !== undefined) {
-    details.push(`maximum ${maximum}`);
-  }
-  const minLength = readNumber(schemaValue.minLength);
-  if (minLength !== undefined) {
-    details.push(`minLength ${minLength}`);
-  }
-  const maxLength = readNumber(schemaValue.maxLength);
-  if (maxLength !== undefined) {
-    details.push(`maxLength ${maxLength}`);
-  }
-  const minItems = readNumber(schemaValue.minItems);
-  if (minItems !== undefined) {
-    details.push(`minItems ${minItems}`);
-  }
-  const maxItems = readNumber(schemaValue.maxItems);
-  if (maxItems !== undefined) {
-    details.push(`maxItems ${maxItems}`);
-  }
-  const minProperties = readNumber(schemaValue.minProperties);
-  if (minProperties !== undefined) {
-    details.push(`minProperties ${minProperties}`);
+  for (const entry of SCHEMA_NUMBER_DETAILS) {
+    const value = readNumber(schemaValue[entry.key]);
+    if (value !== undefined) {
+      details.push(`${entry.label} ${value}`);
+    }
   }
   if (schemaValue.default !== undefined) {
     details.push(`default ${formatValue(schemaValue.default)}`);
@@ -725,11 +714,52 @@ function describeSchema(schemaValue: unknown): string {
   if (schemaValue.additionalProperties === false) {
     details.push('additional properties rejected');
   }
-  const typeText = schemaTypeText(schemaValue);
+  return details;
+}
+
+function describeSchema(schemaValue: unknown): string {
+  const schema = readJsonObject(schemaValue);
+  if (schema === undefined) {
+    return '`unspecified`';
+  }
+  const ref = readString(schema.$ref);
+  if (ref) {
+    const name = componentName(ref);
+    return name ? `\`${name}\`` : `\`${ref}\``;
+  }
+  const details = collectSchemaDetails(schema);
+  const typeText = schemaTypeText(schema);
   if (details.length === 0) {
     return typeText;
   }
   return `${typeText} (${details.join(', ')})`;
+}
+
+function unionTypeText(rawType: unknown[]): string | null {
+  const types: string[] = [];
+  for (const candidate of rawType) {
+    if (typeof candidate === 'string') {
+      types.push(`\`${candidate}\``);
+    }
+  }
+  return types.length > 0 ? types.join(' | ') : null;
+}
+
+function enumTypeText(enumValues: unknown[]): string | null {
+  if (enumValues.length === 0) {
+    return null;
+  }
+  const firstValue = enumValues[0];
+  if (typeof firstValue === 'string') {
+    return '`string`';
+  }
+  if (typeof firstValue === 'number') {
+    return Number.isInteger(firstValue) ? '`integer`' : '`number`';
+  }
+  if (typeof firstValue === 'boolean') {
+    return '`boolean`';
+  }
+  return null;
 }
 
 function schemaTypeText(schema: JsonObject): string {
@@ -738,33 +768,16 @@ function schemaTypeText(schema: JsonObject): string {
     return `\`${rawType}\``;
   }
   if (Array.isArray(rawType)) {
-    const types: string[] = [];
-    for (const candidate of rawType) {
-      if (typeof candidate === 'string') {
-        types.push(`\`${candidate}\``);
-      }
-    }
-    if (types.length > 0) {
-      return types.join(' | ');
+    const union = unionTypeText(rawType);
+    if (union !== null) {
+      return union;
     }
   }
-  const enumValues = readArray(schema.enum);
-  if (enumValues.length > 0) {
-    const firstValue = enumValues[0];
-    if (typeof firstValue === 'string') {
-      return '`string`';
-    }
-    if (typeof firstValue === 'number') {
-      if (Number.isInteger(firstValue)) {
-        return '`integer`';
-      }
-      return '`number`';
-    }
-    if (typeof firstValue === 'boolean') {
-      return '`boolean`';
-    }
+  const inferredEnum = enumTypeText(readArray(schema.enum));
+  if (inferredEnum !== null) {
+    return inferredEnum;
   }
-  if (isJsonObject(schema.properties)) {
+  if (readJsonObject(schema.properties) !== undefined) {
     return '`object`';
   }
   if (schema.items !== undefined) {
@@ -773,11 +786,16 @@ function schemaTypeText(schema: JsonObject): string {
   return '`value`';
 }
 
+function safeJsonStringify(value: unknown, space?: number): string | undefined {
+  const rendered: unknown = JSON.stringify(value, null, space);
+  return typeof rendered === 'string' ? rendered : undefined;
+}
+
 function formatValue(value: unknown): string {
   if (typeof value === 'string') {
     return `\`${value}\``;
   }
-  const rendered = JSON.stringify(value);
+  const rendered = safeJsonStringify(value);
   if (rendered === undefined) {
     return '`undefined`';
   }
@@ -829,43 +847,44 @@ function exampleForSchema(
   if (depth > 8) {
     return null;
   }
-  if (!isJsonObject(schemaValue)) {
+  const schema = readJsonObject(schemaValue);
+  if (schema === undefined) {
     return null;
   }
-  const ref = readString(schemaValue.$ref);
+  const ref = readString(schema.$ref);
   if (ref) {
     const resolved = resolveRef(document, ref);
     return exampleForSchema(resolved, document, depth + 1);
   }
-  const allOf = readArray(schemaValue.allOf);
+  const allOf = readArray(schema.allOf);
   if (allOf.length > 0) {
     return exampleForAllOf(allOf, document, depth);
   }
-  const enumValues = readArray(schemaValue.enum);
+  const enumValues = readArray(schema.enum);
   if (enumValues.length > 0) {
     return enumValues[0];
   }
-  if (schemaValue.const !== undefined) {
-    return schemaValue.const;
+  if (schema.const !== undefined) {
+    return schema.const;
   }
-  if (schemaValue.default !== undefined) {
-    return schemaValue.default;
+  if (schema.default !== undefined) {
+    return schema.default;
   }
-  const type = primarySchemaType(schemaValue);
+  const type = primarySchemaType(schema);
   if (type === 'object') {
-    return exampleForObject(schemaValue, document, depth);
+    return exampleForObject(schema, document, depth);
   }
   if (type === 'array') {
-    return [exampleForSchema(schemaValue.items, document, depth + 1)];
+    return [exampleForSchema(schema.items, document, depth + 1)];
   }
   if (type === 'integer' || type === 'number') {
-    return exampleNumber(schemaValue);
+    return exampleNumber(schema);
   }
   if (type === 'boolean') {
     return false;
   }
   if (type === 'string') {
-    return exampleString(schemaValue);
+    return exampleString(schema);
   }
   return null;
 }
@@ -878,10 +897,11 @@ function exampleForAllOf(
   let merged: JsonObject = {};
   for (const part of parts) {
     const partExample = exampleForSchema(part, document, depth + 1);
-    if (!isJsonObject(partExample)) {
+    const partObject = readJsonObject(partExample);
+    if (partObject === undefined) {
       return partExample;
     }
-    merged = { ...merged, ...partExample };
+    merged = { ...merged, ...partObject };
   }
   return merged;
 }
@@ -946,7 +966,7 @@ function primarySchemaType(schema: JsonObject): string | undefined {
     }
   }
   if (
-    isJsonObject(schema.properties) ||
+    readJsonObject(schema.properties) !== undefined ||
     schema.additionalProperties !== undefined
   ) {
     return 'object';
@@ -963,11 +983,12 @@ function resolveRef(document: JsonObject, ref: string): unknown {
   }
   let current: unknown = document;
   for (const segment of ref.slice(2).split('/')) {
-    if (!isJsonObject(current)) {
+    const record = readJsonObject(current);
+    if (record === undefined) {
       return undefined;
     }
     const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
-    current = current[key];
+    current = record[key];
   }
   return current;
 }
@@ -988,18 +1009,19 @@ function sortKeysDeep(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => sortKeysDeep(entry));
   }
-  if (!isJsonObject(value)) {
+  const record = readJsonObject(value);
+  if (record === undefined) {
     return value;
   }
   const sorted: JsonObject = {};
-  for (const key of Object.keys(value).sort()) {
-    sorted[key] = sortKeysDeep(value[key]);
+  for (const key of Object.keys(record).sort()) {
+    sorted[key] = sortKeysDeep(record[key]);
   }
   return sorted;
 }
 
 function stringifySorted(value: unknown): string {
-  const rendered = JSON.stringify(sortKeysDeep(value), null, 2);
+  const rendered = safeJsonStringify(sortKeysDeep(value), 2);
   if (rendered === undefined) {
     return 'null';
   }
@@ -1041,15 +1063,13 @@ function flattenText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function readJsonObject(value: unknown): JsonObject | undefined {
+  const parsed = JsonObjectSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function asJsonObject(value: unknown): JsonObject {
-  if (isJsonObject(value)) {
-    return value;
-  }
-  return {};
+  return readJsonObject(value) ?? {};
 }
 
 function readString(value: unknown): string | undefined {

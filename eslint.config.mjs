@@ -6,6 +6,11 @@ import security from 'eslint-plugin-security';
 import sonarjs from 'eslint-plugin-sonarjs';
 import tseslint from 'typescript-eslint';
 
+const explicitTypePredicate = {
+  selector: 'TSTypePredicate[asserts=false]',
+  message: 'Use inferred type narrowing instead of an explicit type predicate.',
+};
+
 export default defineConfig(
   globalIgnores([
     '**/dist/',
@@ -15,6 +20,7 @@ export default defineConfig(
     '**/.agents/',
     'Temp/',
   ]),
+  { linterOptions: { noInlineConfig: true } },
   js.configs.recommended,
   {
     files: ['**/*.{tsx,js,jsx,mjs,cjs}'],
@@ -24,6 +30,7 @@ export default defineConfig(
     },
     rules: {
       'no-empty-function': 'error',
+      'no-restricted-syntax': ['error', explicitTypePredicate],
     },
   },
   {
@@ -36,21 +43,53 @@ export default defineConfig(
       },
     },
     rules: {
+      '@typescript-eslint/consistent-type-assertions': [
+        'error',
+        { assertionStyle: 'never' },
+      ],
       '@typescript-eslint/no-empty-function': 'error',
-      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        {
+          ignoreVoid: false,
+          allowForKnownSafeCalls: [
+            {
+              from: 'package',
+              name: ['describe', 'it', 'suite', 'test'],
+              package: 'node:test',
+            },
+          ],
+        },
+      ],
       '@typescript-eslint/no-misused-promises': 'error',
+      '@typescript-eslint/restrict-template-expressions': [
+        'error',
+        {
+          allowAny: false,
+          allowArray: false,
+          allowBoolean: false,
+          allowNever: false,
+          allowNullish: false,
+          allowNumber: true,
+          allowRegExp: false,
+        },
+      ],
       '@typescript-eslint/switch-exhaustiveness-check': 'error',
+      'no-restricted-syntax': ['error', explicitTypePredicate],
     },
   },
   {
-    files: ['**/src/**/*.{ts,tsx,js,jsx,mjs,cjs}'],
-    linterOptions: { noInlineConfig: true },
+    files: [
+      '**/src/**/*.{ts,tsx,js,jsx,mjs,cjs}',
+      '**/scripts/**/*.{ts,tsx,js,jsx,mjs,cjs}',
+    ],
     rules: {
       'no-restricted-syntax': [
         'error',
+        explicitTypePredicate,
         {
           selector: 'Program[comments.length>0]',
-          message: 'Comments are forbidden in src/.',
+          message: 'Comments are forbidden in src/ and scripts/.',
         },
       ],
     },

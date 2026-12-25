@@ -25,7 +25,10 @@ export function registerRotateKey(
       bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES,
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {
@@ -33,14 +36,14 @@ export function registerRotateKey(
       const auth = requireRequestAuth(request);
       const now = deps.now();
       const expiresAt = parseRotateKeyBody(request.body, now);
-      let plaintext: string | null = null;
+      const issued: { plaintext: string | null } = { plaintext: null };
       const result = await deps.store.rotateOwnedApiKey(
         auth.user.id,
         readKeyRecordId(request.params),
         { now, expiresAt },
         (keyType) => {
           const generated = generateApiKey(keyType);
-          plaintext = generated.plaintext;
+          issued.plaintext = generated.plaintext;
           return {
             keyId: generated.keyId,
             keyLast4: generated.keyLast4,
@@ -56,12 +59,13 @@ export function registerRotateKey(
           [{ path: 'expires_at' }],
         );
       }
-      if (result.outcome === 'not_found' || plaintext === null)
+      if (result.outcome === 'not_found' || issued.plaintext === null) {
         throw keyNotFound();
+      }
 
       return reply.code(201).send({
         ...toPublicKey(result.key),
-        plaintext,
+        plaintext: issued.plaintext,
       });
     },
   );

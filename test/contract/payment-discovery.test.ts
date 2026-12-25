@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type pg from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogReader, CatalogStore } from '../../src/db/catalog.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import type { MeteringDeps } from '../../src/http/metering-middleware.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { readError } from '../helpers/assert.ts';
+import {
+  createStubRedis,
+  createStubSqlPool,
+  type TestAppRedis,
+} from '../helpers/store-stubs.ts';
 import { createTestConfig } from './billing/helpers.ts';
 
 process.env.API_KEY_PEPPER ??= 'test-pepper-32-characters-minimum-length';
@@ -36,15 +41,16 @@ function testLogger() {
   }).create();
 }
 
-function fakeServicePool(): pg.Pool {
+function fakeServicePool(): SqlPool {
   const now = new Date().toISOString();
   const client = {
-    query: async (sql: string) => {
+    query: (sql: string) => {
       if (sql.startsWith('BEGIN') || sql === 'COMMIT' || sql === 'ROLLBACK') {
-        return { rows: [] };
+        return Promise.resolve({ rows: [], rowCount: 0 });
       }
       if (sql.includes('FROM api_keys')) {
-        return {
+        return Promise.resolve({
+          rowCount: 1,
           rows: [
             {
               id: 'key-1',
@@ -63,10 +69,11 @@ function fakeServicePool(): pg.Pool {
               restriction_mode: 'none',
             },
           ],
-        };
+        });
       }
       if (sql.includes('FROM users')) {
-        return {
+        return Promise.resolve({
+          rowCount: 1,
           rows: [
             {
               id: 'user-1',
@@ -81,10 +88,11 @@ function fakeServicePool(): pg.Pool {
               updated_at: now,
             },
           ],
-        };
+        });
       }
       if (sql.includes('FROM tiers')) {
-        return {
+        return Promise.resolve({
+          rowCount: 1,
           rows: [
             {
               id: 'free',
@@ -92,13 +100,15 @@ function fakeServicePool(): pg.Pool {
               daily_search_cap: 0,
               monthly_search_cap: null,
               credit_per_search: 5,
+              monthly_price_cents: 0,
               created_at: now,
             },
           ],
-        };
+        });
       }
       if (sql.includes('FROM credit_balances')) {
-        return {
+        return Promise.resolve({
+          rowCount: 1,
           rows: [
             {
               user_id: 'user-1',
@@ -106,23 +116,23 @@ function fakeServicePool(): pg.Pool {
               updated_at: now,
             },
           ],
-        };
+        });
       }
-      throw new Error(`Unexpected query: ${sql}`);
+      return Promise.reject(new Error(`Unexpected query: ${sql}`));
     },
     release: () => undefined,
   };
-  return { connect: async () => client } as unknown as pg.Pool;
+  return createStubSqlPool({ connect: () => Promise.resolve(client) });
 }
 
-function fakeRedis(): RedisInstance {
+function fakeRedis(): TestAppRedis {
   const values = new Map<string, number>();
   const pipeline = () => {
     const commands: Array<{
       cmd: 'incr' | 'decr' | 'get' | 'expire';
       key: string;
     }> = [];
-    const p = {
+    const p: ReturnType<TestAppRedis['pipeline']> = {
       incr(key: string) {
         commands.push({ cmd: 'incr', key });
         return p;
@@ -139,7 +149,7 @@ function fakeRedis(): RedisInstance {
         commands.push({ cmd: 'expire', key });
         return p;
       },
-      async exec() {
+      exec() {
         const results: Array<[null, number | string | null]> = [];
         for (const command of commands) {
           if (command.cmd === 'incr') {
@@ -157,27 +167,21 @@ function fakeRedis(): RedisInstance {
           }
         }
         commands.length = 0;
-        return results;
+        return Promise.resolve(results);
       },
     };
     return p;
   };
-  return { pipeline } as unknown as RedisInstance;
+  return createStubRedis({ pipeline });
 }
 
 function fakeCatalog(): CatalogStore {
   const reader: CatalogReader = {
-    async findBySku() {
-      return [];
-    },
-    async findNameCandidates() {
-      return [];
-    },
+    findBySku: () => Promise.resolve([]),
+    findNameCandidates: () => Promise.resolve([]),
   };
   return {
-    async withSnapshot<T>(
-      fn: (snapshot: CatalogReader) => Promise<T>,
-    ): Promise<T> {
+    withSnapshot<T>(fn: (snapshot: CatalogReader) => Promise<T>): Promise<T> {
       return fn(reader);
     },
   };
@@ -203,7 +207,7 @@ function buildMeteredApp(appConfig: AppConfig) {
   // buildApp attaches auth and metering to the search/refresh routes, so
   // /v1/search is the metered endpoint under test here. Billing routes are
   // neither API-key authenticated nor metered.
-  app.get('/v1/billing/probe', async () => ({ ok: true }));
+  app.get('/v1/billing/probe', () => Promise.resolve({ ok: true }));
   return app;
 }
 
@@ -216,10 +220,7 @@ test('sandbox config advertises mock payments on insufficient credits', async ()
       headers: { authorization: `Bearer ${testApiKey.plaintext}` },
     });
     assert.equal(response.statusCode, 429);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'INSUFFICIENT_CREDITS',
-    );
+    assert.equal(readError(response).error.code, 'INSUFFICIENT_CREDITS');
     assert.equal(response.headers['x-payment-mode'], 'mock');
     assert.equal(response.headers['retry-after'], '0');
   } finally {
@@ -236,10 +237,7 @@ test('production config keeps the Stage 3 response without payment discovery', a
       headers: { authorization: `Bearer ${testApiKey.plaintext}` },
     });
     assert.equal(response.statusCode, 429);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'INSUFFICIENT_CREDITS',
-    );
+    assert.equal(readError(response).error.code, 'INSUFFICIENT_CREDITS');
     assert.equal(response.headers['x-payment-mode'], undefined);
     assert.equal(response.headers['retry-after'], '0');
   } finally {

@@ -9,6 +9,7 @@ import {
   signInAccountKey,
 } from '../../../src/auth/signin-limiter.ts';
 import { createRedisClient } from '../../../src/db/redis.ts';
+import { must } from '../../helpers/assert.ts';
 
 const REDIS_URL =
   process.env.AUTH_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379/15';
@@ -73,9 +74,10 @@ test('the 10th account attempt is allowed and the 11th is denied without adding'
 
   const keys = await redis.keys('scrapy:auth:{signin:v1}:account:*');
   assert.equal(keys.length, 1);
-  assert.equal(keys[0], accountKey);
-  assert.doesNotMatch(keys[0]!, /account-limit|example|@/);
-  const members = await redis.zrange(accountKey, 0, -1);
+  const storedKey = must(keys[0], 'expected account rate-limit key');
+  assert.equal(storedKey, accountKey);
+  assert.doesNotMatch(storedKey, /account-limit|example|@/);
+  const members = await redis.zrange(accountKey, '0', '-1');
   assert.equal(members.length, 10);
   assert.equal(new Set(members).size, 10);
 });

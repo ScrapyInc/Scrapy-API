@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 
-import type { RedisInstance } from '../../db/redis.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
@@ -12,12 +11,13 @@ import {
   getCounters,
   getNextDailyReset,
   getNextMonthlyReset,
+  type MeteringRedis,
 } from '../../metering/redis-counters.ts';
 
 interface UsageRouteDeps {
   store: ServiceStore;
   guard: SessionGuard;
-  redis?: RedisInstance;
+  redis?: MeteringRedis;
   now?: () => Date;
 }
 
@@ -28,7 +28,10 @@ export function registerUsage(
   app.get(
     '/v1/usage',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {

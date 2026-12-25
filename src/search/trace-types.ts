@@ -3,7 +3,7 @@ import type { SearchResult } from './row-result.ts';
 
 export type SearchTraceSource = 'search' | 'playground_search';
 export type SearchTraceMode = 'hybrid' | 'keyword_only';
-export type SearchTraceStatus = 'ok' | 'error';
+type SearchTraceStatus = 'ok' | 'error';
 export type SearchTraceErrorStage =
   'semantic' | 'local_db' | 'rerank' | 'unknown' | `live:${string}`;
 
@@ -30,14 +30,14 @@ export interface SearchTraceTimingsMs {
   rerankMs: number;
 }
 
-export interface TraceVectorRawHit {
+interface TraceVectorRawHit {
   phrase: string;
   rank: number;
   documentId: string;
   similarity: number;
 }
 
-export interface TraceVectorResolvedHit {
+interface TraceVectorResolvedHit {
   phrase: string;
   rank: number;
   chainId: string;
@@ -45,7 +45,7 @@ export interface TraceVectorResolvedHit {
   itemName: string | null;
 }
 
-export interface TraceKeywordHit {
+interface TraceKeywordHit {
   phrase: string;
   rank: number;
   chainId: string;
@@ -53,7 +53,7 @@ export interface TraceKeywordHit {
   itemName: string | null;
 }
 
-export interface TraceLiveHit {
+interface TraceLiveHit {
   sourceId: string;
   phrase: string;
   rank: number;
@@ -62,7 +62,7 @@ export interface TraceLiveHit {
   itemName: string | null;
 }
 
-export interface TraceFusedResult {
+interface TraceFusedResult {
   rank: number;
   productKey: string;
   chainId: string;
@@ -70,7 +70,7 @@ export interface TraceFusedResult {
   rrfScore: number;
 }
 
-export interface TraceRerankShortlistItem {
+interface TraceRerankShortlistItem {
   preRank: number;
   productKey: string;
   chainId: string;

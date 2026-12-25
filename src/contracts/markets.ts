@@ -1,8 +1,57 @@
-import { type CountryCode, isCountryCode } from './chains.ts';
+import { z } from 'zod';
 
-export type SourceKind = 'local' | 'live';
+import { type CountryCode, parseCountryCode } from './chains.ts';
+
+type SourceKind = 'local' | 'live';
 export type SourceAdapters = Readonly<Record<string, SourceKind>>;
 export const LOCAL_CATALOG_ADAPTER = 'catalog';
+
+const IdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
+const CountryCodeSchema = z.string().transform((value, ctx): CountryCode => {
+  const parsed = parseCountryCode(value);
+  if (parsed === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Invalid country code' });
+    return z.NEVER;
+  }
+  return parsed;
+});
+
+const CatalogIdentityManifestSchema = z.object({
+  schemaVersion: z.literal(1),
+  chains: z.array(
+    z.object({
+      id: IdSchema,
+      countryCode: CountryCodeSchema,
+    }),
+  ),
+  feeds: z.array(
+    z.object({
+      id: IdSchema,
+      chainId: IdSchema,
+      countryCode: CountryCodeSchema,
+    }),
+  ),
+});
+
+const SourceBindingEntrySchema = z.discriminatedUnion('kind', [
+  z.object({
+    country: CountryCodeSchema,
+    adapterId: IdSchema,
+    enabled: z.boolean(),
+    kind: z.literal('local'),
+    chainIds: z.array(IdSchema).min(1),
+  }),
+  z.object({
+    country: CountryCodeSchema,
+    adapterId: IdSchema,
+    enabled: z.boolean(),
+    kind: z.literal('live'),
+    chainIds: z.undefined().optional(),
+  }),
+]);
+
+type SourceBindingEntry = z.infer<typeof SourceBindingEntrySchema>;
+const SourceBindingsSchema = z.array(SourceBindingEntrySchema);
 
 interface Binding {
   readonly country: CountryCode;
@@ -24,38 +73,22 @@ export interface MarketRegistry {
 export function parseCatalogIdentityManifest(
   value: unknown,
 ): ReadonlyMap<string, CountryCode> | undefined {
-  if (
-    !isRecord(value) ||
-    value.schemaVersion !== 1 ||
-    !Array.isArray(value.chains) ||
-    !Array.isArray(value.feeds)
-  ) {
+  const parsed = CatalogIdentityManifestSchema.safeParse(value);
+  if (!parsed.success) {
     return undefined;
   }
 
   const chains = new Map<string, CountryCode>();
-  for (const chain of value.chains as unknown[]) {
-    if (
-      !isRecord(chain) ||
-      !isId(chain.id) ||
-      !isCountryCode(chain.countryCode) ||
-      chains.has(chain.id)
-    ) {
+  for (const chain of parsed.data.chains) {
+    if (chains.has(chain.id)) {
       return undefined;
     }
     chains.set(chain.id, chain.countryCode);
   }
 
   const feedIds = new Set<string>();
-  for (const feed of value.feeds as unknown[]) {
-    if (
-      !isRecord(feed) ||
-      !isId(feed.id) ||
-      !isId(feed.chainId) ||
-      !isCountryCode(feed.countryCode) ||
-      chains.get(feed.chainId) !== feed.countryCode ||
-      feedIds.has(feed.id)
-    ) {
+  for (const feed of parsed.data.feeds) {
+    if (chains.get(feed.chainId) !== feed.countryCode || feedIds.has(feed.id)) {
       return undefined;
     }
     feedIds.add(feed.id);
@@ -63,54 +96,53 @@ export function parseCatalogIdentityManifest(
   return chains;
 }
 
+function toFrozenBinding(
+  entry: SourceBindingEntry,
+  adapters: SourceAdapters,
+  seen: Set<string>,
+): SourceBinding | undefined {
+  const { country, adapterId, enabled, kind } = entry;
+  if (!Object.hasOwn(adapters, adapterId) || adapters[adapterId] !== kind) {
+    return undefined;
+  }
+  const key = `${country}/${adapterId}`;
+  if (seen.has(key)) {
+    return undefined;
+  }
+  seen.add(key);
+
+  if (entry.kind === 'local') {
+    if (new Set(entry.chainIds).size !== entry.chainIds.length) {
+      return undefined;
+    }
+    return Object.freeze({
+      country,
+      adapterId,
+      enabled,
+      kind: 'local',
+      chainIds: Object.freeze([...entry.chainIds]),
+    });
+  }
+  return Object.freeze({ country, adapterId, enabled, kind: 'live' });
+}
+
 export function parseSourceBindings(
   value: unknown,
   adapters: SourceAdapters,
 ): SourceBinding[] | undefined {
-  if (!Array.isArray(value)) return undefined;
+  const parsed = SourceBindingsSchema.safeParse(value);
+  if (!parsed.success) {
+    return undefined;
+  }
 
   const bindings: SourceBinding[] = [];
   const seen = new Set<string>();
-  for (const entry of value as unknown[]) {
-    if (!isRecord(entry)) return undefined;
-    const { country, adapterId, enabled, kind, chainIds } = entry;
-    if (
-      !isCountryCode(country) ||
-      !isId(adapterId) ||
-      typeof enabled !== 'boolean' ||
-      (kind !== 'local' && kind !== 'live') ||
-      !Object.hasOwn(adapters, adapterId) ||
-      adapters[adapterId] !== kind
-    ) {
+  for (const entry of parsed.data) {
+    const binding = toFrozenBinding(entry, adapters, seen);
+    if (binding === undefined) {
       return undefined;
     }
-
-    const key = `${country}/${adapterId}`;
-    if (seen.has(key)) return undefined;
-    seen.add(key);
-
-    if (kind === 'local') {
-      if (
-        !Array.isArray(chainIds) ||
-        chainIds.length === 0 ||
-        !chainIds.every(isId) ||
-        new Set(chainIds).size !== chainIds.length
-      ) {
-        return undefined;
-      }
-      bindings.push(
-        Object.freeze({
-          country,
-          adapterId,
-          enabled,
-          kind,
-          chainIds: Object.freeze([...chainIds]),
-        }),
-      );
-    } else {
-      if (chainIds !== undefined) return undefined;
-      bindings.push(Object.freeze({ country, adapterId, enabled, kind }));
-    }
+    bindings.push(binding);
   }
   return bindings;
 }
@@ -133,12 +165,4 @@ export function createMarketRegistry(
     supportedCountries: Object.freeze([...markets.keys()].sort()),
     sourcesFor: (country) => markets.get(country) ?? [],
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(value);
 }

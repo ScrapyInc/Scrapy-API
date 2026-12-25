@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import type pg from 'pg';
 
 import { createBillingService } from '../../billing/service.ts';
+import type { SqlPool } from '../../db/rows.ts';
 import { createServiceStore } from '../../db/service/index.ts';
 import { createApiKeyMiddleware } from '../../http/api-key-middleware.ts';
 import { HttpError } from '../../http/errors.ts';
@@ -16,16 +16,19 @@ interface TopUpBody {
 
 export function registerTopUp(
   app: FastifyInstance,
-  servicePool: pg.Pool,
+  servicePool: SqlPool,
   logger: Logger,
 ): void {
   const requireApiKey = createApiKeyMiddleware(servicePool, logger);
 
-  app.post<{ Body: TopUpBody }>(
+  app.post<{ Body: TopUpBody | undefined }>(
     '/v1/billing/credits/topup',
     { preHandler: requireApiKey },
     async (request, reply) => {
-      const user = request.apiKeyUser!;
+      const user = request.apiKeyUser;
+      if (!user) {
+        throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
       const body = request.body ?? {};
 
       if (typeof body.pack_id !== 'string' || body.pack_id.length === 0) {
@@ -55,6 +58,7 @@ export function registerTopUp(
           'reference_id must be a string',
         );
       }
+      const referenceId = body.reference_id;
 
       const service = createBillingService(
         createServiceStore(servicePool, logger),
@@ -66,9 +70,7 @@ export function registerTopUp(
           ? { amountUsd: body.amount_usd }
           : {}),
         ...(body.credits !== undefined ? { credits: body.credits } : {}),
-        ...(body.reference_id !== undefined
-          ? { referenceId: body.reference_id as string | null }
-          : {}),
+        ...(referenceId !== undefined ? { referenceId } : {}),
       });
 
       return reply.send(result);

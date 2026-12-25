@@ -1,20 +1,32 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type pg from 'pg';
-import type { RedisInstance } from '../db/redis.ts';
+import { z } from 'zod';
+import { decodeWithSchema } from '../contracts/decode.ts';
+import type { SqlPool } from '../db/rows.ts';
 import { createServiceStore } from '../db/service/index.ts';
 import type { Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
+  type CounterCheckResult,
   calculateCost,
   checkAndIncrementCounters,
   checkCredits,
   decrementCounters,
+  type MeteringRedis,
 } from '../metering/index.ts';
 
+const BalanceValueSchema = z.union([
+  z.number(),
+  z
+    .string()
+    .regex(/^-?\d+$/)
+    .transform(Number)
+    .pipe(z.number()),
+]);
+
 export interface MeteringDeps {
-  servicePool: pg.Pool;
-  redis: RedisInstance;
+  servicePool: SqlPool;
+  redis: MeteringRedis;
   logger: Logger;
   now?: () => Date;
   sandboxPaymentsEnabled?: boolean;
@@ -44,7 +56,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<void> {
-    const routeUrl = request.routeOptions?.url ?? request.url;
+    const routeUrl = request.routeOptions.url ?? request.url;
     if (routeUrl.startsWith('/v1/billing/')) {
       return;
     }
@@ -69,9 +81,10 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
     const balance = await store.withSnapshot((reader) =>
       reader.getCreditBalance(apiKeyUser.id),
     );
-    const currentBalance = Number(balance?.balance ?? 0);
-    const endpoint = request.routeOptions?.url ?? request.url;
-    const cost = calculateCost(endpoint, tier);
+    const rawBalance: unknown = balance?.balance;
+    const currentBalance =
+      decodeWithSchema(BalanceValueSchema, rawBalance) ?? 0;
+    const cost = calculateCost(routeUrl, tier);
 
     const now = deps.now?.() ?? new Date();
     const release = async (): Promise<boolean> => {
@@ -87,7 +100,7 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       }
     };
 
-    let counters;
+    let counters: CounterCheckResult;
     try {
       counters = await checkAndIncrementCounters({
         redis: deps.redis,

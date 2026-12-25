@@ -2,7 +2,7 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
-export function isLocalDatabase(connectionString: string): boolean {
+function isLocalDatabase(connectionString: string): boolean {
   const url = new URL(connectionString);
   return (
     url.hostname === 'localhost' ||

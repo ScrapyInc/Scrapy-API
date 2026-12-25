@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
@@ -15,6 +16,13 @@ interface TransactionsRouteDeps {
   now?: () => Date;
 }
 
+const TransactionsQuerySchema = z.looseObject({
+  period: z.unknown().optional(),
+  as_of: z.unknown().optional(),
+  limit: z.unknown().optional(),
+  offset: z.unknown().optional(),
+});
+
 export function registerTransactions(
   app: FastifyInstance,
   deps: TransactionsRouteDeps,
@@ -22,17 +30,16 @@ export function registerTransactions(
   app.get(
     '/v1/billing/transactions',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {
       const { user } = requireRequestAuth(request);
-      const query = request.query as {
-        period?: unknown;
-        as_of?: unknown;
-        limit?: unknown;
-        offset?: unknown;
-      };
+      const parsedQuery = TransactionsQuerySchema.safeParse(request.query);
+      const query = parsedQuery.success ? parsedQuery.data : {};
       const limit = readQueryInt(query.limit, 20, 1, 100);
       if (limit === null) {
         throw new HttpError(

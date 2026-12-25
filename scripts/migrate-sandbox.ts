@@ -40,9 +40,11 @@ async function migrateSandbox(): Promise<void> {
 
   const client = await pool.connect();
   try {
-    console.log('Applying the service schema to the sandbox database...');
+    process.stdout.write(
+      'Applying the service schema to the sandbox database...\n',
+    );
     await client.query(schema);
-    console.log('Sandbox service schema applied successfully.');
+    process.stdout.write('Sandbox service schema applied successfully.\n');
   } catch (error) {
     console.error('Sandbox migration failed:', error);
     throw error;

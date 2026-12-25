@@ -88,11 +88,13 @@ export function registerSignupRoute(
 }
 
 export const unavailableWriteLimiter: WriteLimiter = {
-  async take(): Promise<void> {
-    throw new HttpError(
-      503,
-      'SERVICE_UNAVAILABLE',
-      'Credential changes are temporarily unavailable.',
+  take(): Promise<void> {
+    return Promise.reject(
+      new HttpError(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'Credential changes are temporarily unavailable.',
+      ),
     );
   },
 };

@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { buildApp } from '../../../src/app.ts';
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import { digestSessionSecret } from '../../../src/auth/session.ts';
-import type { RedisInstance } from '../../../src/db/redis.ts';
-import type {
-  ServiceStore,
-  User,
-  UserSession,
-} from '../../../src/db/service/types.ts';
+import type { User, UserSession } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
@@ -22,7 +18,16 @@ import {
   createGoogleTestAuthority,
   createJsonFetchResponse,
 } from '../../fixtures/google.ts';
+import { must, readError, readJson } from '../../helpers/assert.ts';
+import { createStubRedis } from '../../helpers/store-stubs.ts';
 import { FakeAuthStore } from './fake-store.ts';
+
+const StartGoogleSchema = z.object({ authorizationUrl: z.string() });
+const CompleteSchema = z.object({
+  outcome: z.string(),
+  destination: z.string(),
+});
+const SessionFlagsSchema = z.object({ googleLinked: z.boolean() });
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const ORIGIN = 'http://localhost:5173';
@@ -30,17 +35,27 @@ const CLIENT_ID = 'test-google-client-id';
 const PASSWORD_HASH = '$argon2id$v=19$m=19456,t=3,p=1$hash';
 const DAY = 24 * 60 * 60 * 1000;
 
-const OK_REDIS = {
-  async eval() {
-    return 1;
-  },
-} as unknown as RedisInstance;
+const OK_REDIS = createStubRedis({ eval: () => Promise.resolve(1) });
+
+function headerText(value: string | string[] | number | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
+
+function readFormBody(init: RequestInit | undefined): URLSearchParams {
+  const body = init?.body;
+  if (typeof body !== 'string' && !(body instanceof URLSearchParams)) {
+    assert.fail('Expected string or URLSearchParams body');
+  }
+  return new URLSearchParams(body);
+}
 
 interface Harness {
   app: FastifyInstance;
   store: FakeAuthStore;
   clock: { now: Date };
-  setNextClaims: (claims: Record<string, unknown>) => void;
+  setNextClaims: (claims: { [key: string]: unknown }) => void;
 }
 
 async function harness(
@@ -49,10 +64,26 @@ async function harness(
   const clock = { now: NOW };
   const store = options.store ?? new FakeAuthStore();
   const authority = await createGoogleTestAuthority();
-  let nextClaims: Record<string, unknown> = {
-    sub: 'sub-link-1',
-    email: 'dev@example.com',
-    email_verified: true,
+  const claimState: { claims: { [key: string]: unknown } } = {
+    claims: {
+      sub: 'sub-link-1',
+      email: 'dev@example.com',
+      email_verified: true,
+    },
+  };
+
+  const fetchToken: typeof fetch = async (_url, init) => {
+    const form = readFormBody(init);
+    const nonce = form.get('code') ?? '';
+    const idToken = await authority.signIdToken({
+      iss: 'https://accounts.google.com',
+      aud: CLIENT_ID,
+      azp: CLIENT_ID,
+      nonce,
+      exp: Math.floor(clock.now.getTime() / 1000) + 300,
+      ...claimState.claims,
+    });
+    return createJsonFetchResponse(200, { id_token: idToken });
   };
 
   const app = buildApp({
@@ -68,24 +99,12 @@ async function harness(
       version: 'test',
       transports: [createMemoryTransport()],
     }).create(),
-    serviceStore: store as unknown as ServiceStore,
+    serviceStore: store.toServiceStore(),
     redis: OK_REDIS,
     now: () => clock.now,
     googleOidc: {
       jwks: authority.jwks,
-      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
-        const form = new URLSearchParams(String(init?.body));
-        const nonce = String(form.get('code') ?? '');
-        const idToken = await authority.signIdToken({
-          iss: 'https://accounts.google.com',
-          aud: CLIENT_ID,
-          azp: CLIENT_ID,
-          nonce,
-          exp: Math.floor(clock.now.getTime() / 1000) + 300,
-          ...nextClaims,
-        });
-        return createJsonFetchResponse(200, { id_token: idToken });
-      }) as typeof fetch,
+      fetch: fetchToken,
     },
   });
   await app.ready();
@@ -94,7 +113,7 @@ async function harness(
     store,
     clock,
     setNextClaims(claims) {
-      nextClaims = claims;
+      claimState.claims = claims;
     },
   };
 }
@@ -143,9 +162,9 @@ async function runLinkCallback(
     payload: { purpose: 'link' },
   });
   assert.equal(start.statusCode, 200);
-  const url = new URL(start.json().authorizationUrl);
-  const state = url.searchParams.get('state')!;
-  const nonce = url.searchParams.get('nonce')!;
+  const url = new URL(readJson(start, StartGoogleSchema).authorizationUrl);
+  const state = must(url.searchParams.get('state'), 'expected state');
+  const nonce = must(url.searchParams.get('nonce'), 'expected nonce');
 
   const cb = await app.inject({
     method: 'GET',
@@ -153,12 +172,13 @@ async function runLinkCallback(
     headers: { cookie: `scrapy-session-local=${secret}` },
   });
   assert.equal(cb.statusCode, 303);
+  const location = headerText(cb.headers.location);
   const match =
     /^\/auth\/complete#completionId=([A-Za-z0-9_-]{43})&purpose=link$/.exec(
-      String(cb.headers.location),
+      location,
     );
-  assert.ok(match, String(cb.headers.location));
-  return match[1]!;
+  assert.ok(match, location);
+  return must(match[1], 'expected completionId');
 }
 
 test('B22: link completes with no cookie, supports idempotent same identity, and rejects conflicts/wrong sessions', async () => {
@@ -188,7 +208,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId, purpose: 'link' },
   });
   assert.equal(wrongSession.statusCode, 400);
-  assert.equal(wrongSession.json().error.code, 'GOOGLE_FLOW_INVALID');
+  assert.equal(readError(wrongSession).error.code, 'GOOGLE_FLOW_INVALID');
 
   const anon = await app.inject({
     method: 'POST',
@@ -208,7 +228,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
   assert.equal(linked.statusCode, 200);
   assert.equal(linked.headers['cache-control'], 'no-store');
   assert.equal(linked.headers['set-cookie'], undefined);
-  assert.deepEqual(linked.json(), {
+  assert.deepEqual(readJson(linked, CompleteSchema), {
     outcome: 'linked',
     destination: '/account',
   });
@@ -223,7 +243,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId, purpose: 'link' },
   });
   assert.equal(replay.statusCode, 400);
-  assert.equal(replay.json().error.code, 'GOOGLE_FLOW_INVALID');
+  assert.equal(readError(replay).error.code, 'GOOGLE_FLOW_INVALID');
 
   // Same identity again is idempotent and does not bump revision.
   const sameId = await runLinkCallback(app, secret, session.id);
@@ -234,7 +254,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: sameId, purpose: 'link' },
   });
   assert.equal(idempotent.statusCode, 200);
-  assert.deepEqual(idempotent.json(), {
+  assert.deepEqual(readJson(idempotent, CompleteSchema), {
     outcome: 'linked',
     destination: '/account',
   });
@@ -254,7 +274,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: diffId, purpose: 'link' },
   });
   assert.equal(diffConflict.statusCode, 409);
-  assert.equal(diffConflict.json().error.code, 'GOOGLE_LINK_CONFLICT');
+  assert.equal(readError(diffConflict).error.code, 'GOOGLE_LINK_CONFLICT');
   assert.equal(store.googleIdentities.get(user.id)?.subject, 'sub-link-1');
 
   const replayConflict = await app.inject({
@@ -264,7 +284,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: diffId, purpose: 'link' },
   });
   assert.equal(replayConflict.statusCode, 400);
-  assert.equal(replayConflict.json().error.code, 'GOOGLE_FLOW_INVALID');
+  assert.equal(readError(replayConflict).error.code, 'GOOGLE_FLOW_INVALID');
 
   // Subject already claimed by another user -> 409 GOOGLE_LINK_CONFLICT.
   setNextClaims({
@@ -280,7 +300,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: claimedId, purpose: 'link' },
   });
   assert.equal(claimedConflict.statusCode, 409);
-  assert.equal(claimedConflict.json().error.code, 'GOOGLE_LINK_CONFLICT');
+  assert.equal(readError(claimedConflict).error.code, 'GOOGLE_LINK_CONFLICT');
 
   // Stale link revision between callback and complete -> 400 GOOGLE_FLOW_INVALID.
   setNextClaims({
@@ -297,7 +317,7 @@ test('B22: link completes with no cookie, supports idempotent same identity, and
     payload: { completionId: staleId, purpose: 'link' },
   });
   assert.equal(staleRes.statusCode, 400);
-  assert.equal(staleRes.json().error.code, 'GOOGLE_FLOW_INVALID');
+  assert.equal(readError(staleRes).error.code, 'GOOGLE_FLOW_INVALID');
 
   await app.close();
 });
@@ -364,7 +384,7 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
     headers: sessionHeaders(gOnlySecret),
   });
   assert.equal(noPw.statusCode, 409, noPw.body);
-  assert.equal(noPw.json().error.code, 'PASSWORD_REQUIRED');
+  assert.equal(readError(noPw).error.code, 'PASSWORD_REQUIRED');
   assert.equal(store.googleIdentities.has(googleOnly.id), true);
 
   // User with password, current Google session, another Google session, and a password session.
@@ -413,7 +433,7 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
     payload: {},
   });
   assert.equal(unexpectedBody.statusCode, 400, unexpectedBody.body);
-  assert.equal(unexpectedBody.json().error.code, 'VALIDATION_ERROR');
+  assert.equal(readError(unexpectedBody).error.code, 'VALIDATION_ERROR');
   assert.equal(store.googleIdentities.has(user.id), true);
 
   // Stale link completion prepared before unlink becomes invalid after unlink.
@@ -465,7 +485,7 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
       headers: { cookie: `scrapy-session-local=${live}` },
     });
     assert.equal(ok.statusCode, 200);
-    assert.equal(ok.json().googleLinked, false);
+    assert.equal(readJson(ok, SessionFlagsSchema).googleLinked, false);
   }
 
   // Pre-unlink link completion is now rejected -> 400 GOOGLE_FLOW_INVALID.
@@ -476,7 +496,7 @@ test('B23: unlink requires password, checks CSRF, revokes other Google sessions,
     payload: { completionId: staleLinkCompletion, purpose: 'link' },
   });
   assert.equal(staleComplete.statusCode, 400);
-  assert.equal(staleComplete.json().error.code, 'GOOGLE_FLOW_INVALID');
+  assert.equal(readError(staleComplete).error.code, 'GOOGLE_FLOW_INVALID');
 
   // Calling unlink without a link still succeeds 204 (and doesn't bump revision again).
   const idempotentUnlink = await app.inject({
@@ -526,7 +546,7 @@ test('B23: unexpected unlink failure returns 503 SERVICE_UNAVAILABLE without sta
     headers: sessionHeaders(secret),
   });
   assert.equal(response.statusCode, 503, response.body);
-  assert.equal(response.json().error.code, 'SERVICE_UNAVAILABLE');
+  assert.equal(readError(response).error.code, 'SERVICE_UNAVAILABLE');
   assert.equal(store.googleIdentities.has(user.id), true);
   assert.equal(user.googleLinkRevision, 1);
   assert.equal(otherGoogle.revokedAt, null);

@@ -5,16 +5,15 @@ export const INTERNAL_COLUMNS = new Set([
   'normalizedName',
 ]);
 
-export type SearchResult = Record<string, unknown> & { score: number };
+export type SearchResult = { [key: string]: unknown } & { score: number };
 
 export function toSearchResult(
-  row: Record<string, unknown>,
+  row: { [key: string]: unknown },
   score: number,
 ): SearchResult {
-  const result: Record<string, unknown> = {};
+  const result: { [key: string]: unknown } = {};
   for (const [key, value] of Object.entries(row)) {
     if (!INTERNAL_COLUMNS.has(key)) result[key] = value;
   }
-  result.score = score;
-  return result as SearchResult;
+  return { ...result, score };
 }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import {
@@ -30,8 +31,30 @@ import type { Logger } from '../../logger/types.ts';
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PADDLE_TRANSACTION_ID_PATTERN = /^txn_[a-z0-9_]+$/;
-const TIMESTAMP_PATTERN =
-  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}T$/;
+const ISO_TIME_HMS = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+const ISO_OFFSET_HM = /^[+-](?:[01]\d|2[0-3]):[0-5]\d$/;
+const DIGITS_ONLY = /^\d+$/;
+const PlainObjectSchema = z.looseObject({});
+
+function extractTimestampDatePart(value: string): string | null {
+  if (value.length < 20 || !ISO_DATE_PREFIX.test(value.slice(0, 11))) {
+    return null;
+  }
+  if (!ISO_TIME_HMS.test(value.slice(11, 19))) return null;
+  let offsetStart = 19;
+  if (value[offsetStart] === '.') {
+    const relativeEnd = value.slice(offsetStart + 1).search(/[Z+-]/);
+    const endIdx = relativeEnd === -1 ? -1 : offsetStart + 1 + relativeEnd;
+    const frac =
+      endIdx > offsetStart ? value.slice(offsetStart + 1, endIdx) : '';
+    if (!DIGITS_ONLY.test(frac)) return null;
+    offsetStart = endIdx;
+  }
+  const zone = value.slice(offsetStart);
+  if (zone !== 'Z' && !ISO_OFFSET_HM.test(zone)) return null;
+  return value.slice(0, 10);
+}
 
 export interface SubscriptionRouteDeps {
   config: PaddleConfig;
@@ -46,19 +69,21 @@ export interface SubscriptionRouteDeps {
   now?: () => Date;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function parsePlainObject(body: unknown): { [key: string]: unknown } | null {
+  const parsed = PlainObjectSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseCheckoutTier(body: unknown): PaddlePaidTier {
-  if (!isPlainObject(body)) {
+  const object = parsePlainObject(body);
+  if (object === null) {
     throw new HttpError(
       400,
       'VALIDATION_ERROR',
       'Request body must be a JSON object',
     );
   }
-  const tierId = body.tier_id;
+  const tierId = object.tier_id;
   if (tierId === 'paid_starter' || tierId === 'paid_pro') {
     return tierId;
   }
@@ -71,7 +96,8 @@ function parseCheckoutTier(body: unknown): PaddlePaidTier {
 
 function parseVerifyBody(body: unknown): CheckoutVerifyInput {
   if (body === undefined) return {};
-  if (!isPlainObject(body)) {
+  const object = parsePlainObject(body);
+  if (object === null) {
     throw new HttpError(
       400,
       'VALIDATION_ERROR',
@@ -79,10 +105,10 @@ function parseVerifyBody(body: unknown): CheckoutVerifyInput {
     );
   }
   const result: CheckoutVerifyInput = {};
-  if (body.intent_id !== undefined) {
+  if (object.intent_id !== undefined) {
     if (
-      typeof body.intent_id !== 'string' ||
-      !UUID_PATTERN.test(body.intent_id)
+      typeof object.intent_id !== 'string' ||
+      !UUID_PATTERN.test(object.intent_id)
     ) {
       throw new HttpError(
         400,
@@ -90,12 +116,12 @@ function parseVerifyBody(body: unknown): CheckoutVerifyInput {
         'intent_id must be a valid UUID',
       );
     }
-    result.intentId = body.intent_id;
+    result.intentId = object.intent_id;
   }
-  if (body.transaction_id !== undefined) {
+  if (object.transaction_id !== undefined) {
     if (
-      typeof body.transaction_id !== 'string' ||
-      !PADDLE_TRANSACTION_ID_PATTERN.test(body.transaction_id)
+      typeof object.transaction_id !== 'string' ||
+      !PADDLE_TRANSACTION_ID_PATTERN.test(object.transaction_id)
     ) {
       throw new HttpError(
         400,
@@ -103,17 +129,18 @@ function parseVerifyBody(body: unknown): CheckoutVerifyInput {
         'transaction_id must be a valid Paddle transaction ID',
       );
     }
-    result.transactionId = body.transaction_id;
+    result.transactionId = object.transaction_id;
   }
   return result;
 }
 
 function parsePortalDestination(body: unknown): PaddlePortalDestination {
+  const object = parsePlainObject(body);
   if (
-    isPlainObject(body) &&
-    (body.destination === 'overview' || body.destination === 'payment')
+    object !== null &&
+    (object.destination === 'overview' || object.destination === 'payment')
   ) {
-    return body.destination;
+    return object.destination;
   }
   throw new HttpError(
     400,
@@ -123,20 +150,22 @@ function parsePortalDestination(body: unknown): PaddlePortalDestination {
 }
 
 function parseUpgradeId(body: unknown): string {
+  const object = parsePlainObject(body);
   if (
-    !isPlainObject(body) ||
-    typeof body.id !== 'string' ||
-    !UUID_PATTERN.test(body.id)
+    object === null ||
+    typeof object.id !== 'string' ||
+    !UUID_PATTERN.test(object.id)
   ) {
     throw new HttpError(400, 'INVALID_UPGRADE_ID', 'id must be a valid UUID');
   }
-  return body.id.toLowerCase();
+  return object.id.toLowerCase();
 }
 
 function parseDowngradeEffectiveAt(body: unknown): Date {
-  const value = isPlainObject(body) ? body.effective_at : undefined;
+  const object = parsePlainObject(body);
+  const value = object?.effective_at;
   if (typeof value === 'string') {
-    const datePart = TIMESTAMP_PATTERN.exec(value)?.[1];
+    const datePart = extractTimestampDatePart(value);
     if (datePart) {
       const date = new Date(value);
       const midnight = new Date(`${datePart}T00:00:00.000Z`);
@@ -174,7 +203,10 @@ export function registerSubscriptionRoutes(
   app.get(
     '/v1/billing/subscription',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {
@@ -186,10 +218,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/checkout',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) => {
@@ -202,10 +240,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/checkout/verify',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) => {
@@ -219,10 +263,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/upgrade/preview',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) => upgrade.preview(requireRequestAuth(request).user.id),
@@ -231,10 +281,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/upgrade/confirm',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) =>
@@ -248,10 +304,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/downgrade',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) =>
@@ -266,10 +328,16 @@ export function registerSubscriptionRoutes(
     app.post(
       `/v1/billing/subscription/${action}`,
       {
-        onRequest: async (_request, reply) => setNoStore(reply),
+        onRequest: (_request, reply, done) => {
+          setNoStore(reply);
+          done();
+        },
         preHandler: [
           deps.guard.required,
-          async (request) => deps.csrf.sessionMutation(request),
+          (request) =>
+            Promise.resolve().then(() => {
+              deps.csrf.sessionMutation(request);
+            }),
         ],
       },
       async (request) =>
@@ -281,10 +349,16 @@ export function registerSubscriptionRoutes(
   app.post(
     '/v1/billing/subscription/portal',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) =>

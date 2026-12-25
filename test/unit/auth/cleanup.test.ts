@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type pg from 'pg';
 
 import {
   cleanupExpiredAuthRows,
@@ -8,35 +7,36 @@ import {
   SESSION_CLEANUP_INTERVAL_MS,
   startSessionCleanup,
 } from '../../../src/auth/cleanup.ts';
-import type { Logger } from '../../../src/logger/types.ts';
+import type { SqlPool } from '../../../src/db/rows.ts';
+import { createLoggerFactory } from '../../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 
 interface Query {
   sql: string;
-  params: unknown[] | undefined;
+  params: readonly unknown[] | undefined;
 }
 
 function fakePool(failOn: string | null = null): {
-  pool: pg.Pool;
+  pool: SqlPool;
   queries: Query[];
 } {
   const queries: Query[] = [];
   const client = {
-    async query(sql: string, params?: unknown[]) {
+    query(sql: string, params?: readonly unknown[]) {
       queries.push({ sql, params });
       if (failOn !== null && sql.includes(failOn)) {
-        throw new Error('cleanup query failed');
+        return Promise.reject(new Error('cleanup query failed'));
       }
-      return { rows: [], rowCount: 0 };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
     release() {
       return undefined;
     },
   };
-  const pool = {
-    async connect() {
-      return client;
-    },
-  } as unknown as pg.Pool;
+  const pool: SqlPool = {
+    query: (sql, params) => client.query(sql, params),
+    connect: () => Promise.resolve(client),
+  };
   return { pool, queries };
 }
 
@@ -77,37 +77,55 @@ test('a cleanup failure rolls back and the timer logs session_cleanup_failed', a
     false,
   );
 
-  const events: string[] = [];
-  const logger = {
-    error(error: Error, meta?: { event?: string }) {
-      events.push(meta?.event ?? error.message);
-    },
-  } as unknown as Logger;
+  const transport = createMemoryTransport();
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
+  }).create();
 
   const original = globalThis.setInterval;
-  let delay = 0;
-  let unref = false;
-  let tick: (() => void) | undefined;
-  globalThis.setInterval = ((callback: () => void, ms?: number) => {
-    delay = ms ?? 0;
-    tick = callback;
-    const timer = original(() => undefined, 2 ** 30);
-    const originalUnref = timer.unref.bind(timer);
-    timer.unref = () => {
-      unref = true;
-      return originalUnref();
-    };
-    return timer;
-  }) as typeof setInterval;
+  const state: {
+    delay: number;
+    unref: boolean;
+    tick: (() => void) | undefined;
+  } = {
+    delay: 0,
+    unref: false,
+    tick: undefined,
+  };
+  Object.defineProperty(globalThis, 'setInterval', {
+    configurable: true,
+    writable: true,
+    value: (callback: () => void, ms?: number) => {
+      state.delay = ms ?? 0;
+      state.tick = callback;
+      const timer = original(() => undefined, 2 ** 30);
+      const originalUnref = timer.unref.bind(timer);
+      timer.unref = () => {
+        state.unref = true;
+        return originalUnref();
+      };
+      return timer;
+    },
+  });
   try {
     const stop = startSessionCleanup(pool, logger);
-    assert.equal(delay, SESSION_CLEANUP_INTERVAL_MS);
-    assert.equal(unref, true);
-    tick?.();
+    assert.equal(state.delay, SESSION_CLEANUP_INTERVAL_MS);
+    assert.equal(state.unref, true);
+    state.tick?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(events.includes('session_cleanup_failed'), true);
+    const failed = transport.records.some(
+      (record) => record.meta.event === 'session_cleanup_failed',
+    );
+    assert.equal(failed, true);
     stop();
   } finally {
-    globalThis.setInterval = original;
+    Object.defineProperty(globalThis, 'setInterval', {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
   }
 });

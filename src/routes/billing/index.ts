@@ -1,17 +1,17 @@
 import type { FastifyInstance } from 'fastify';
-import type pg from 'pg';
 
 import { SessionService } from '../../auth/session.ts';
 import type { PaddleHttpClient } from '../../billing/paddle-http.ts';
 import type { PaddleReader } from '../../billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from '../../billing/subscription-checkout.ts';
 import { type AppConfig, isConsoleMockTopUpAvailable } from '../../config.ts';
-import type { RedisInstance } from '../../db/redis.ts';
+import type { SqlPool } from '../../db/rows.ts';
 import type { PaddleStore } from '../../db/service/paddle-store.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { createCsrfGuard } from '../../http/csrf-middleware.ts';
 import { createSessionGuard } from '../../http/session-middleware.ts';
 import type { Logger } from '../../logger/types.ts';
+import type { MeteringRedis } from '../../metering/redis-counters.ts';
 import { registerBalance } from './balance.ts';
 import { registerKeyUsage } from './key-usage.ts';
 import { registerMockTopUp } from './mock-topup.ts';
@@ -25,7 +25,7 @@ import { registerTransactions } from './transactions.ts';
 import { registerUsage } from './usage.ts';
 
 interface BillingRouteDeps {
-  servicePool: pg.Pool;
+  servicePool: SqlPool;
   logger: Logger;
   config: AppConfig;
   paddleStore: PaddleStore;
@@ -33,7 +33,7 @@ interface BillingRouteDeps {
   paddleReader?: PaddleReader;
   paddleProjector?: SubscriptionPaddleProjector;
   serviceStore?: ServiceStore;
-  redis?: RedisInstance;
+  redis?: MeteringRedis;
   now?: () => Date;
 }
 

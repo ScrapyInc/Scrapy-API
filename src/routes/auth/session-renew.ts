@@ -29,7 +29,10 @@ export function registerSessionRenewRoute(
     {
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {

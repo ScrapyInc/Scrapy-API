@@ -8,9 +8,10 @@ import { createPaddleProjector } from '../../src/billing/paddle-projection.ts';
 import { runBillingWorkerTick } from '../../src/billing/paddle-worker.ts';
 import type { SubscriptionProjection } from '../../src/db/service/paddle-store.ts';
 import { PgPaddleStore } from '../../src/db/service/paddle-store.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
-let pool: pg.Pool;
+let pool: pg.Pool | undefined;
 let store: PgPaddleStore;
 const schema = readFileSync(
   new URL('../../src/db/service/schema.sql', import.meta.url),
@@ -31,9 +32,13 @@ after(async () => {
   }
 });
 
+function getPool(): pg.Pool {
+  return must(pool, 'test pool not initialized');
+}
+
 async function createUser(tierId = 'free'): Promise<string> {
   const id = randomUUID();
-  await pool.query(
+  await getPool().query(
     'INSERT INTO users (id, email, tier_id) VALUES ($1, $2, $3)',
     [id, `${id}@example.com`, tierId],
   );
@@ -63,38 +68,38 @@ test('schema reapplies without losing subscription rows or constraints', async (
   const userId = await createUser('paid_pro');
   const initial = await store.ensureSubscriptionRow(userId);
   assert.equal(initial.tierId, 'paid_pro');
-  await pool.query(schema);
+  await getPool().query(schema);
   assert.deepEqual(await store.ensureSubscriptionRow(userId), initial);
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE user_subscriptions SET environment = 'production' WHERE user_id = $1",
       [userId],
     ),
     { code: '23514' },
   );
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE user_subscriptions SET provider_status = 'pending' WHERE user_id = $1",
       [userId],
     ),
     { code: '23514' },
   );
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE user_subscriptions SET payment_id = 'txn_partial' WHERE user_id = $1",
       [userId],
     ),
     { code: '23514', constraint: 'user_subscriptions_paid_period_check' },
   );
   await assert.rejects(
-    pool.query(
+    getPool().query(
       `UPDATE user_subscriptions SET payment_id = 'txn_invalid', paid_tier_id = 'paid_pro',
          paid_from = now(), paid_through = now() WHERE user_id = $1`,
       [userId],
     ),
     { code: '23514', constraint: 'user_subscriptions_paid_period_check' },
   );
-  await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+  await getPool().query('DELETE FROM users WHERE id = $1', [userId]);
   assert.equal(await store.getSubscriptionByUserId(userId), null);
 });
 
@@ -103,7 +108,7 @@ test('customer and subscription IDs are unique within each Paddle environment', 
     createUser(),
     createUser(),
   ]);
-  await pool.query(
+  await getPool().query(
     `INSERT INTO user_subscriptions (user_id, environment, customer_id, subscription_id)
      VALUES ($1, 'sandbox', 'ctm_shared', 'sub_shared'), ($2, 'live', 'ctm_shared', 'sub_shared')`,
     [sandboxUser, liveUser],
@@ -112,14 +117,14 @@ test('customer and subscription IDs are unique within each Paddle environment', 
   const competingUser = await createUser();
   await store.ensureSubscriptionRow(competingUser);
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE user_subscriptions SET environment = 'sandbox', customer_id = 'ctm_shared' WHERE user_id = $1",
       [competingUser],
     ),
     { code: '23505', constraint: 'user_subscriptions_customer_unique' },
   );
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE user_subscriptions SET environment = 'live', subscription_id = 'sub_shared' WHERE user_id = $1",
       [competingUser],
     ),
@@ -280,7 +285,7 @@ test('upgrade and downgrade constraints and status guards apply to persisted cha
     'scheduled',
   );
   await assert.rejects(
-    pool.query(
+    getPool().query(
       "UPDATE paddle_downgrades SET status = 'unknown' WHERE user_id = $1",
       [userId],
     ),
@@ -308,11 +313,11 @@ test('a projection updates both tiers atomically and only one writer can use a v
           1,
         );
         assert.equal(await store.getSubscriptionByUserId(userId), null);
-        const { rows } = await pool.query(
+        const { rows } = await getPool().query<{ tier_id: string }>(
           'SELECT tier_id FROM users WHERE id = $1',
           [userId],
         );
-        assert.equal(rows[0]?.tier_id, 'free');
+        assert.equal(must(rows[0], 'expected user tier row').tier_id, 'free');
         throw new Error('abort transaction');
       },
     ),
@@ -323,7 +328,7 @@ test('a projection updates both tiers atomically and only one writer can use a v
   await store.ensureSubscriptionRow(userId);
   await store.withUserSubscriptionLock(userId, async () => {
     await assert.rejects(
-      pool.query(
+      getPool().query(
         'SELECT user_id FROM user_subscriptions WHERE user_id = $1 FOR UPDATE NOWAIT',
         [userId],
       ),
@@ -341,18 +346,24 @@ test('a projection updates both tiers atomically and only one writer can use a v
 
   const committed = writes.filter((row) => row !== null);
   assert.equal(committed.length, 1);
-  assert.equal(committed[0]?.projectionVersion, 1);
-  assert.deepEqual(committed[0]?.paidFrom, projection.paidFrom);
-  assert.deepEqual(await store.getSubscriptionByUserId(userId), committed[0]);
+  const winningRow = must(committed[0], 'expected winning subscription row');
+  assert.equal(winningRow.projectionVersion, 1);
+  assert.deepEqual(winningRow.paidFrom, projection.paidFrom);
+  assert.deepEqual(await store.getSubscriptionByUserId(userId), winningRow);
   assert.deepEqual(
-    await store.listDueSubscriptionReconciliations(projection.reconcileAt!, 10),
+    await store.listDueSubscriptionReconciliations(
+      must(projection.reconcileAt, 'expected reconcileAt'),
+      10,
+    ),
     committed,
   );
 
-  const { rows } = await pool.query('SELECT tier_id FROM users WHERE id = $1', [
-    userId,
-  ]);
-  assert.equal(rows[0]?.tier_id, committed[0]?.tierId);
+  const { rows } = await getPool().query<{ tier_id: string }>(
+    'SELECT tier_id FROM users WHERE id = $1',
+    [userId],
+  );
+  const tierRow = must(rows[0], 'expected user tier row');
+  assert.equal(tierRow.tier_id, winningRow.tierId);
 });
 
 test('inbox deduplicates by environment, skips locked rows and fences stale acknowledgements', async () => {
@@ -377,7 +388,7 @@ test('inbox deduplicates by environment, skips locked rows and fences stale ackn
     { inserted: true },
   );
 
-  const blocker = await pool.connect();
+  const blocker = await getPool().connect();
   try {
     await blocker.query('BEGIN');
     await blocker.query(
@@ -523,13 +534,13 @@ test('competing worker ticks reconcile a due checkout once and persist both tier
     now: () => now,
     reader: {
       environment: 'sandbox',
-      async readSubscription() {
+      readSubscription() {
         assert.fail('Checkout should use the transaction');
       },
-      async readCheckout(scope) {
+      readCheckout(scope) {
         paddleReads += 1;
         assert.equal(scope.transactionId, 'txn_worker');
-        return {
+        return Promise.resolve({
           canceled: null,
           subscription: {
             environment: 'sandbox',
@@ -559,7 +570,7 @@ test('competing worker ticks reconcile a due checkout once and persist both tier
             ],
             renewalFailures: [],
           },
-        };
+        });
       },
     },
   });
@@ -577,10 +588,11 @@ test('competing worker ticks reconcile a due checkout once and persist both tier
   assert.equal(projected.tierId, 'paid_starter');
   assert.equal(projected.projectionVersion, 1);
   assert.equal(await store.getOpenCheckoutIntent(userId), null);
-  const { rows } = await pool.query('SELECT tier_id FROM users WHERE id = $1', [
-    userId,
-  ]);
-  assert.equal(rows[0]?.tier_id, 'paid_starter');
+  const { rows } = await getPool().query<{ tier_id: string }>(
+    'SELECT tier_id FROM users WHERE id = $1',
+    [userId],
+  );
+  assert.equal(must(rows[0], 'expected user tier row').tier_id, 'paid_starter');
 
   const nextAttempt = new Date(endsAt.getTime() + 60_000);
   const claims = await Promise.all([

@@ -31,7 +31,11 @@ export function createLogger(
   state: LevelState,
   stamp: Stamp,
 ): Logger {
-  const write = (level: LogLevel, first?: unknown, second?: unknown): void => {
+  const write = (
+    level: LogLevel,
+    first: string | Error | LogMeta,
+    second?: string | LogMeta,
+  ): void => {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[state.min]) return;
     const normalized = normalizeArgs(first, second);
     const meta = {
@@ -45,12 +49,21 @@ export function createLogger(
     }
   };
 
+  const makeLogFn = (level: LogLevel): LogFn => {
+    return (
+      first: string | Error | LogMeta,
+      second?: string | LogMeta,
+    ): void => {
+      write(level, first, second);
+    };
+  };
+
   const logger: Logger = {
-    debug: write.bind(undefined, 'debug') as LogFn,
-    info: write.bind(undefined, 'info') as LogFn,
-    warn: write.bind(undefined, 'warn') as LogFn,
-    error: write.bind(undefined, 'error') as LogFn,
-    fatal: write.bind(undefined, 'fatal') as LogFn,
+    debug: makeLogFn('debug'),
+    info: makeLogFn('info'),
+    warn: makeLogFn('warn'),
+    error: makeLogFn('error'),
+    fatal: makeLogFn('fatal'),
     child(next: LogContext): Logger {
       return createLogger(transports, { ...context, ...next }, state, stamp);
     },
@@ -58,34 +71,29 @@ export function createLogger(
   return logger;
 }
 
-export interface NormalizedArgs {
+interface NormalizedArgs {
   message?: string;
   meta: LogMeta;
 }
 
-export function normalizeArgs(first: unknown, second: unknown): NormalizedArgs {
+function normalizeArgs(
+  first: string | Error | LogMeta,
+  second?: string | LogMeta,
+): NormalizedArgs {
   if (first instanceof Error) {
     return {
       message: first.message,
-      meta: { ...(isMeta(second) ? second : {}), err: first },
+      meta: { ...(typeof second === 'object' ? second : {}), err: first },
+    };
+  }
+  if (typeof first === 'string') {
+    return {
+      message: first,
+      meta: typeof second === 'object' ? second : {},
     };
   }
   return {
-    message:
-      typeof first === 'string'
-        ? first
-        : typeof second === 'string'
-          ? second
-          : undefined,
-    meta: isMeta(first) ? first : isMeta(second) ? second : {},
+    ...(typeof second === 'string' ? { message: second } : {}),
+    meta: first,
   };
-}
-
-function isMeta(value: unknown): value is LogMeta {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !(value instanceof Error)
-  );
 }

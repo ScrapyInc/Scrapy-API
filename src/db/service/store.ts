@@ -1,10 +1,27 @@
-import type pg from 'pg';
+import { z } from 'zod';
 
+import { GOOGLE_CANONICAL_ISSUER } from '../../auth/google-oidc.ts';
 import { tryParseEmail } from '../../auth/validation.ts';
 import { HttpError } from '../../http/errors.ts';
 import type { Logger } from '../../logger/types.ts';
-import { camelizeRow } from '../rows.ts';
+import {
+  PgIntSchema,
+  PgNullableIntSchema,
+  PgTimestampSchema,
+  type SqlClient,
+  type SqlPool,
+} from '../rows.ts';
 import { PgReader } from './reader.ts';
+import {
+  asApiKey,
+  asCreditBalance,
+  asCreditTransaction,
+  asUser,
+  BalanceOnlyRowSchema,
+  decodeServiceRow,
+  ExpiresAtRowSchema,
+  PreAuthContextRowSchema,
+} from './row-decoders.ts';
 import {
   asResolvedSession,
   asUserSession,
@@ -37,7 +54,6 @@ import type {
   CreditTransactionReason,
   GoogleCompletionProof,
   IssuedApiKeyMaterial,
-  MockPaymentOutcome,
   MockPaymentRequest,
   MockPaymentResult,
   NewSession,
@@ -69,49 +85,106 @@ const INSERT_API_KEY = `INSERT INTO api_keys (user_id, key_id, key_type, key_las
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
   RETURNING id, user_id, key_id, key_type, key_last4, key_hash, is_active, revoked_at, expires_at, created_at, label, description, allowed_ips, allowed_origins, restriction_mode, last_used_at`;
 
-function asUser(row: Record<string, unknown>): User {
-  return {
-    id: row.id as string,
-    email: row.email as string,
-    tierId: (row.tier_id as string | undefined) ?? 'free',
-    passwordHash: row.password_hash as string | null,
-    securityVersion: Number(row.security_version),
-    googleLinkRevision: Number(row.google_link_revision),
-    fullName: row.full_name as string | null,
-    avatarUrl: row.avatar_url as string | null,
-    createdAt: new Date(row.created_at as string),
-    updatedAt: new Date(row.updated_at as string),
-  };
-}
+const ExistingCreditTxRowSchema = z.object({
+  id: z.string(),
+  amount: PgIntSchema,
+  amount_cents: PgNullableIntSchema,
+});
 
-function asApiKey(row: Record<string, unknown>): ApiKey {
-  return camelizeRow(row) as unknown as ApiKey;
-}
+const SandboxPaymentRowSchema = z.object({
+  pack_id: z.string(),
+  credits: PgIntSchema,
+  status: z.enum(['approved', 'declined', 'failed']),
+  previous_balance: PgNullableIntSchema,
+  new_balance: PgNullableIntSchema,
+});
 
-function asCreditBalance(row: Record<string, unknown>): CreditBalance {
-  return camelizeRow(row) as unknown as CreditBalance;
-}
+const RotateKeyLockRowSchema = z.object({
+  key_type: z.string(),
+  expiry_to_inherit: z.string().nullable(),
+  is_expired: z.boolean().nullable(),
+  label: z.string().nullable(),
+  description: z.string().nullable(),
+});
 
-function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  const rawAmountCents = row.amount_cents;
-  const amountCents =
-    rawAmountCents === null || rawAmountCents === undefined
-      ? null
-      : Number(rawAmountCents);
-  const createdAt =
-    row.created_at instanceof Date
-      ? row.created_at
-      : new Date(row.created_at as string);
-  return {
-    id: row.id as string,
-    userId: row.user_id as string,
-    amount: Number(row.amount),
-    amountCents,
-    reason: row.reason as CreditTransactionReason,
-    referenceId: (row.reference_id as string | null | undefined) ?? null,
-    apiKeyId: row.api_key_id as string | null,
-    createdAt,
-  };
+const UserSecurityRowSchema = z.object({
+  security_version: PgIntSchema,
+  google_link_revision: PgIntSchema,
+});
+
+const SessionExpiryRowSchema = z.object({
+  idle_expires_at: PgTimestampSchema,
+  absolute_expires_at: PgTimestampSchema,
+});
+
+const AttemptCountRowSchema = z.object({
+  count: PgIntSchema,
+});
+
+const ClaimSignInAttemptRowSchema = z.object({
+  nonce: z.string().nullable(),
+  encrypted_verifier: z.string().nullable(),
+  expires_at: PgTimestampSchema,
+});
+
+const ClaimLinkAttemptRowSchema = ClaimSignInAttemptRowSchema.extend({
+  link_revision: PgNullableIntSchema,
+});
+
+const ObservedLinkRowSchema = z.object({
+  user_id: z.string(),
+  google_link_revision: PgIntSchema,
+});
+
+const GoogleIdentitySchema = z.object({
+  issuer: z.literal(GOOGLE_CANONICAL_ISSUER),
+  subject: z.string(),
+  email: z.string().optional(),
+  emailVerified: z.boolean(),
+  name: z.string().optional(),
+  picture: z.string().optional(),
+});
+
+const GoogleCompletionProofSchema = z.object({
+  identity: GoogleIdentitySchema,
+  observedLink: z
+    .object({
+      userId: z.string(),
+      revision: PgIntSchema,
+    })
+    .nullable(),
+});
+
+const CompletionProofRowSchema = z.object({
+  completion_proof: GoogleCompletionProofSchema,
+});
+
+const ConsumeLinkAttemptRowSchema = z.object({
+  state_digest: z.string(),
+  link_revision: PgNullableIntSchema,
+  completion_proof: GoogleCompletionProofSchema,
+});
+
+const CompleteLinkAttemptRowSchema = z.object({
+  link_revision: PgNullableIntSchema,
+  completion_proof: GoogleCompletionProofSchema,
+});
+
+const GoogleIdentityPairRowSchema = z.object({
+  issuer: z.string(),
+  subject: z.string(),
+});
+
+const UnlinkUserRowSchema = z.object({
+  password_hash: z.string().nullable(),
+  security_version: PgIntSchema,
+});
+
+function readBalanceValue(row: unknown, fallback: number): number {
+  if (row === undefined) {
+    return fallback;
+  }
+  return decodeServiceRow(BalanceOnlyRowSchema, row).balance;
 }
 
 function assertValidAmountCents(amountCents: number | null): void {
@@ -133,16 +206,16 @@ function isUuid(value: string): boolean {
 }
 
 export class PgServiceStore implements ServiceStore {
-  private readonly pool: pg.Pool;
+  private readonly pool: SqlPool;
   private readonly logger: Logger;
 
-  constructor(pool: pg.Pool, logger: Logger) {
+  constructor(pool: SqlPool, logger: Logger) {
     this.pool = pool;
     this.logger = logger;
   }
 
   async withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -168,7 +241,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -257,7 +330,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -337,7 +410,7 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -391,7 +464,7 @@ export class PgServiceStore implements ServiceStore {
   async changePassword(
     input: ChangePasswordInput,
   ): Promise<ChangePasswordOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -575,19 +648,13 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<RotateOwnedApiKeyResult> {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<{
-        key_type: string;
-        expiry_to_inherit: string | null;
-        is_expired: boolean | null;
-        label: string | null;
-        description: string | null;
-      }>(
+      const locked = await client.query(
         `SELECT key_type, expires_at::text AS expiry_to_inherit, expires_at <= $3 AS is_expired,
                 label, description
          FROM api_keys
@@ -595,11 +662,12 @@ export class PgServiceStore implements ServiceStore {
          FOR UPDATE`,
         [id, userId, now],
       );
-      const row = locked.rows[0];
-      if (row === undefined) {
+      const rawRow = locked.rows[0];
+      if (rawRow === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'not_found' };
       }
+      const row = decodeServiceRow(RotateKeyLockRowSchema, rawRow);
       if (expiresAt === undefined && row.is_expired) {
         await client.query('ROLLBACK');
         return { outcome: 'expiry_required' };
@@ -677,7 +745,7 @@ export class PgServiceStore implements ServiceStore {
     amountCents: number | null = null,
   ): Promise<CreditMutationResult> {
     assertValidAmountCents(amountCents);
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -694,7 +762,7 @@ export class PgServiceStore implements ServiceStore {
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
-      const previousBalance = Number(balance.rows[0]?.balance ?? 0);
+      const previousBalance = readBalanceValue(balance.rows[0], 0);
 
       if (referenceId !== null) {
         const duplicate = await client.query(
@@ -702,17 +770,14 @@ export class PgServiceStore implements ServiceStore {
            WHERE user_id = $1 AND reason = $2 AND reference_id = $3 LIMIT 1`,
           [userId, reason, referenceId],
         );
-        const existing = duplicate.rows[0];
-        if (existing) {
-          const existingAmount = Number(existing.amount);
-          const rawExistingCents = existing.amount_cents;
-          const existingAmountCents =
-            rawExistingCents === null || rawExistingCents === undefined
-              ? null
-              : Number(rawExistingCents);
+        if (duplicate.rows[0] !== undefined) {
+          const existing = decodeServiceRow(
+            ExistingCreditTxRowSchema,
+            duplicate.rows[0],
+          );
           if (
-            existingAmount !== amount ||
-            existingAmountCents !== amountCents
+            existing.amount !== amount ||
+            existing.amount_cents !== amountCents
           ) {
             throw new HttpError(
               409,
@@ -747,9 +812,7 @@ export class PgServiceStore implements ServiceStore {
       return {
         transaction: asCreditTransaction(transaction.rows[0]),
         previousBalance,
-        newBalance: Number(
-          updated.rows[0]?.balance ?? previousBalance + amount,
-        ),
+        newBalance: readBalanceValue(updated.rows[0], previousBalance + amount),
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
@@ -769,7 +832,7 @@ export class PgServiceStore implements ServiceStore {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Invalid metering cost');
     }
 
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -786,7 +849,7 @@ export class PgServiceStore implements ServiceStore {
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
-      const previousBalance = Number(balance.rows[0]?.balance ?? 0);
+      const previousBalance = readBalanceValue(balance.rows[0], 0);
 
       const duplicate = await client.query(
         `SELECT id FROM credit_transactions
@@ -821,9 +884,7 @@ export class PgServiceStore implements ServiceStore {
       await client.query('COMMIT');
 
       return {
-        newBalance: Number(
-          updated.rows[0]?.balance ?? previousBalance - amount,
-        ),
+        newBalance: readBalanceValue(updated.rows[0], previousBalance - amount),
         duplicate: false,
       };
     } catch (error) {
@@ -837,7 +898,7 @@ export class PgServiceStore implements ServiceStore {
   async applyMockPayment(
     request: MockPaymentRequest,
   ): Promise<MockPaymentResult> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -853,18 +914,21 @@ export class PgServiceStore implements ServiceStore {
         `SELECT balance FROM credit_balances WHERE user_id = $1 FOR UPDATE`,
         [request.userId],
       );
-      const currentBalance = Number(balance.rows[0]?.balance ?? 0);
+      const currentBalance = readBalanceValue(balance.rows[0], 0);
 
       const previous = await client.query(
         `SELECT pack_id, credits, status, previous_balance, new_balance
          FROM sandbox_payments WHERE user_id = $1 AND reference_id = $2`,
         [request.userId, request.referenceId],
       );
-      const existing = previous.rows[0];
-      if (existing) {
+      if (previous.rows[0] !== undefined) {
+        const existing = decodeServiceRow(
+          SandboxPaymentRowSchema,
+          previous.rows[0],
+        );
         if (
           existing.pack_id !== request.packId ||
-          Number(existing.credits) !== request.credits
+          existing.credits !== request.credits
         ) {
           throw new HttpError(
             409,
@@ -872,20 +936,13 @@ export class PgServiceStore implements ServiceStore {
             'Reference was already used for a different pack',
           );
         }
-        const outcome = existing.status as MockPaymentOutcome;
         const priorResult: MockPaymentResult = {
-          outcome,
+          outcome: existing.status,
           referenceId: request.referenceId,
           packId: request.packId,
-          creditsAdded: Number(existing.credits),
-          previousBalance:
-            existing.previous_balance === null
-              ? currentBalance
-              : Number(existing.previous_balance),
-          newBalance:
-            existing.new_balance === null
-              ? currentBalance
-              : Number(existing.new_balance),
+          creditsAdded: existing.credits,
+          previousBalance: existing.previous_balance ?? currentBalance,
+          newBalance: existing.new_balance ?? currentBalance,
         };
         await client.query('COMMIT');
         return priorResult;
@@ -932,8 +989,9 @@ export class PgServiceStore implements ServiceStore {
          RETURNING balance`,
         [request.userId, request.credits],
       );
-      const newBalance = Number(
-        updated.rows[0]?.balance ?? currentBalance + request.credits,
+      const newBalance = readBalanceValue(
+        updated.rows[0],
+        currentBalance + request.credits,
       );
       await client.query(
         `UPDATE sandbox_payments SET previous_balance = $1, new_balance = $2
@@ -1065,7 +1123,7 @@ export class PgServiceStore implements ServiceStore {
     reason: SessionRevocationReason,
     now: Date,
   ): Promise<void> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
@@ -1132,22 +1190,20 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<{
-        secret_digest: string;
-        expires_at: string;
-      }>(
+      const result = await this.pool.query(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2`,
         [secretDigest, now],
       );
-      const row = result.rows[0];
-      return row
-        ? {
-            secretDigest: row.secret_digest,
-            expiresAt: new Date(row.expires_at),
-          }
-        : null;
+      if (result.rows[0] === undefined) {
+        return null;
+      }
+      const row = decodeServiceRow(PreAuthContextRowSchema, result.rows[0]);
+      return {
+        secretDigest: row.secret_digest,
+        expiresAt: row.expires_at,
+      };
     } catch (error) {
       return this.fail(started, true, error);
     }
@@ -1176,22 +1232,20 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<PreAuthContext | null> {
     const started = Date.now();
     try {
-      const result = await this.pool.query<{
-        secret_digest: string;
-        expires_at: string;
-      }>(
+      const result = await this.pool.query(
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1`,
         [secretDigest],
       );
-      const row = result.rows[0];
-      return row
-        ? {
-            secretDigest: row.secret_digest,
-            expiresAt: new Date(row.expires_at),
-          }
-        : null;
+      if (result.rows[0] === undefined) {
+        return null;
+      }
+      const row = decodeServiceRow(PreAuthContextRowSchema, result.rows[0]);
+      return {
+        secretDigest: row.secret_digest,
+        expiresAt: row.expires_at,
+      };
     } catch (error) {
       return this.fail(started, true, error);
     }
@@ -1213,271 +1267,172 @@ export class PgServiceStore implements ServiceStore {
   async createGoogleAttempt(
     input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      if (input.binding.kind === 'sign_in') {
-        const context = await client.query<{ expires_at: string }>(
-          `SELECT expires_at FROM pre_auth_contexts
-           WHERE secret_digest = $1 AND expires_at > $2
-           FOR UPDATE`,
-          [input.binding.contextDigest, input.now],
-        );
-        if (!context.rowCount) {
-          await client.query('ROLLBACK');
-          return { outcome: 'context_invalid' };
-        }
-        const bindingExpiry = new Date(context.rows[0]!.expires_at).getTime();
-        const attemptExpiry = new Date(
-          Math.min(input.expiresAt.getTime(), bindingExpiry),
-        );
-
-        const count = await client.query<{ count: number }>(
-          `SELECT COUNT(*)::int AS count FROM google_attempts
-           WHERE context_digest = $1 AND expires_at > $2`,
-          [input.binding.contextDigest, input.now],
-        );
-        if (Number(count.rows[0]?.count ?? 0) >= 3) {
-          await client.query('ROLLBACK');
-          return { outcome: 'limit_exceeded' };
-        }
-
-        await client.query(
-          `INSERT INTO google_attempts
-             (state_digest, context_digest, nonce, encrypted_verifier, expires_at)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [
-            input.stateDigest,
-            input.binding.contextDigest,
-            input.nonce,
-            input.encryptedVerifier,
-            attemptExpiry,
-          ],
-        );
+      const outcome =
+        input.binding.kind === 'sign_in'
+          ? await this.createSignInGoogleAttempt(client, input, input.binding)
+          : await this.createLinkGoogleAttempt(client, input, input.binding);
+      if (outcome.outcome === 'created') {
         await client.query('COMMIT');
-        return { outcome: 'created', expiresAt: attemptExpiry };
-      }
-
-      const userRes = await client.query<{
-        security_version: number;
-        google_link_revision: number;
-      }>(
-        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId],
-      );
-      if (!userRes.rowCount) {
+      } else {
         await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
       }
-      if (
-        Number(userRes.rows[0]!.security_version) !==
-        input.binding.securityVersion
-      ) {
-        await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
-      }
-
-      const sessionRes = await client.query<{
-        idle_expires_at: string;
-        absolute_expires_at: string;
-      }>(
-        `SELECT idle_expires_at, absolute_expires_at FROM user_sessions
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-           AND idle_expires_at > $3 AND absolute_expires_at > $3
-           AND security_version = $4
-         FOR UPDATE`,
-        [
-          input.binding.sessionId,
-          input.binding.userId,
-          input.now,
-          input.binding.securityVersion,
-        ],
-      );
-      if (!sessionRes.rowCount) {
-        await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
-      }
-      if (
-        Number(userRes.rows[0]!.google_link_revision) !==
-        input.binding.linkRevision
-      ) {
-        await client.query('ROLLBACK');
-        return { outcome: 'revision_changed' };
-      }
-
-      const idleExpiry = new Date(
-        sessionRes.rows[0]!.idle_expires_at,
-      ).getTime();
-      const absoluteExpiry = new Date(
-        sessionRes.rows[0]!.absolute_expires_at,
-      ).getTime();
-      const attemptExpiry = new Date(
-        Math.min(input.expiresAt.getTime(), idleExpiry, absoluteExpiry),
-      );
-
-      const count = await client.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count FROM google_attempts
-         WHERE session_id = $1 AND expires_at > $2`,
-        [input.binding.sessionId, input.now],
-      );
-      if (Number(count.rows[0]?.count ?? 0) >= 3) {
-        await client.query('ROLLBACK');
-        return { outcome: 'limit_exceeded' };
-      }
-
-      await client.query(
-        `INSERT INTO google_attempts
-           (state_digest, session_id, link_revision, nonce, encrypted_verifier, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          input.stateDigest,
-          input.binding.sessionId,
-          input.binding.linkRevision,
-          input.nonce,
-          input.encryptedVerifier,
-          attemptExpiry,
-        ],
-      );
-      await client.query('COMMIT');
-      return { outcome: 'created', expiresAt: attemptExpiry };
+      return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
     } finally {
       client?.release();
     }
+  }
+
+  private async createSignInGoogleAttempt(
+    client: SqlClient,
+    input: CreateGoogleAttemptInput,
+    binding: Extract<CreateGoogleAttemptInput['binding'], { kind: 'sign_in' }>,
+  ): Promise<CreateGoogleAttemptOutcome> {
+    const context = await client.query(
+      `SELECT expires_at FROM pre_auth_contexts
+       WHERE secret_digest = $1 AND expires_at > $2
+       FOR UPDATE`,
+      [binding.contextDigest, input.now],
+    );
+    const contextRow = context.rows[0];
+    if (!context.rowCount || contextRow === undefined) {
+      return { outcome: 'context_invalid' };
+    }
+    const bindingExpiry = decodeServiceRow(
+      ExpiresAtRowSchema,
+      contextRow,
+    ).expires_at.getTime();
+    const attemptExpiry = new Date(
+      Math.min(input.expiresAt.getTime(), bindingExpiry),
+    );
+
+    const count = await client.query(
+      `SELECT COUNT(*)::int AS count FROM google_attempts
+       WHERE context_digest = $1 AND expires_at > $2`,
+      [binding.contextDigest, input.now],
+    );
+    const currentCount =
+      count.rows[0] === undefined
+        ? 0
+        : decodeServiceRow(AttemptCountRowSchema, count.rows[0]).count;
+    if (currentCount >= 3) {
+      return { outcome: 'limit_exceeded' };
+    }
+
+    await client.query(
+      `INSERT INTO google_attempts
+         (state_digest, context_digest, nonce, encrypted_verifier, expires_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        input.stateDigest,
+        binding.contextDigest,
+        input.nonce,
+        input.encryptedVerifier,
+        attemptExpiry,
+      ],
+    );
+    return { outcome: 'created', expiresAt: attemptExpiry };
+  }
+
+  private async createLinkGoogleAttempt(
+    client: SqlClient,
+    input: CreateGoogleAttemptInput,
+    binding: Extract<CreateGoogleAttemptInput['binding'], { kind: 'link' }>,
+  ): Promise<CreateGoogleAttemptOutcome> {
+    const userRes = await client.query(
+      `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+      [binding.userId],
+    );
+    const userRow = userRes.rows[0];
+    if (!userRes.rowCount || userRow === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    const user = decodeServiceRow(UserSecurityRowSchema, userRow);
+    if (user.security_version !== binding.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+
+    const sessionRes = await client.query(
+      `SELECT idle_expires_at, absolute_expires_at FROM user_sessions
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+         AND idle_expires_at > $3 AND absolute_expires_at > $3
+         AND security_version = $4
+       FOR UPDATE`,
+      [binding.sessionId, binding.userId, input.now, binding.securityVersion],
+    );
+    const sessionRow = sessionRes.rows[0];
+    if (!sessionRes.rowCount || sessionRow === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    if (user.google_link_revision !== binding.linkRevision) {
+      return { outcome: 'revision_changed' };
+    }
+
+    const session = decodeServiceRow(SessionExpiryRowSchema, sessionRow);
+    const attemptExpiry = new Date(
+      Math.min(
+        input.expiresAt.getTime(),
+        session.idle_expires_at.getTime(),
+        session.absolute_expires_at.getTime(),
+      ),
+    );
+
+    const count = await client.query(
+      `SELECT COUNT(*)::int AS count FROM google_attempts
+       WHERE session_id = $1 AND expires_at > $2`,
+      [binding.sessionId, input.now],
+    );
+    const currentCount =
+      count.rows[0] === undefined
+        ? 0
+        : decodeServiceRow(AttemptCountRowSchema, count.rows[0]).count;
+    if (currentCount >= 3) {
+      return { outcome: 'limit_exceeded' };
+    }
+
+    await client.query(
+      `INSERT INTO google_attempts
+         (state_digest, session_id, link_revision, nonce, encrypted_verifier, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        input.stateDigest,
+        binding.sessionId,
+        binding.linkRevision,
+        input.nonce,
+        input.encryptedVerifier,
+        attemptExpiry,
+      ],
+    );
+    return { outcome: 'created', expiresAt: attemptExpiry };
   }
 
   async claimGoogleAttempt(
     input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      if (input.binding.kind === 'sign_in') {
-        const context = await client.query<{ expires_at: string }>(
-          `SELECT expires_at FROM pre_auth_contexts
-           WHERE secret_digest = $1 AND expires_at > $2
-           FOR UPDATE`,
-          [input.binding.contextDigest, input.now],
-        );
-        if (!context.rowCount) {
-          await client.query('ROLLBACK');
-          return { outcome: 'invalid' };
-        }
-
-        const attempt = await client.query<{
-          nonce: string | null;
-          encrypted_verifier: string | null;
-          expires_at: string;
-        }>(
-          `SELECT nonce, encrypted_verifier, expires_at
-           FROM google_attempts
-           WHERE state_digest = $1 AND context_digest = $2 AND expires_at > $3
-           FOR UPDATE`,
-          [input.stateDigest, input.binding.contextDigest, input.now],
-        );
-        const row = attempt.rows[0];
-        if (!row || row.nonce === null || row.encrypted_verifier === null) {
-          await client.query('ROLLBACK');
-          return { outcome: 'invalid' };
-        }
-
-        await client.query(
-          `UPDATE google_attempts
-           SET nonce = NULL, encrypted_verifier = NULL
-           WHERE state_digest = $1`,
-          [input.stateDigest],
-        );
+      const outcome =
+        input.binding.kind === 'sign_in'
+          ? await this.claimSignInGoogleAttempt(client, input, input.binding)
+          : await this.claimLinkGoogleAttempt(client, input, input.binding);
+      if (outcome.outcome === 'claimed') {
         await client.query('COMMIT');
-        return {
-          outcome: 'claimed',
-          nonce: row.nonce,
-          encryptedVerifier: row.encrypted_verifier,
-          linkRevision: null,
-          expiresAt: new Date(row.expires_at),
-        };
-      }
-
-      const userRes = await client.query<{
-        security_version: number;
-        google_link_revision: number;
-      }>(
-        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId],
-      );
-      if (!userRes.rowCount) {
+      } else {
         await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
       }
-      const userSecurityVersion = Number(userRes.rows[0]!.security_version);
-      const userLinkRevision = Number(userRes.rows[0]!.google_link_revision);
-
-      const sessionRes = await client.query(
-        `SELECT 1 FROM user_sessions
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-           AND idle_expires_at > $3 AND absolute_expires_at > $3
-           AND security_version = $4
-         FOR UPDATE`,
-        [
-          input.binding.sessionId,
-          input.binding.userId,
-          input.now,
-          userSecurityVersion,
-        ],
-      );
-      if (!sessionRes.rowCount) {
-        await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
-      }
-
-      const attempt = await client.query<{
-        link_revision: number | null;
-        nonce: string | null;
-        encrypted_verifier: string | null;
-        expires_at: string;
-      }>(
-        `SELECT link_revision, nonce, encrypted_verifier, expires_at
-         FROM google_attempts
-         WHERE state_digest = $1 AND session_id = $2 AND expires_at > $3
-         FOR UPDATE`,
-        [input.stateDigest, input.binding.sessionId, input.now],
-      );
-      const row = attempt.rows[0];
-      if (
-        !row ||
-        row.nonce === null ||
-        row.encrypted_verifier === null ||
-        row.link_revision === null
-      ) {
-        await client.query('ROLLBACK');
-        return { outcome: 'invalid' };
-      }
-      if (Number(row.link_revision) !== userLinkRevision) {
-        await client.query('ROLLBACK');
-        return { outcome: 'revision_changed' };
-      }
-
-      await client.query(
-        `UPDATE google_attempts
-         SET nonce = NULL, encrypted_verifier = NULL
-         WHERE state_digest = $1`,
-        [input.stateDigest],
-      );
-      await client.query('COMMIT');
-      return {
-        outcome: 'claimed',
-        nonce: row.nonce,
-        encryptedVerifier: row.encrypted_verifier,
-        linkRevision: Number(row.link_revision),
-        expiresAt: new Date(row.expires_at),
-      };
+      return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
@@ -1486,16 +1441,127 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
+  private async claimSignInGoogleAttempt(
+    client: SqlClient,
+    input: ClaimGoogleAttemptInput,
+    binding: Extract<ClaimGoogleAttemptInput['binding'], { kind: 'sign_in' }>,
+  ): Promise<ClaimGoogleAttemptOutcome> {
+    const context = await client.query(
+      `SELECT expires_at FROM pre_auth_contexts
+       WHERE secret_digest = $1 AND expires_at > $2
+       FOR UPDATE`,
+      [binding.contextDigest, input.now],
+    );
+    if (!context.rowCount) {
+      return { outcome: 'invalid' };
+    }
+
+    const attempt = await client.query(
+      `SELECT nonce, encrypted_verifier, expires_at
+       FROM google_attempts
+       WHERE state_digest = $1 AND context_digest = $2 AND expires_at > $3
+       FOR UPDATE`,
+      [input.stateDigest, binding.contextDigest, input.now],
+    );
+    const rawAttempt = attempt.rows[0];
+    if (rawAttempt === undefined) {
+      return { outcome: 'invalid' };
+    }
+    const row = decodeServiceRow(ClaimSignInAttemptRowSchema, rawAttempt);
+    if (row.nonce === null || row.encrypted_verifier === null) {
+      return { outcome: 'invalid' };
+    }
+
+    await client.query(
+      `UPDATE google_attempts
+       SET nonce = NULL, encrypted_verifier = NULL
+       WHERE state_digest = $1`,
+      [input.stateDigest],
+    );
+    return {
+      outcome: 'claimed',
+      nonce: row.nonce,
+      encryptedVerifier: row.encrypted_verifier,
+      linkRevision: null,
+      expiresAt: row.expires_at,
+    };
+  }
+
+  private async claimLinkGoogleAttempt(
+    client: SqlClient,
+    input: ClaimGoogleAttemptInput,
+    binding: Extract<ClaimGoogleAttemptInput['binding'], { kind: 'link' }>,
+  ): Promise<ClaimGoogleAttemptOutcome> {
+    const userRes = await client.query(
+      `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+      [binding.userId],
+    );
+    const userRow = userRes.rows[0];
+    if (!userRes.rowCount || userRow === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    const user = decodeServiceRow(UserSecurityRowSchema, userRow);
+
+    const sessionRes = await client.query(
+      `SELECT 1 FROM user_sessions
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+         AND idle_expires_at > $3 AND absolute_expires_at > $3
+         AND security_version = $4
+       FOR UPDATE`,
+      [binding.sessionId, binding.userId, input.now, user.security_version],
+    );
+    if (!sessionRes.rowCount) {
+      return { outcome: 'session_invalid' };
+    }
+
+    const attempt = await client.query(
+      `SELECT link_revision, nonce, encrypted_verifier, expires_at
+       FROM google_attempts
+       WHERE state_digest = $1 AND session_id = $2 AND expires_at > $3
+       FOR UPDATE`,
+      [input.stateDigest, binding.sessionId, input.now],
+    );
+    const rawAttempt = attempt.rows[0];
+    if (rawAttempt === undefined) {
+      return { outcome: 'invalid' };
+    }
+    const row = decodeServiceRow(ClaimLinkAttemptRowSchema, rawAttempt);
+    if (
+      row.nonce === null ||
+      row.encrypted_verifier === null ||
+      row.link_revision === null
+    ) {
+      return { outcome: 'invalid' };
+    }
+    if (row.link_revision !== user.google_link_revision) {
+      return { outcome: 'revision_changed' };
+    }
+
+    await client.query(
+      `UPDATE google_attempts
+       SET nonce = NULL, encrypted_verifier = NULL
+       WHERE state_digest = $1`,
+      [input.stateDigest],
+    );
+    return {
+      outcome: 'claimed',
+      nonce: row.nonce,
+      encryptedVerifier: row.encrypted_verifier,
+      linkRevision: row.link_revision,
+      expiresAt: row.expires_at,
+    };
+  }
+
   async publishGoogleCompletion(
     input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const locked = await client.query<{ expires_at: string }>(
+      const locked = await client.query(
         `SELECT expires_at FROM google_attempts
          WHERE state_digest = $1
            AND expires_at > $2
@@ -1512,20 +1578,19 @@ export class PgServiceStore implements ServiceStore {
 
       let observedLink: GoogleCompletionProof['observedLink'] = null;
       if (input.observeLink) {
-        const linked = await client.query<{
-          user_id: string;
-          google_link_revision: number;
-        }>(
+        const linked = await client.query(
           `SELECT g.user_id, u.google_link_revision
            FROM google_identities g
            JOIN users u ON u.id = g.user_id
            WHERE g.issuer = $1 AND g.subject = $2`,
           [input.identity.issuer, input.identity.subject],
         );
-        if (linked.rowCount) {
+        const linkedRow = linked.rows[0];
+        if (linked.rowCount && linkedRow !== undefined) {
+          const parsedLink = decodeServiceRow(ObservedLinkRowSchema, linkedRow);
           observedLink = {
-            userId: linked.rows[0]!.user_id,
-            revision: Number(linked.rows[0]!.google_link_revision),
+            userId: parsedLink.user_id,
+            revision: parsedLink.google_link_revision,
           };
         }
       }
@@ -1534,7 +1599,7 @@ export class PgServiceStore implements ServiceStore {
         identity: input.identity,
         observedLink,
       };
-      const updated = await client.query<{ expires_at: string }>(
+      const updated = await client.query(
         `UPDATE google_attempts
          SET completion_digest = $2,
              completion_proof = $3::jsonb,
@@ -1551,7 +1616,8 @@ export class PgServiceStore implements ServiceStore {
       await client.query('COMMIT');
       return {
         outcome: 'published',
-        expiresAt: new Date(updated.rows[0]!.expires_at),
+        expiresAt: decodeServiceRow(ExpiresAtRowSchema, updated.rows[0])
+          .expires_at,
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
@@ -1564,114 +1630,126 @@ export class PgServiceStore implements ServiceStore {
   async consumeGoogleCompletion(
     input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      if (input.binding.kind === 'sign_in') {
-        const context = await client.query(
-          `SELECT 1 FROM pre_auth_contexts
-           WHERE secret_digest = $1 AND expires_at > $2
-           FOR UPDATE`,
-          [input.binding.contextDigest, input.now],
-        );
-        if (!context.rowCount) {
-          await client.query('ROLLBACK');
-          return { outcome: 'invalid' };
-        }
-
-        const deleted = await client.query<{
-          completion_proof: GoogleCompletionProof;
-        }>(
-          `DELETE FROM google_attempts
-           WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
-           RETURNING completion_proof`,
-          [input.completionDigest, input.binding.contextDigest, input.now],
-        );
-        if (!deleted.rowCount) {
-          await client.query('ROLLBACK');
-          return { outcome: 'invalid' };
-        }
+      const outcome =
+        input.binding.kind === 'sign_in'
+          ? await this.consumeSignInGoogleCompletion(
+              client,
+              input,
+              input.binding,
+            )
+          : await this.consumeLinkGoogleCompletion(
+              client,
+              input,
+              input.binding,
+            );
+      if (outcome.outcome === 'consumed') {
         await client.query('COMMIT');
-        return {
-          outcome: 'consumed',
-          proof: deleted.rows[0]!.completion_proof,
-        };
-      }
-
-      const userRes = await client.query<{
-        security_version: number;
-        google_link_revision: number;
-      }>(
-        `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
-        [input.binding.userId],
-      );
-      if (
-        !userRes.rowCount ||
-        Number(userRes.rows[0]!.security_version) !==
-          input.binding.securityVersion
-      ) {
+      } else {
         await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
       }
-
-      const sessionRes = await client.query(
-        `SELECT 1 FROM user_sessions
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-           AND idle_expires_at > $3 AND absolute_expires_at > $3
-           AND security_version = $4
-         FOR UPDATE`,
-        [
-          input.binding.sessionId,
-          input.binding.userId,
-          input.now,
-          input.binding.securityVersion,
-        ],
-      );
-      if (!sessionRes.rowCount) {
-        await client.query('ROLLBACK');
-        return { outcome: 'session_invalid' };
-      }
-
-      const attempt = await client.query<{
-        state_digest: string;
-        link_revision: number | null;
-        completion_proof: GoogleCompletionProof;
-      }>(
-        `SELECT state_digest, link_revision, completion_proof
-         FROM google_attempts
-         WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
-         FOR UPDATE`,
-        [input.completionDigest, input.binding.sessionId, input.now],
-      );
-      if (!attempt.rowCount) {
-        await client.query('ROLLBACK');
-        return { outcome: 'invalid' };
-      }
-      const row = attempt.rows[0]!;
-      if (
-        Number(row.link_revision) !== input.binding.linkRevision ||
-        Number(userRes.rows[0]!.google_link_revision) !==
-          input.binding.linkRevision
-      ) {
-        await client.query('ROLLBACK');
-        return { outcome: 'revision_changed' };
-      }
-
-      await client.query(
-        `DELETE FROM google_attempts WHERE state_digest = $1`,
-        [row.state_digest],
-      );
-      await client.query('COMMIT');
-      return { outcome: 'consumed', proof: row.completion_proof };
+      return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
       return this.fail(started, client !== undefined, error);
     } finally {
       client?.release();
     }
+  }
+
+  private async consumeSignInGoogleCompletion(
+    client: SqlClient,
+    input: ConsumeGoogleCompletionInput,
+    binding: Extract<
+      ConsumeGoogleCompletionInput['binding'],
+      { kind: 'sign_in' }
+    >,
+  ): Promise<ConsumeGoogleCompletionOutcome> {
+    const context = await client.query(
+      `SELECT 1 FROM pre_auth_contexts
+       WHERE secret_digest = $1 AND expires_at > $2
+       FOR UPDATE`,
+      [binding.contextDigest, input.now],
+    );
+    if (!context.rowCount) {
+      return { outcome: 'invalid' };
+    }
+
+    const deleted = await client.query(
+      `DELETE FROM google_attempts
+       WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
+       RETURNING completion_proof`,
+      [input.completionDigest, binding.contextDigest, input.now],
+    );
+    const deletedRow = deleted.rows[0];
+    if (!deleted.rowCount || deletedRow === undefined) {
+      return { outcome: 'invalid' };
+    }
+    return {
+      outcome: 'consumed',
+      proof: decodeServiceRow(CompletionProofRowSchema, deletedRow)
+        .completion_proof,
+    };
+  }
+
+  private async consumeLinkGoogleCompletion(
+    client: SqlClient,
+    input: ConsumeGoogleCompletionInput,
+    binding: Extract<ConsumeGoogleCompletionInput['binding'], { kind: 'link' }>,
+  ): Promise<ConsumeGoogleCompletionOutcome> {
+    const userRes = await client.query(
+      `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
+      [binding.userId],
+    );
+    const userRow = userRes.rows[0];
+    if (!userRes.rowCount || userRow === undefined) {
+      return { outcome: 'session_invalid' };
+    }
+    const user = decodeServiceRow(UserSecurityRowSchema, userRow);
+    if (user.security_version !== binding.securityVersion) {
+      return { outcome: 'session_invalid' };
+    }
+
+    const sessionRes = await client.query(
+      `SELECT 1 FROM user_sessions
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+         AND idle_expires_at > $3 AND absolute_expires_at > $3
+         AND security_version = $4
+       FOR UPDATE`,
+      [binding.sessionId, binding.userId, input.now, binding.securityVersion],
+    );
+    if (!sessionRes.rowCount) {
+      return { outcome: 'session_invalid' };
+    }
+
+    const attempt = await client.query(
+      `SELECT state_digest, link_revision, completion_proof
+       FROM google_attempts
+       WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
+       FOR UPDATE`,
+      [input.completionDigest, binding.sessionId, input.now],
+    );
+    const attemptRow = attempt.rows[0];
+    if (!attempt.rowCount || attemptRow === undefined) {
+      return { outcome: 'invalid' };
+    }
+    const row = decodeServiceRow(ConsumeLinkAttemptRowSchema, attemptRow);
+    if (
+      row.link_revision !== binding.linkRevision ||
+      user.google_link_revision !== binding.linkRevision
+    ) {
+      return { outcome: 'revision_changed' };
+    }
+
+    await client.query(`DELETE FROM google_attempts WHERE state_digest = $1`, [
+      row.state_digest,
+    ]);
+    return { outcome: 'consumed', proof: row.completion_proof };
   }
 
   async deleteGoogleAttempt(stateDigest: string): Promise<void> {
@@ -1689,135 +1767,61 @@ export class PgServiceStore implements ServiceStore {
   async completeGoogleSignIn(
     input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const context = await client.query<{ expires_at: string }>(
+      const context = await client.query(
         `SELECT expires_at FROM pre_auth_contexts WHERE secret_digest = $1 FOR UPDATE`,
         [input.contextDigest],
       );
-      if (!context.rowCount) {
+      const contextRow = context.rows[0];
+      if (!context.rowCount || contextRow === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'flow_invalid' };
       }
-      if (new Date(context.rows[0]!.expires_at) <= input.now) {
+      if (
+        decodeServiceRow(ExpiresAtRowSchema, contextRow).expires_at <= input.now
+      ) {
         await client.query('ROLLBACK');
         return { outcome: 'context_expired' };
       }
 
-      const deleted = await client.query<{
-        completion_proof: GoogleCompletionProof;
-      }>(
+      const deleted = await client.query(
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND context_digest = $2 AND expires_at > $3
          RETURNING completion_proof`,
         [input.completionDigest, input.contextDigest, input.now],
       );
-      if (!deleted.rowCount) {
+      const deletedRow = deleted.rows[0];
+      if (!deleted.rowCount || deletedRow === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'flow_invalid' };
       }
 
-      const proof = deleted.rows[0]!.completion_proof;
+      const proof = decodeServiceRow(
+        CompletionProofRowSchema,
+        deletedRow,
+      ).completion_proof;
       await client.query('SAVEPOINT google_complete_account');
 
-      let user: User;
-      let outcome: 'signed_in' | 'signed_up';
-
-      if (proof.observedLink !== null) {
-        const userRes = await client.query(
-          `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
-          [proof.observedLink.userId],
-        );
-        const identityRes = await client.query(
-          `SELECT 1 FROM google_identities
-           WHERE user_id = $1 AND issuer = $2 AND subject = $3`,
-          [
-            proof.observedLink.userId,
-            proof.identity.issuer,
-            proof.identity.subject,
-          ],
-        );
-        const existing = userRes.rowCount ? asUser(userRes.rows[0]!) : null;
-        if (
-          existing === null ||
-          existing.googleLinkRevision !== proof.observedLink.revision ||
-          !identityRes.rowCount
-        ) {
-          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
-          await client.query('RELEASE SAVEPOINT google_complete_account');
-          await client.query('COMMIT');
-          return { outcome: 'flow_invalid' };
-        }
+      const resolved =
+        proof.observedLink !== null
+          ? await this.resolveObservedGoogleSignIn(
+              client,
+              proof,
+              proof.observedLink,
+            )
+          : await this.registerNewGoogleAccount(client, proof);
+      if (resolved.outcome === 'abort') {
+        await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
         await client.query('RELEASE SAVEPOINT google_complete_account');
-        user = existing;
-        outcome = 'signed_in';
-      } else {
-        const subjectLinked = await client.query(
-          `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
-          [proof.identity.issuer, proof.identity.subject],
-        );
-        if (subjectLinked.rowCount) {
-          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
-          await client.query('RELEASE SAVEPOINT google_complete_account');
-          await client.query('COMMIT');
-          return { outcome: 'flow_invalid' };
-        }
-
-        const normalizedEmail = proof.identity.emailVerified
-          ? tryParseEmail(proof.identity.email)
-          : null;
-        if (normalizedEmail === null) {
-          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
-          await client.query('RELEASE SAVEPOINT google_complete_account');
-          await client.query('COMMIT');
-          return { outcome: 'email_required' };
-        }
-
-        const insertedUser = await client.query(
-          `INSERT INTO users (email, password_hash, google_link_revision, full_name, avatar_url)
-           VALUES ($1, NULL, 1, $2, $3)
-           ON CONFLICT (email) DO NOTHING
-           RETURNING ${USER_COLUMNS}`,
-          [
-            normalizedEmail,
-            proof.identity.name ?? null,
-            proof.identity.picture ?? null,
-          ],
-        );
-        if (!insertedUser.rowCount) {
-          const racedSubject = await client.query(
-            `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
-            [proof.identity.issuer, proof.identity.subject],
-          );
-          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
-          await client.query('RELEASE SAVEPOINT google_complete_account');
-          await client.query('COMMIT');
-          return racedSubject.rowCount
-            ? { outcome: 'flow_invalid' }
-            : { outcome: 'email_in_use' };
-        }
-
-        user = asUser(insertedUser.rows[0]!);
-        const insertedIdentity = await client.query(
-          `INSERT INTO google_identities (user_id, issuer, subject)
-           VALUES ($1, $2, $3)
-           ON CONFLICT DO NOTHING
-           RETURNING user_id`,
-          [user.id, proof.identity.issuer, proof.identity.subject],
-        );
-        if (!insertedIdentity.rowCount) {
-          await client.query('ROLLBACK TO SAVEPOINT google_complete_account');
-          await client.query('RELEASE SAVEPOINT google_complete_account');
-          await client.query('COMMIT');
-          return { outcome: 'flow_invalid' };
-        }
-        await client.query('RELEASE SAVEPOINT google_complete_account');
-        outcome = 'signed_up';
+        await client.query('COMMIT');
+        return { outcome: resolved.result };
       }
+      await client.query('RELEASE SAVEPOINT google_complete_account');
 
       const sessionRes = await client.query(
         `INSERT INTO user_sessions
@@ -1826,9 +1830,9 @@ export class PgServiceStore implements ServiceStore {
          VALUES ($1, $2, $3, 'google', $4, $5, $6, $7, $8)
          RETURNING ${SESSION_COLUMNS}`,
         [
-          user.id,
+          resolved.user.id,
           input.secretDigest,
-          user.securityVersion,
+          resolved.user.securityVersion,
           input.now,
           input.now,
           input.idleExpiresAt,
@@ -1847,9 +1851,9 @@ export class PgServiceStore implements ServiceStore {
 
       await client.query('COMMIT');
       return {
-        outcome,
-        user,
-        session: asUserSession(sessionRes.rows[0]!),
+        outcome: resolved.outcome,
+        user: resolved.user,
+        session: asUserSession(sessionRes.rows[0]),
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
@@ -1859,26 +1863,119 @@ export class PgServiceStore implements ServiceStore {
     }
   }
 
+  private async resolveObservedGoogleSignIn(
+    client: SqlClient,
+    proof: GoogleCompletionProof,
+    observedLink: NonNullable<GoogleCompletionProof['observedLink']>,
+  ): Promise<
+    | { outcome: 'signed_in'; user: User }
+    | { outcome: 'abort'; result: 'flow_invalid' }
+  > {
+    const userRes = await client.query(
+      `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+      [observedLink.userId],
+    );
+    const identityRes = await client.query(
+      `SELECT 1 FROM google_identities
+       WHERE user_id = $1 AND issuer = $2 AND subject = $3`,
+      [observedLink.userId, proof.identity.issuer, proof.identity.subject],
+    );
+    const existing =
+      userRes.rowCount && userRes.rows[0] !== undefined
+        ? asUser(userRes.rows[0])
+        : null;
+    if (
+      existing === null ||
+      existing.googleLinkRevision !== observedLink.revision ||
+      !identityRes.rowCount
+    ) {
+      return { outcome: 'abort', result: 'flow_invalid' };
+    }
+    return { outcome: 'signed_in', user: existing };
+  }
+
+  private async registerNewGoogleAccount(
+    client: SqlClient,
+    proof: GoogleCompletionProof,
+  ): Promise<
+    | { outcome: 'signed_up'; user: User }
+    | {
+        outcome: 'abort';
+        result: 'flow_invalid' | 'email_required' | 'email_in_use';
+      }
+  > {
+    const subjectLinked = await client.query(
+      `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
+      [proof.identity.issuer, proof.identity.subject],
+    );
+    if (subjectLinked.rowCount) {
+      return { outcome: 'abort', result: 'flow_invalid' };
+    }
+
+    const normalizedEmail = proof.identity.emailVerified
+      ? tryParseEmail(proof.identity.email)
+      : null;
+    if (normalizedEmail === null) {
+      return { outcome: 'abort', result: 'email_required' };
+    }
+
+    const insertedUser = await client.query(
+      `INSERT INTO users (email, password_hash, google_link_revision, full_name, avatar_url)
+       VALUES ($1, NULL, 1, $2, $3)
+       ON CONFLICT (email) DO NOTHING
+       RETURNING ${USER_COLUMNS}`,
+      [
+        normalizedEmail,
+        proof.identity.name ?? null,
+        proof.identity.picture ?? null,
+      ],
+    );
+    const userRow = insertedUser.rows[0];
+    if (!insertedUser.rowCount || userRow === undefined) {
+      const racedSubject = await client.query(
+        `SELECT 1 FROM google_identities WHERE issuer = $1 AND subject = $2`,
+        [proof.identity.issuer, proof.identity.subject],
+      );
+      return {
+        outcome: 'abort',
+        result: racedSubject.rowCount ? 'flow_invalid' : 'email_in_use',
+      };
+    }
+
+    const user = asUser(userRow);
+    const insertedIdentity = await client.query(
+      `INSERT INTO google_identities (user_id, issuer, subject)
+       VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING
+       RETURNING user_id`,
+      [user.id, proof.identity.issuer, proof.identity.subject],
+    );
+    if (!insertedIdentity.rowCount) {
+      return { outcome: 'abort', result: 'flow_invalid' };
+    }
+    return { outcome: 'signed_up', user };
+  }
+
   async completeGoogleLink(
     input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const userRes = await client.query<{
-        security_version: number;
-        google_link_revision: number;
-      }>(
+      const userRes = await client.query(
         `SELECT security_version, google_link_revision FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );
-      if (
-        !userRes.rowCount ||
-        Number(userRes.rows[0]!.security_version) !== input.securityVersion
-      ) {
+      const userRow = userRes.rows[0];
+      if (!userRes.rowCount || userRow === undefined) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+      const user = decodeServiceRow(UserSecurityRowSchema, userRow);
+      if (user.security_version !== input.securityVersion) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
       }
@@ -1896,39 +1993,38 @@ export class PgServiceStore implements ServiceStore {
         return { outcome: 'session_invalid' };
       }
 
-      const deleted = await client.query<{
-        link_revision: number | null;
-        completion_proof: GoogleCompletionProof;
-      }>(
+      const deleted = await client.query(
         `DELETE FROM google_attempts
          WHERE completion_digest = $1 AND session_id = $2 AND expires_at > $3
          RETURNING link_revision, completion_proof`,
         [input.completionDigest, input.sessionId, input.now],
       );
-      if (!deleted.rowCount) {
+      const deletedRow = deleted.rows[0];
+      if (!deleted.rowCount || deletedRow === undefined) {
         await client.query('ROLLBACK');
         return { outcome: 'flow_invalid' };
       }
 
-      const row = deleted.rows[0]!;
-      const userRevision = Number(userRes.rows[0]!.google_link_revision);
+      const row = decodeServiceRow(CompleteLinkAttemptRowSchema, deletedRow);
       if (
         row.link_revision === null ||
-        Number(row.link_revision) !== userRevision
+        row.link_revision !== user.google_link_revision
       ) {
         await client.query('COMMIT');
         return { outcome: 'flow_invalid' };
       }
 
       const proof = row.completion_proof;
-      const existingForUser = await client.query<{
-        issuer: string;
-        subject: string;
-      }>(`SELECT issuer, subject FROM google_identities WHERE user_id = $1`, [
-        input.userId,
-      ]);
-      const current = existingForUser.rows[0];
-      if (current !== undefined) {
+      const existingForUser = await client.query(
+        `SELECT issuer, subject FROM google_identities WHERE user_id = $1`,
+        [input.userId],
+      );
+      const rawCurrent = existingForUser.rows[0];
+      if (rawCurrent !== undefined) {
+        const current = decodeServiceRow(
+          GoogleIdentityPairRowSchema,
+          rawCurrent,
+        );
         await client.query('COMMIT');
         const sameIdentity =
           current.issuer === proof.identity.issuer &&
@@ -1967,23 +2063,23 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
-    let client: pg.PoolClient | undefined;
+    let client: SqlClient | undefined;
     const started = Date.now();
     try {
       client = await this.pool.connect();
       await client.query('BEGIN');
 
-      const userRes = await client.query<{
-        password_hash: string | null;
-        security_version: number;
-      }>(
+      const userRes = await client.query(
         `SELECT password_hash, security_version FROM users WHERE id = $1 FOR UPDATE`,
         [input.userId],
       );
-      if (
-        !userRes.rowCount ||
-        Number(userRes.rows[0]!.security_version) !== input.securityVersion
-      ) {
+      const userRow = userRes.rows[0];
+      if (!userRes.rowCount || userRow === undefined) {
+        await client.query('ROLLBACK');
+        return { outcome: 'session_invalid' };
+      }
+      const user = decodeServiceRow(UnlinkUserRowSchema, userRow);
+      if (user.security_version !== input.securityVersion) {
         await client.query('ROLLBACK');
         return { outcome: 'session_invalid' };
       }
@@ -2001,7 +2097,7 @@ export class PgServiceStore implements ServiceStore {
         return { outcome: 'session_invalid' };
       }
 
-      if (userRes.rows[0]!.password_hash === null) {
+      if (user.password_hash === null) {
         await client.query('ROLLBACK');
         return { outcome: 'password_required' };
       }

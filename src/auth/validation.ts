@@ -1,12 +1,33 @@
+import { z } from 'zod';
+
 import type { ApiKeyMetadataPatch } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 
-const EMAIL_PATTERN =
-  /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+.-]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+const UnknownObjectSchema = z.looseObject({});
+const LOCAL_PART_CHARS = /^[A-Za-z0-9_'+.-]+$/;
+const LOCAL_PART_END = /^[A-Za-z0-9_+-]$/;
+const DOMAIN_LABEL = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+const DOMAIN_TLD = /^[A-Za-z]{2,}$/;
 const EMAIL_MAX = 254;
 const FULL_NAME_MAX = 120;
 const PASSWORD_MIN = 10;
 const PASSWORD_MAX = 128;
+
+function isValidEmail(email: string): boolean {
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 0 || atIndex !== email.lastIndexOf('@')) return false;
+  const local = email.slice(0, atIndex);
+  const domain = email.slice(atIndex + 1);
+  if (local.startsWith('.') || local.includes('..')) return false;
+  if (!LOCAL_PART_CHARS.test(local) || !LOCAL_PART_END.test(local.slice(-1))) {
+    return false;
+  }
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  const tld = labels.pop();
+  if (tld === undefined || !DOMAIN_TLD.test(tld)) return false;
+  return labels.every((label) => DOMAIN_LABEL.test(label));
+}
 
 export interface SignupInput {
   email: string;
@@ -21,17 +42,13 @@ function invalid(path: string, message: string): HttpError {
 export function tryParseEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
-  if (
-    email.length === 0 ||
-    email.length > EMAIL_MAX ||
-    !EMAIL_PATTERN.test(email)
-  ) {
+  if (email.length === 0 || email.length > EMAIL_MAX || !isValidEmail(email)) {
     return null;
   }
   return email;
 }
 
-export function parseEmail(value: unknown): string {
+function parseEmail(value: unknown): string {
   const email = tryParseEmail(value);
   if (email === null) {
     throw invalid('email', 'Invalid email');
@@ -39,7 +56,7 @@ export function parseEmail(value: unknown): string {
   return email;
 }
 
-export function parsePassword(
+function parsePassword(
   value: unknown,
   min: number = PASSWORD_MIN,
   max: number = PASSWORD_MAX,
@@ -51,7 +68,7 @@ export function parsePassword(
   return value;
 }
 
-export function parseFullName(value: unknown): string | null {
+function parseFullName(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw invalid('fullName', 'Invalid full name');
   const fullName = value.trim();
@@ -67,8 +84,40 @@ export function parseFullName(value: unknown): string | null {
 
 const KEY_LABEL_MAX = 80;
 const KEY_DESCRIPTION_MAX = 500;
-const KEY_EXPIRY_TIMESTAMP =
-  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}T$/;
+const ISO_TIME_HMS = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+const ISO_OFFSET_HM = /^[+-](?:[01]\d|2[0-3]):[0-5]\d$/;
+const DIGITS_ONLY = /^\d+$/;
+
+function isKeyExpiryTimestamp(value: string): boolean {
+  if (value.length < 20 || !ISO_DATE_PREFIX.test(value.slice(0, 11))) {
+    return false;
+  }
+  if (!ISO_TIME_HMS.test(value.slice(11, 19))) return false;
+  let offsetStart = 19;
+  if (value[offsetStart] === '.') {
+    const relativeEnd = value.slice(offsetStart + 1).search(/[Zz+-]/);
+    const endIdx = relativeEnd === -1 ? -1 : offsetStart + 1 + relativeEnd;
+    const frac =
+      endIdx > offsetStart ? value.slice(offsetStart + 1, endIdx) : '';
+    if (!DIGITS_ONLY.test(frac)) return false;
+    offsetStart = endIdx;
+  }
+  const zone = value.slice(offsetStart);
+  if (zone === 'Z' || zone === 'z') return true;
+  return ISO_OFFSET_HM.test(zone);
+}
+
+function countCodePoints(text: string): number {
+  let count = 0;
+  let index = 0;
+  while (index < text.length) {
+    const codePoint = text.codePointAt(index);
+    index += codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return count;
+}
 
 export function parseKeyExpiresAt(value: unknown, now: Date): Date | null {
   if (value === undefined || value === null) return null;
@@ -97,7 +146,7 @@ export function parseRotateKeyBody(
   if (body === undefined) return undefined;
   const { expires_at: value } = strictBody(body, ['expires_at']);
   if (value === undefined || value === null) return value;
-  if (typeof value !== 'string' || !KEY_EXPIRY_TIMESTAMP.test(value)) {
+  if (typeof value !== 'string' || !isKeyExpiryTimestamp(value)) {
     throw invalid('expires_at', 'expires_at must be an ISO timestamp or null');
   }
   const calendarDate = value.slice(0, 10);
@@ -116,7 +165,7 @@ function parseOptionalText(
   if (typeof value !== 'string') throw invalid(field, `Invalid ${field}`);
   const text = value.trim();
   if (text.length === 0) return null;
-  if ([...text].length > maxCodePoints) {
+  if (countCodePoints(text) > maxCodePoints) {
     throw invalid(
       field,
       `${field} must be at most ${maxCodePoints} characters`,
@@ -154,11 +203,16 @@ export function parseUpdateKeyMetadataBody(body: unknown): ApiKeyMetadataPatch {
   return patch;
 }
 
-export function parseSignupBody(body: unknown): SignupInput {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+function decodeRequestObject(body: unknown): { [key: string]: unknown } {
+  const parsed = UnknownObjectSchema.safeParse(body);
+  if (!parsed.success) {
     throw invalid('', 'Invalid request');
   }
-  const record = body as Record<string, unknown>;
+  return parsed.data;
+}
+
+export function parseSignupBody(body: unknown): SignupInput {
+  const record = decodeRequestObject(body);
   return {
     email: parseEmail(record.email),
     password: parsePassword(record.password),
@@ -170,10 +224,7 @@ export function parseSigninBody(body: unknown): {
   email: string;
   password: string;
 } {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    throw invalid('', 'Invalid request');
-  }
-  const record = body as Record<string, unknown>;
+  const record = decodeRequestObject(body);
   return {
     email: parseEmail(record.email),
     password: parsePassword(record.password, 1, PASSWORD_MAX),
@@ -183,11 +234,8 @@ export function parseSigninBody(body: unknown): {
 function strictBody(
   body: unknown,
   allowed: readonly string[],
-): Record<string, unknown> {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    throw invalid('', 'Invalid request');
-  }
-  const record = body as Record<string, unknown>;
+): { [key: string]: unknown } {
+  const record = decodeRequestObject(body);
   for (const key of Object.keys(record)) {
     if (!allowed.includes(key)) {
       throw invalid(key, 'Unknown field');
@@ -260,41 +308,4 @@ export function parseGoogleCompleteBody(body: unknown): {
     purpose = record.purpose;
   }
   return { completionId: record.completionId, purpose };
-}
-
-export interface GoogleCallbackQuery {
-  state: string;
-  code?: string;
-  error?: string;
-}
-
-export function parseGoogleCallbackQuery(
-  query: unknown,
-): GoogleCallbackQuery | null {
-  if (query === null || typeof query !== 'object' || Array.isArray(query)) {
-    return null;
-  }
-  const record = query as Record<string, unknown>;
-  if (
-    typeof record.state !== 'string' ||
-    !/^[A-Za-z0-9_-]{43}$/.test(record.state)
-  ) {
-    return null;
-  }
-  const parsed: GoogleCallbackQuery = { state: record.state };
-  if (
-    typeof record.code === 'string' &&
-    record.code.length >= 1 &&
-    record.code.length <= 2048
-  ) {
-    parsed.code = record.code;
-  }
-  if (
-    typeof record.error === 'string' &&
-    record.error.length >= 1 &&
-    record.error.length <= 128
-  ) {
-    parsed.error = record.error;
-  }
-  return parsed;
 }

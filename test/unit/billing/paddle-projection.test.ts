@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
 
 import {
   createPaddleProjector,
@@ -11,6 +10,7 @@ import type {
   PaddleSubscriptionSnapshot,
 } from '../../../src/billing/paddle-reader.ts';
 import type { PaddleConfig } from '../../../src/config.ts';
+import type { SqlPool, UnknownPgRow } from '../../../src/db/rows.ts';
 import { PgPaddleStore } from '../../../src/db/service/paddle-store.ts';
 import type {
   PaddleCheckoutIntent,
@@ -18,6 +18,7 @@ import type {
   PaddleUpgrade,
   UserSubscription,
 } from '../../../src/db/service/types.ts';
+import { must } from '../../helpers/assert.ts';
 
 const jan = new Date('2026-01-01T00:00:00Z');
 const now = new Date('2026-01-15T00:00:00Z');
@@ -115,7 +116,7 @@ const snapshot: PaddleSubscriptionSnapshot = {
 };
 
 interface Response {
-  rows?: unknown[];
+  rows?: UnknownPgRow[];
   rowCount?: number;
   error?: Error;
 }
@@ -131,32 +132,40 @@ function mockProjection({
   reader?: Partial<PaddleReader>;
   at?: Date;
 }) {
-  const calls: { sql: string; params: unknown[]; connection: string }[] = [];
+  const calls: {
+    sql: string;
+    params: readonly unknown[];
+    connection: string;
+  }[] = [];
   const query =
     (connection: string) =>
-    async (sql: string, params: unknown[] = []) => {
+    (sql: string, params: readonly unknown[] = []) => {
       calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params, connection });
       const response = responses.shift();
       assert.ok(response, `Unexpected query: ${sql}`);
-      if (response.error) throw response.error;
-      return { rows: response.rows ?? [], rowCount: response.rowCount ?? 0 };
+      if (response.error) return Promise.reject(response.error);
+      return Promise.resolve({
+        rows: response.rows ?? [],
+        rowCount: response.rowCount ?? 0,
+      });
     };
-  const mockPool = {
+  const mockPool: SqlPool = {
     query: query('pool'),
-    connect: async () => ({
-      query: query('transaction'),
-      release() {
-        return undefined;
-      },
-    }),
+    connect: () =>
+      Promise.resolve({
+        query: query('transaction'),
+        release() {
+          return undefined;
+        },
+      }),
   };
   const projector = createPaddleProjector({
     config,
-    store: new PgPaddleStore(mockPool as unknown as Pool),
+    store: new PgPaddleStore(mockPool),
     reader: {
       environment: 'sandbox',
-      readSubscription: async () => subscription,
-      readCheckout: async () => ({ canceled: null, subscription }),
+      readSubscription: () => Promise.resolve(subscription),
+      readCheckout: () => Promise.resolve({ canceled: null, subscription }),
       ...reader,
     },
     now: () => at,
@@ -165,17 +174,17 @@ function mockProjection({
 }
 
 test('a completed checkout synchronizes both tier rows and closes the intent in one transaction', async () => {
-  const responses = [
+  const responses: Response[] = [
     {},
-    { rows: [checkout] },
-    {},
-    {},
-    {},
-    { rows: [initial] },
-    { rows: [checkout] },
+    { rows: [{ ...checkout }] },
     {},
     {},
-    { rows: [active] },
+    {},
+    { rows: [{ ...initial }] },
+    { rows: [{ ...checkout }] },
+    {},
+    {},
+    { rows: [{ ...active }] },
     { rowCount: 1 },
     { rows: [{ ...checkout, closedAt: now }] },
     {},
@@ -188,15 +197,18 @@ test('a completed checkout synchronizes both tier rows and closes the intent in 
   assert.deepEqual(responses, []);
   const tx = calls.filter(({ connection }) => connection === 'transaction');
   assert.equal(tx[0]?.sql, 'BEGIN');
-  assert.match(tx[2]!.sql, /FOR UPDATE$/);
+  assert.match(must(tx[2], 'tx 2').sql, /FOR UPDATE$/);
+  const tx6 = must(tx[6], 'tx 6');
   assert.match(
-    tx[6]!.sql,
+    tx6.sql,
     /^UPDATE user_subscriptions .*WHERE user_id = \$1 AND projection_version = \$2/,
   );
-  assert.deepEqual(tx[6]?.params.slice(0, 3), [userId, 0, 'paid_starter']);
-  assert.match(tx[7]!.sql, /^UPDATE users SET tier_id/);
-  assert.deepEqual(tx[7]?.params, [userId, 'paid_starter']);
-  assert.match(tx[8]!.sql, /^UPDATE paddle_checkout_intents SET closed_at/);
+  assert.deepEqual(tx6.params.slice(0, 3), [userId, 0, 'paid_starter']);
+  const tx7 = must(tx[7], 'tx 7');
+  assert.match(tx7.sql, /^UPDATE users SET tier_id/);
+  assert.deepEqual(tx7.params, [userId, 'paid_starter']);
+  const tx8 = must(tx[8], 'tx 8');
+  assert.match(tx8.sql, /^UPDATE paddle_checkout_intents SET closed_at/);
   assert.equal(tx[9]?.sql, 'COMMIT');
   assert.ok(
     calls.every(({ sql }) => !/credit_balances|credit_transactions/.test(sql)),
@@ -206,7 +218,7 @@ test('a completed checkout synchronizes both tier rows and closes the intent in 
 test('stale projection versions and failed checkout writes cannot leave a partial tier update', async () => {
   const stale = mockProjection({
     responses: [
-      { rows: [active] },
+      { rows: [{ ...active }] },
       {},
       {},
       {},
@@ -225,15 +237,15 @@ test('stale projection versions and failed checkout writes cannot leave a partia
   const writeFailure = mockProjection({
     responses: [
       {},
-      { rows: [checkout] },
+      { rows: [{ ...checkout }] },
       {},
       {},
       {},
-      { rows: [initial] },
-      { rows: [checkout] },
+      { rows: [{ ...initial }] },
+      { rows: [{ ...checkout }] },
       {},
       {},
-      { rows: [active] },
+      { rows: [{ ...active }] },
       { rowCount: 1 },
       {},
       {},
@@ -248,11 +260,15 @@ test('stale projection versions and failed checkout writes cannot leave a partia
 });
 
 test('checkout cannot project an unrelated transaction or a foreign environment', async () => {
+  const snapshotCheckout = must(
+    snapshot.checkout,
+    'expected snapshot checkout',
+  );
   const unmatched = mockProjection({
-    responses: [{}, { rows: [checkout] }, {}],
+    responses: [{}, { rows: [{ ...checkout }] }, {}],
     subscription: {
       ...snapshot,
-      checkout: { ...snapshot.checkout!, reference: 'different' },
+      checkout: { ...snapshotCheckout, reference: 'different' },
     },
   });
   assert.equal(
@@ -271,7 +287,7 @@ test('checkout cannot project an unrelated transaction or a foreign environment'
   );
   assert.equal(unmatched.calls.length, 3);
   const foreign = mockProjection({
-    responses: [{}, { rows: [checkout] }, {}],
+    responses: [{}, { rows: [{ ...checkout }] }, {}],
     subscription: { ...snapshot, environment: 'live' },
   });
   await assert.rejects(
@@ -285,20 +301,21 @@ test('a canceled transaction closes its matching checkout intent without changin
   const { projector, calls } = mockProjection({
     responses: [
       {},
-      { rows: [checkout] },
+      { rows: [{ ...checkout }] },
       {},
       {},
       {},
-      { rows: [initial] },
-      { rows: [checkout] },
-      { rows: [checkout] },
+      { rows: [{ ...initial }] },
+      { rows: [{ ...checkout }] },
+      { rows: [{ ...checkout }] },
       {},
     ],
     reader: {
-      readCheckout: async () => ({
-        canceled: snapshot.checkout,
-        subscription: null,
-      }),
+      readCheckout: () =>
+        Promise.resolve({
+          canceled: snapshot.checkout,
+          subscription: null,
+        }),
     },
   });
   assert.equal(await projector.reconcileUserSubscription({ userId }), null);
@@ -338,15 +355,15 @@ test('a provider-confirmed paid upgrade completes inside the tier update transac
   const upgraded = { ...active, tierId: 'paid_pro', projectionVersion: 2 };
   const { projector, calls } = mockProjection({
     responses: [
-      { rows: [active] },
+      { rows: [{ ...active }] },
       {},
       {},
       {},
       {},
-      { rows: [active] },
+      { rows: [{ ...active }] },
       {},
-      { rows: [upgrade] },
-      { rows: [upgraded] },
+      { rows: [{ ...upgrade }] },
+      { rows: [{ ...upgraded }] },
       { rowCount: 1 },
       { rows: [{ ...upgrade, status: 'completed' }] },
       {},
@@ -371,8 +388,9 @@ test('a provider-confirmed paid upgrade completes inside the tier update transac
     'paid_pro',
   );
   assert.deepEqual(calls.at(-3)?.params, [userId, 'paid_pro']);
-  assert.match(calls.at(-2)!.sql, /^UPDATE paddle_upgrades/);
-  assert.deepEqual(calls.at(-2)?.params, [
+  const updateUpgrade = must(calls.at(-2), 'expected update upgrade query');
+  assert.match(updateUpgrade.sql, /^UPDATE paddle_upgrades/);
+  assert.deepEqual(updateUpgrade.params, [
     userId,
     upgrade.id,
     'completed',
@@ -398,17 +416,17 @@ test('a downgrade is scheduled while its old period is paid and closed after the
   const scheduled = { ...downgrade, status: 'scheduled' as const };
   const before = mockProjection({
     responses: [
-      { rows: [pro] },
+      { rows: [{ ...pro }] },
       {},
-      { rows: [downgrade] },
+      { rows: [{ ...downgrade }] },
       {},
       {},
-      { rows: [pro] },
-      { rows: [downgrade] },
+      { rows: [{ ...pro }] },
+      { rows: [{ ...downgrade }] },
       {},
-      { rows: [pro] },
+      { rows: [{ ...pro }] },
       { rowCount: 1 },
-      { rows: [scheduled] },
+      { rows: [{ ...scheduled }] },
       {},
     ],
     subscription: {
@@ -434,15 +452,15 @@ test('a downgrade is scheduled while its old period is paid and closed after the
   const after = mockProjection({
     at: feb,
     responses: [
-      { rows: [pro] },
+      { rows: [{ ...pro }] },
       {},
-      { rows: [scheduled] },
+      { rows: [{ ...scheduled }] },
       {},
       {},
-      { rows: [pro] },
-      { rows: [scheduled] },
+      { rows: [{ ...pro }] },
+      { rows: [{ ...scheduled }] },
       {},
-      { rows: [active] },
+      { rows: [{ ...active }] },
       { rowCount: 1 },
       { rows: [{ ...scheduled, status: 'closed' }] },
       {},

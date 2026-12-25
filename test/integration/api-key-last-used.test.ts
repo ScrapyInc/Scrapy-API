@@ -94,7 +94,7 @@ describe('touchApiKeyLastUsed SQL guard', () => {
       reader.findApiKeyByKeyId('keynull'),
     );
     assert.ok(found);
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('updates last_used_at when older than spacer', async () => {
@@ -126,7 +126,7 @@ describe('touchApiKeyLastUsed SQL guard', () => {
       reader.findApiKeyByKeyId('keyold'),
     );
     assert.ok(found);
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('does NOT update last_used_at when within spacer (SQL guard)', async () => {
@@ -158,7 +158,7 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     );
     assert.ok(found);
     // Should still be the original recent timestamp, not updated
-    assert.equal(found?.lastUsedAt?.toISOString(), recent.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), recent.toISOString());
   });
 
   test('updates last_used_at when exactly at spacer boundary', async () => {
@@ -190,7 +190,7 @@ describe('touchApiKeyLastUsed SQL guard', () => {
     );
     assert.ok(found);
     // Should be updated because now - last_used_at >= spacerMs
-    assert.equal(found?.lastUsedAt?.toISOString(), now.toISOString());
+    assert.equal(found.lastUsedAt?.toISOString(), now.toISOString());
   });
 
   test('spacerMs === 0 updates every call', async () => {

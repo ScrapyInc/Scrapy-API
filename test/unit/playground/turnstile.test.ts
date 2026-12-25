@@ -12,6 +12,7 @@ import {
   createTestConfig,
   createTestPlaygroundConfig,
 } from '../../fixtures/config.ts';
+import { fetchInputUrl, must, parseJsonObject } from '../../helpers/assert.ts';
 
 const SECRET = 'turnstile-secret-key';
 const TOKEN = 'turnstile-token-value';
@@ -46,9 +47,11 @@ function nonProductionConfig(): AppConfig {
 
 test('posts the token, secret, client IP, and a fresh server-generated UUID to Siteverify', async () => {
   const requests: { url: URL; init?: RequestInit }[] = [];
-  const fetchStub: typeof fetch = async (input, init) => {
-    requests.push({ url: new URL(String(input)), init });
-    return Response.json({ success: true, hostname: 'scrapy-dev.pages.dev' });
+  const fetchStub: typeof fetch = (input, init) => {
+    requests.push({ url: new URL(fetchInputUrl(input)), init });
+    return Promise.resolve(
+      Response.json({ success: true, hostname: 'scrapy-dev.pages.dev' }),
+    );
   };
   const verifier = createTurnstileVerifier(productionConfig(), {
     fetch: fetchStub,
@@ -72,17 +75,17 @@ test('posts the token, secret, client IP, and a fresh server-generated UUID to S
 
   const keys: unknown[] = [];
   for (const request of requests) {
+    const init = must(request.init, 'expected init');
     assert.equal(request.url.href, TURNSTILE_SITEVERIFY_URL);
-    assert.equal(request.init?.method, 'POST');
-    assert.deepEqual(request.init?.headers, {
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(init.headers, {
       'Content-Type': 'application/json',
     });
-    assert.equal(request.init?.redirect, 'error');
-    assert.ok(request.init?.signal instanceof AbortSignal);
-    const body = JSON.parse(String(request.init?.body)) as Record<
-      string,
-      unknown
-    >;
+    assert.equal(init.redirect, 'error');
+    assert.ok(init.signal instanceof AbortSignal);
+    const body = parseJsonObject(
+      typeof init.body === 'string' ? init.body : '',
+    );
     assert.deepEqual(Object.keys(body), [
       'secret',
       'response',
@@ -92,7 +95,10 @@ test('posts the token, secret, client IP, and a fresh server-generated UUID to S
     assert.equal(body.secret, SECRET);
     assert.equal(body.response, TOKEN);
     assert.equal(body.remoteip, CLIENT_IP);
-    assert.match(String(body.idempotency_key), UUID_PATTERN);
+    assert.equal(typeof body.idempotency_key, 'string');
+    if (typeof body.idempotency_key === 'string') {
+      assert.match(body.idempotency_key, UUID_PATTERN);
+    }
     keys.push(body.idempotency_key);
   }
   assert.notEqual(keys[0], keys[1]);
@@ -100,10 +106,12 @@ test('posts the token, secret, client IP, and a fresh server-generated UUID to S
 
 test('preserves a supplied UUID idempotency key and replaces a non-UUID one', async () => {
   const keys: unknown[] = [];
-  const fetchStub: typeof fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as { idempotency_key: unknown };
+  const fetchStub: typeof fetch = (_input, init) => {
+    const body = parseJsonObject(
+      typeof init?.body === 'string' ? init.body : '',
+    );
     keys.push(body.idempotency_key);
-    return Response.json({ success: true });
+    return Promise.resolve(Response.json({ success: true }));
   };
   const generatedKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const verifier = createTurnstileVerifier(productionConfig(), {
@@ -139,7 +147,7 @@ test('accepts production responses whose hostname matches or is absent', async (
   ];
   for (const responseBody of responses) {
     const verifier = createTurnstileVerifier(productionConfig(), {
-      fetch: async () => Response.json(responseBody),
+      fetch: () => Promise.resolve(Response.json(responseBody)),
     });
     assert.deepEqual(
       await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
@@ -153,7 +161,7 @@ test('rejects a verified challenge whose production hostname does not match the 
   const hostnames = ['evil.example', 'scrapy-dev.pages.dev.evil.example', ''];
   for (const hostname of hostnames) {
     const verifier = createTurnstileVerifier(productionConfig(), {
-      fetch: async () => Response.json({ success: true, hostname }),
+      fetch: () => Promise.resolve(Response.json({ success: true, hostname })),
     });
     assert.deepEqual(
       await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
@@ -165,8 +173,10 @@ test('rejects a verified challenge whose production hostname does not match the 
 
 test('does not enforce the production hostname check outside production', async () => {
   const verifier = createTurnstileVerifier(nonProductionConfig(), {
-    fetch: async () =>
-      Response.json({ success: true, hostname: 'other.example' }),
+    fetch: () =>
+      Promise.resolve(
+        Response.json({ success: true, hostname: 'other.example' }),
+      ),
   });
   assert.deepEqual(
     await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
@@ -176,12 +186,14 @@ test('does not enforce the production hostname check outside production', async 
 
 test('reports a failed challenge distinctly and omits credentials from the result', async () => {
   const verifier = createTurnstileVerifier(productionConfig(), {
-    fetch: async () =>
-      Response.json({
-        success: false,
-        hostname: 'scrapy-dev.pages.dev',
-        'error-codes': ['invalid-input-response', TOKEN, SECRET],
-      }),
+    fetch: () =>
+      Promise.resolve(
+        Response.json({
+          success: false,
+          hostname: 'scrapy-dev.pages.dev',
+          'error-codes': ['invalid-input-response', TOKEN, SECRET],
+        }),
+      ),
   });
   const result = await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP });
   assert.deepEqual(result, { status: 'rejected', reason: 'challenge_failed' });
@@ -193,10 +205,12 @@ test('reports a failed challenge distinctly and omits credentials from the resul
 test('distinguishes provider errors and network failures from rejected challenges', async () => {
   for (const status of [400, 429, 500, 503]) {
     const verifier = createTurnstileVerifier(productionConfig(), {
-      fetch: async () =>
-        Response.json(
-          { success: true, hostname: 'scrapy-dev.pages.dev' },
-          { status },
+      fetch: () =>
+        Promise.resolve(
+          Response.json(
+            { success: true, hostname: 'scrapy-dev.pages.dev' },
+            { status },
+          ),
         ),
     });
     assert.deepEqual(
@@ -207,9 +221,8 @@ test('distinguishes provider errors and network failures from rejected challenge
   }
 
   const network = createTurnstileVerifier(productionConfig(), {
-    fetch: async () => {
-      throw new Error(`socket reset for ${TOKEN} ${SECRET}`);
-    },
+    fetch: () =>
+      Promise.reject(new Error(`socket reset for ${TOKEN} ${SECRET}`)),
   });
   const networkResult = await network.verify({
     token: TOKEN,
@@ -223,7 +236,7 @@ test('distinguishes provider errors and network failures from rejected challenge
 
 test('classifies malformed Siteverify bodies as unusable responses', async () => {
   const unparseable = createTurnstileVerifier(productionConfig(), {
-    fetch: async () => new Response(`not json ${TOKEN} ${SECRET}`),
+    fetch: () => Promise.resolve(new Response(`not json ${TOKEN} ${SECRET}`)),
   });
   const parseResult = await unparseable.verify({
     token: TOKEN,
@@ -247,7 +260,7 @@ test('classifies malformed Siteverify bodies as unusable responses', async () =>
   ];
   for (const body of invalidBodies) {
     const verifier = createTurnstileVerifier(productionConfig(), {
-      fetch: async () => Response.json(body),
+      fetch: () => Promise.resolve(Response.json(body)),
     });
     assert.deepEqual(
       await verifier.verify({ token: TOKEN, remoteIp: CLIENT_IP }),
@@ -260,11 +273,11 @@ test('classifies malformed Siteverify bodies as unusable responses', async () =>
 test('bounds Siteverify with the configured timeout and classifies timeouts separately', async () => {
   assert.equal(TURNSTILE_TIMEOUT_MS, 5_000);
 
-  let capturedSignal: AbortSignal | undefined;
+  const captured: { signal: AbortSignal | undefined } = { signal: undefined };
   const hanging = createTurnstileVerifier(productionConfig(), {
     timeoutMs: 5,
     fetch: (_input, init) => {
-      capturedSignal = init?.signal ?? undefined;
+      captured.signal = init?.signal ?? undefined;
       return new Promise<Response>(() => undefined);
     },
   });
@@ -275,7 +288,7 @@ test('bounds Siteverify with the configured timeout and classifies timeouts sepa
       reason: 'timeout',
     },
   );
-  assert.equal(capturedSignal?.aborted, true);
+  assert.equal(captured.signal?.aborted, true);
 
   const abortAware = createTurnstileVerifier(productionConfig(), {
     timeoutMs: 5,
@@ -283,7 +296,9 @@ test('bounds Siteverify with the configured timeout and classifies timeouts sepa
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener(
           'abort',
-          () => reject(new Error(`aborted ${TOKEN} ${SECRET}`)),
+          () => {
+            reject(new Error(`aborted ${TOKEN} ${SECRET}`));
+          },
           { once: true },
         );
       }),
@@ -298,11 +313,11 @@ test('bounds Siteverify with the configured timeout and classifies timeouts sepa
 });
 
 test('fails closed without calling Siteverify when the secret is not configured', async () => {
-  let called = false;
+  const state = { called: false };
   const verifier = createTurnstileVerifier(createTestConfig(), {
-    fetch: async () => {
-      called = true;
-      return Response.json({ success: true });
+    fetch: () => {
+      state.called = true;
+      return Promise.resolve(Response.json({ success: true }));
     },
   });
   assert.deepEqual(
@@ -312,7 +327,7 @@ test('fails closed without calling Siteverify when the secret is not configured'
       reason: 'not_configured',
     },
   );
-  assert.equal(called, false);
+  assert.equal(state.called, false);
 });
 
 test('rejects an invalid production origin without exposing the secret', () => {

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import type { AppConfig } from '../config.ts';
-import { CHAIN_IDS, type ChainId, isChainId } from '../contracts/chains.ts';
+import { CHAIN_IDS, type ChainId, parseChainId } from '../contracts/chains.ts';
 import type { ApiKeyMiddleware } from '../http/api-key-middleware.ts';
 import { HttpError } from '../http/errors.ts';
 import {
@@ -29,6 +30,9 @@ export interface RefreshDeps {
   auth?: ApiKeyMiddleware;
   metering?: MeteringDeps;
 }
+
+const RunIdParamsSchema = z.looseObject({ runId: z.string().optional() });
+const UnknownObjectSchema = z.looseObject({});
 
 export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
   const meteringMiddleware = deps.metering
@@ -107,21 +111,19 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
   });
 
   app.get('/v1/refreshes/:runId', gatedHooks, async (request) => {
-    const params = request.params as { runId?: string };
-    if (!params.runId || !/^[0-9a-f-]{36}$/i.test(params.runId)) {
+    const parsedParams = RunIdParamsSchema.safeParse(request.params);
+    const runId = parsedParams.success ? parsedParams.data.runId : undefined;
+    if (!runId || !/^[0-9a-f-]{36}$/i.test(runId)) {
       throw new HttpError(404, 'NOT_FOUND', 'Run not found');
     }
-    const run = await deps.store.getRun(
-      params.runId,
-      deps.now(),
-      deps.config.staleAfterHours,
-    );
+    const run = await deps.store.getRun(runId);
     if (!run) throw new HttpError(404, 'NOT_FOUND', 'Run not found');
     return run;
   });
 
   app.get('/v1/chains', gatedHooks, async (request) => {
-    rejectUnknownQueryKeys(request.query as Record<string, unknown>, []);
+    const parsedQuery = UnknownObjectSchema.safeParse(request.query);
+    rejectUnknownQueryKeys(parsedQuery.success ? parsedQuery.data : {}, []);
     return {
       chains: await deps.store.listChains(
         deps.now(),
@@ -132,12 +134,13 @@ export function registerRefresh(app: FastifyInstance, deps: RefreshDeps): void {
 }
 
 function parseChains(body: unknown): ChainId[] {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+  const parsed = UnknownObjectSchema.safeParse(body);
+  if (!parsed.success) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid request', [
       { path: '' },
     ]);
   }
-  const record = body as Record<string, unknown>;
+  const record = parsed.data;
   const extra = Object.keys(record).find((key) => key !== 'chains');
   if (extra)
     throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid request', [
@@ -156,12 +159,13 @@ function parseChains(body: unknown): ChainId[] {
   }
   const selected: ChainId[] = [];
   for (const [index, value] of record.chains.entries()) {
-    if (typeof value !== 'string' || !isChainId(value)) {
+    const chainId = parseChainId(value);
+    if (chainId === undefined) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'unknown chain id', [
         { path: `chains.${index}` },
       ]);
     }
-    if (!selected.includes(value)) selected.push(value);
+    if (!selected.includes(chainId)) selected.push(chainId);
   }
   return selected.sort((left, right) => left.localeCompare(right));
 }

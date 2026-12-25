@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, LogController } from 'fastify';
-import type pg from 'pg';
 
+import type { CredentialWriteRedis } from './auth/credential-write-limiter.ts';
 import type { GoogleOidcClientOptions } from './auth/google-oidc.ts';
+import type { SignInRedis } from './auth/signin-limiter.ts';
 import { createMockPaymentService } from './billing/mock-payment.ts';
 import type { PaddleHttpClient } from './billing/paddle-http.ts';
 import type { PaddleReader } from './billing/paddle-reader.ts';
 import type { SubscriptionPaddleProjector } from './billing/subscription-checkout.ts';
 import type { AppConfig } from './config.ts';
 import type { CatalogStore } from './db/catalog.ts';
-import type { RedisInstance } from './db/redis.ts';
+import type { SqlPool } from './db/rows.ts';
 import { createServiceStore } from './db/service/index.ts';
 import { type PaddleStore, PgPaddleStore } from './db/service/paddle-store.ts';
 import type { ServiceStore } from './db/service/types.ts';
@@ -26,6 +27,7 @@ import {
 import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createRateLimiter, type RateLimiter } from './http/rate-limit.ts';
 import type { Logger } from './logger/types.ts';
+import type { MeteringRedis } from './metering/redis-counters.ts';
 import { openApiDocument } from './openapi.ts';
 import { PlaygroundLimiter } from './playground/limiter.ts';
 import {
@@ -46,21 +48,23 @@ import {
   type SearchTraceSink,
 } from './search/trace-types.ts';
 
-export interface PaddleAppDeps {
+interface PaddleAppDeps {
   store?: PaddleStore;
   http?: PaddleHttpClient;
   reader?: PaddleReader;
   projector?: SubscriptionPaddleProjector;
 }
 
+type AppRedis = MeteringRedis & CredentialWriteRedis & SignInRedis;
+
 interface CommonAppOptions {
   config: AppConfig;
   logger: Logger;
   readyCheck?: () => Promise<boolean>;
   serviceStore?: ServiceStore;
-  servicePool?: pg.Pool;
-  sandboxServicePool?: pg.Pool;
-  redis?: RedisInstance;
+  servicePool?: SqlPool;
+  sandboxServicePool?: SqlPool;
+  redis?: AppRedis;
   refresh?: Omit<RefreshDeps, 'config' | 'logger' | 'rateLimit' | 'now'> & {
     rateLimit?: RateLimiter;
     now?: () => Date;
@@ -92,49 +96,14 @@ declare module 'fastify' {
   }
 }
 
-export function buildApp(options: BuildAppOptions): FastifyInstance {
-  const { logger } = options;
-  const now = options.now ?? (() => new Date());
-  const meteringDeps: MeteringDeps | undefined = options.metering
-    ? {
-        ...options.metering,
-        sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
-      }
-    : undefined;
-  const rateLimit =
-    options.rateLimit ??
-    createRateLimiter({
-      searchPerMinute: options.config.searchRateLimitPerMinute,
-      refreshPerMinute: options.config.refreshRateLimitPerMinute,
-      now: () => now().getTime(),
-    });
-  const observations = new WeakMap<
+function configureAppPlugins(
+  app: FastifyInstance,
+  logger: Logger,
+  observations: WeakMap<
     object,
     { queryType: string | null; resultCount: number | null }
-  >();
-  const requireApiKey = options.servicePool
-    ? createApiKeyMiddleware(options.servicePool, logger, {
-        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
-        store: options.serviceStore,
-        now,
-      })
-    : undefined;
-  const app = Fastify({
-    bodyLimit: BODY_LIMIT_BYTES,
-    trustProxy: Boolean(options.config.auth.trustProxy),
-    requestTimeout: options.config.requestTimeoutMs,
-    logger: false,
-    logController: new LogController({ disableRequestLogging: true }),
-    genReqId: () => randomUUID(),
-    ajv: {
-      customOptions: {
-        allErrors: true,
-        coerceTypes: false,
-        removeAdditional: false,
-      },
-    },
-  });
-
+  >,
+): void {
   app.register(cookie);
   app.register(helmet, {
     contentSecurityPolicy: {
@@ -170,15 +139,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     },
   });
 
-  app.addHook('onRequest', async (request, reply) => {
+  app.addHook('onRequest', (request, reply, done) => {
     reply.header('x-request-id', request.id);
     const path = request.url.split('?')[0] ?? request.url;
     if (path === '/v1/session' || path.startsWith('/v1/auth/')) {
       reply.header('cache-control', 'no-store');
     }
+    done();
   });
 
-  app.addHook('onResponse', async (request, reply) => {
+  app.addHook('onResponse', (request, reply, done) => {
     logger.info('request', {
       requestId: request.id,
       endpoint: `${request.method} ${request.routeOptions.url ?? request.url}`,
@@ -187,6 +157,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       queryType: request.observation.queryType,
       resultCount: request.observation.resultCount,
     });
+    done();
   });
 
   app.setNotFoundHandler((request, reply) => {
@@ -210,55 +181,62 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     }
     return reply.code(mapped.statusCode).send(errorBody(mapped, request.id));
   });
+}
 
-  app.get('/openapi.json', async () => openApiDocument());
-
-  let resolvedSearchConfig: SearchConfig | undefined;
-  if (options.searchConfig) {
-    resolvedSearchConfig = { ...options.searchConfig };
-    if (options.traceSink && !resolvedSearchConfig.traceSink) {
-      resolvedSearchConfig.traceSink = options.traceSink;
-    }
-    if (
-      options.traceConfigSnapshot &&
-      !resolvedSearchConfig.traceConfigSnapshot
-    ) {
-      resolvedSearchConfig.traceConfigSnapshot = options.traceConfigSnapshot;
-    }
+function resolveSearchConfig(
+  options: BuildAppOptions,
+): SearchConfig | undefined {
+  if (!options.searchConfig) {
+    return undefined;
   }
-
-  registerReady(app, options.readyCheck ?? (async () => false));
-  if (options.catalog && resolvedSearchConfig) {
-    registerSearch(app, options.catalog, logger, {
-      rateLimit,
-      ...(requireApiKey ? { auth: requireApiKey } : {}),
-      metering: meteringDeps,
-      searchConfig: resolvedSearchConfig,
-    });
+  const resolved: SearchConfig = { ...options.searchConfig };
+  if (options.traceSink && !resolved.traceSink) {
+    resolved.traceSink = options.traceSink;
   }
+  if (options.traceConfigSnapshot && !resolved.traceConfigSnapshot) {
+    resolved.traceConfigSnapshot = options.traceConfigSnapshot;
+  }
+  return resolved;
+}
+
+function buildPlaygroundDeps(
+  options: BuildAppOptions,
+  resolvedSearchConfig: SearchConfig | undefined,
+  now: () => Date,
+) {
   const { config, catalog, redis } = options;
-  const playground =
-    config.playground.enabled && catalog && resolvedSearchConfig && redis
-      ? {
-          catalog,
-          searchConfig: resolvedSearchConfig,
-          limiter: new PlaygroundLimiter(
-            redis,
-            config.auth.authRateLimitKeySecret,
-            {
-              ...config.playground,
-              useTurnstileTestKey:
-                config.logEnv === 'development' &&
-                config.playground.turnstileSecretKey ===
-                  '1x0000000000000000000000000000000AA',
-              now: () => now().getTime(),
-            },
-          ),
-          turnstile:
-            options.turnstileVerifier ?? createTurnstileVerifier(config),
-        }
-      : undefined;
-  registerPlayground(app, config.auth, logger, playground);
+  if (
+    !config.playground.enabled ||
+    !catalog ||
+    !resolvedSearchConfig ||
+    !redis
+  ) {
+    return undefined;
+  }
+  return {
+    catalog,
+    searchConfig: resolvedSearchConfig,
+    limiter: new PlaygroundLimiter(redis, config.auth.authRateLimitKeySecret, {
+      ...config.playground,
+      useTurnstileTestKey:
+        config.logEnv === 'development' &&
+        config.playground.turnstileSecretKey ===
+          '1x0000000000000000000000000000000AA',
+      now: () => now().getTime(),
+    }),
+    turnstile: options.turnstileVerifier ?? createTurnstileVerifier(config),
+  };
+}
+
+function registerOptionalDomainRoutes(
+  app: FastifyInstance,
+  options: BuildAppOptions,
+  logger: Logger,
+  rateLimit: RateLimiter,
+  now: () => Date,
+  requireApiKey: ReturnType<typeof createApiKeyMiddleware> | undefined,
+  meteringDeps: MeteringDeps | undefined,
+): void {
   if (options.refresh) {
     registerRefresh(app, {
       config: options.config,
@@ -317,6 +295,80 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       }),
     );
   }
+}
+
+export function buildApp(options: BuildAppOptions): FastifyInstance {
+  const { logger } = options;
+  const now = options.now ?? (() => new Date());
+  const meteringDeps: MeteringDeps | undefined = options.metering
+    ? {
+        ...options.metering,
+        sandboxPaymentsEnabled: Boolean(options.config.sandboxPayments),
+      }
+    : undefined;
+  const rateLimit =
+    options.rateLimit ??
+    createRateLimiter({
+      searchPerMinute: options.config.searchRateLimitPerMinute,
+      refreshPerMinute: options.config.refreshRateLimitPerMinute,
+      now: () => now().getTime(),
+    });
+  const observations = new WeakMap<
+    object,
+    { queryType: string | null; resultCount: number | null }
+  >();
+  const requireApiKey = options.servicePool
+    ? createApiKeyMiddleware(options.servicePool, logger, {
+        lastUsedSpacerMs: options.config.lastUsedSpacerMs,
+        store: options.serviceStore,
+        now,
+      })
+    : undefined;
+  const app = Fastify({
+    bodyLimit: BODY_LIMIT_BYTES,
+    trustProxy: Boolean(options.config.auth.trustProxy),
+    requestTimeout: options.config.requestTimeoutMs,
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: () => randomUUID(),
+    ajv: {
+      customOptions: {
+        allErrors: true,
+        coerceTypes: false,
+        removeAdditional: false,
+      },
+    },
+  });
+
+  configureAppPlugins(app, logger, observations);
+
+  app.get('/openapi.json', () => Promise.resolve(openApiDocument()));
+
+  const resolvedSearchConfig = resolveSearchConfig(options);
+  registerReady(app, options.readyCheck ?? (() => Promise.resolve(false)));
+  if (options.catalog && resolvedSearchConfig) {
+    registerSearch(app, options.catalog, logger, {
+      rateLimit,
+      ...(requireApiKey ? { auth: requireApiKey } : {}),
+      metering: meteringDeps,
+      searchConfig: resolvedSearchConfig,
+    });
+  }
+  registerPlayground(
+    app,
+    options.config.auth,
+    logger,
+    buildPlaygroundDeps(options, resolvedSearchConfig, now),
+  );
+  registerOptionalDomainRoutes(
+    app,
+    options,
+    logger,
+    rateLimit,
+    now,
+    requireApiKey,
+    meteringDeps,
+  );
 
   app.get(
     '/health/live',
@@ -332,7 +384,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         },
       },
     },
-    async () => ({ status: 'ok' as const }),
+    () => Promise.resolve({ status: 'ok' as const }),
   );
 
   return app;

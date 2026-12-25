@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
   ResolvedSession,
   User,
@@ -12,6 +11,7 @@ import {
   hasRequestCookie,
 } from '../../../src/http/session-middleware.ts';
 import { createTestAuthConfig } from '../../fixtures/config.ts';
+import { runWithFastify } from '../../helpers/fastify-stub.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -44,35 +44,12 @@ const SESSION: UserSession = {
   deviceLabel: 'Windows',
 };
 
-function request(
-  headers: Record<string, string | string[] | undefined> = {},
-): FastifyRequest {
-  return { headers } as unknown as FastifyRequest;
-}
-
-function reply(): {
-  reply: FastifyReply;
-  headers: Map<string, string | string[]>;
-} {
-  const headers = new Map<string, string | string[]>();
-  const fake = {
-    getHeader(name: string) {
-      return headers.get(name.toLowerCase());
-    },
-    header(name: string, value: string | string[]) {
-      headers.set(name.toLowerCase(), value);
-      return fake;
-    },
-  } as unknown as FastifyReply;
-  return { reply: fake, headers };
-}
-
 function guardFor(resolved: ResolvedSession | null) {
   return createSessionGuard({
     config: CONFIG,
     resolver: {
-      async resolve(secret) {
-        return secret === SECRET ? resolved : null;
+      resolve(secret) {
+        return Promise.resolve(secret === SECRET ? resolved : null);
       },
     },
   });
@@ -80,41 +57,40 @@ function guardFor(resolved: ResolvedSession | null) {
 
 const RESOLVED: ResolvedSession = { user: USER, session: SESSION };
 
-test('hasRequestCookie distinguishes absent, present, and duplicate names', () => {
-  assert.equal(hasRequestCookie(request(), 'scrapy-session-local'), false);
-  assert.equal(
-    hasRequestCookie(
-      request({ cookie: `scrapy-session-local=${SECRET}` }),
-      'scrapy-session-local',
-    ),
-    true,
-  );
-  assert.equal(
-    hasRequestCookie(
-      request({ cookie: `scrapy-session-local=${SECRET}=` }),
-      'scrapy-session-local',
-    ),
-    true,
-  );
-  assert.equal(
-    hasRequestCookie(
-      request({ cookie: 'scrapy-session-locality=x' }),
-      'scrapy-session-local',
-    ),
-    false,
-  );
+test('hasRequestCookie distinguishes absent, present, and duplicate names', async () => {
+  const cases: Array<[{ [key: string]: string }, boolean]> = [
+    [{}, false],
+    [{ cookie: `scrapy-session-local=${SECRET}` }, true],
+    [{ cookie: `scrapy-session-local=${SECRET}=` }, true],
+    [{ cookie: 'scrapy-session-locality=x' }, false],
+  ];
+  for (const [headers, expected] of cases) {
+    const { result, error } = await runWithFastify({ headers }, (request) =>
+      hasRequestCookie(request, 'scrapy-session-local'),
+    );
+    assert.equal(error, undefined);
+    assert.equal(result, expected);
+  }
 });
 
 test('optional resolution populates auth for a valid cookie and stays null otherwise', async () => {
-  const valid = request({ cookie: `scrapy-session-local=${SECRET}` });
-  const validReply = reply();
-  await guardFor(RESOLVED).optional(valid, validReply.reply);
-  assert.deepEqual(valid.auth, { user: USER, session: SESSION });
-  assert.equal(validReply.headers.size, 0);
+  const valid = await runWithFastify(
+    { headers: { cookie: `scrapy-session-local=${SECRET}` } },
+    async (request, reply) => {
+      await guardFor(RESOLVED).optional(request, reply);
+      return request.auth;
+    },
+  );
+  assert.equal(valid.error, undefined);
+  assert.deepEqual(valid.result, { user: USER, session: SESSION });
+  assert.equal(valid.response.headers['set-cookie'], undefined);
 
-  const anonymous = request();
-  await guardFor(RESOLVED).optional(anonymous, reply().reply);
-  assert.equal(anonymous.auth, null);
+  const anonymous = await runWithFastify({}, async (request, reply) => {
+    await guardFor(RESOLVED).optional(request, reply);
+    return request.auth;
+  });
+  assert.equal(anonymous.error, undefined);
+  assert.equal(anonymous.result, null);
 });
 
 test('optional resolution clears a stale cookie without throwing', async () => {
@@ -123,11 +99,16 @@ test('optional resolution clears a stale cookie without throwing', async () => {
     `scrapy-session-local=${'b'.repeat(43)}`,
     `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
   ]) {
-    const stale = request({ cookie });
-    const fake = reply();
-    await guardFor(RESOLVED).optional(stale, fake.reply);
-    assert.equal(stale.auth, null);
-    const cleared = fake.headers.get('set-cookie');
+    const stale = await runWithFastify(
+      { headers: { cookie } },
+      async (request, reply) => {
+        await guardFor(RESOLVED).optional(request, reply);
+        return request.auth;
+      },
+    );
+    assert.equal(stale.error, undefined);
+    assert.equal(stale.result, null);
+    const cleared = stale.response.headers['set-cookie'];
     assert.ok(cleared, cookie);
     assert.match(String(cleared), /scrapy-session-local=;/);
   }
@@ -140,12 +121,13 @@ test('required resolution rejects missing, malformed, expired, and duplicate coo
     `scrapy-session-local=${SECRET}`,
     `scrapy-session-local=${SECRET}; scrapy-session-local=${SECRET}`,
   ]) {
-    const fake = reply();
-    await assert.rejects(
-      () =>
-        guardFor(null).required(request(cookie ? { cookie } : {}), fake.reply),
-      (error: unknown) =>
-        error instanceof Error &&
+    const res = await runWithFastify(
+      { headers: cookie ? { cookie } : {} },
+      (request, reply) => guardFor(null).required(request, reply),
+    );
+    const error = res.error;
+    assert.ok(
+      error instanceof Error &&
         'statusCode' in error &&
         error.statusCode === 401 &&
         'code' in error &&
@@ -154,10 +136,10 @@ test('required resolution rejects missing, malformed, expired, and duplicate coo
       String(cookie),
     );
     if (cookie === undefined) {
-      assert.equal(fake.headers.has('set-cookie'), false);
+      assert.equal(res.response.headers['set-cookie'], undefined);
     } else {
       assert.match(
-        String(fake.headers.get('set-cookie')),
+        String(res.response.headers['set-cookie']),
         /scrapy-session-local=;/,
       );
     }
@@ -165,27 +147,40 @@ test('required resolution rejects missing, malformed, expired, and duplicate coo
 });
 
 test('a bearer token is never accepted as a session', async () => {
-  const jwt = request({ authorization: 'Bearer header.payload.signature' });
-  await assert.rejects(() => guardFor(RESOLVED).required(jwt, reply().reply));
-  assert.equal(jwt.auth, undefined);
+  const res = await runWithFastify(
+    { headers: { authorization: 'Bearer header.payload.signature' } },
+    (request, reply) => guardFor(RESOLVED).required(request, reply),
+  );
+  assert.ok(res.error);
 });
 
-test('X-Session-Id must match the resolved session when present', () => {
-  const matching = request({ 'x-session-id': 'session-1' });
-  matching.auth = RESOLVED;
-  assert.doesNotThrow(() => assertSessionId(matching));
+test('X-Session-Id must match the resolved session when present', async () => {
+  const matching = await runWithFastify(
+    { headers: { 'x-session-id': 'session-1' } },
+    (request) => {
+      request.auth = RESOLVED;
+      assertSessionId(request);
+    },
+  );
+  assert.equal(matching.error, undefined);
 
-  const absent = request();
-  absent.auth = RESOLVED;
-  assert.doesNotThrow(() => assertSessionId(absent));
+  const absent = await runWithFastify({}, (request) => {
+    request.auth = RESOLVED;
+    assertSessionId(request);
+  });
+  assert.equal(absent.error, undefined);
 
   for (const value of ['session-2', ['session-1', 'session-2']]) {
-    const mismatch = request({ 'x-session-id': value });
-    mismatch.auth = RESOLVED;
-    assert.throws(
-      () => assertSessionId(mismatch),
-      (error: unknown) =>
-        error instanceof Error &&
+    const mismatch = await runWithFastify(
+      { headers: { 'x-session-id': value } },
+      (request) => {
+        request.auth = RESOLVED;
+        assertSessionId(request);
+      },
+    );
+    const error = mismatch.error;
+    assert.ok(
+      error instanceof Error &&
         'statusCode' in error &&
         error.statusCode === 401 &&
         'code' in error &&
@@ -194,6 +189,11 @@ test('X-Session-Id must match the resolved session when present', () => {
     );
   }
 
-  const anonymous = request({ 'x-session-id': 'session-1' });
-  assert.throws(() => assertSessionId(anonymous));
+  const anonymous = await runWithFastify(
+    { headers: { 'x-session-id': 'session-1' } },
+    (request) => {
+      assertSessionId(request);
+    },
+  );
+  assert.ok(anonymous.error);
 });

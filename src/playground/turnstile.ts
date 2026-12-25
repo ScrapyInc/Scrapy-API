@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { z } from 'zod';
+
 import type { AppConfig } from '../config.ts';
 
 export const TURNSTILE_SITEVERIFY_URL =
@@ -9,24 +11,29 @@ export const TURNSTILE_TIMEOUT_MS = 5_000;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const SiteverifyBodySchema = z.looseObject({
+  success: z.boolean(),
+  hostname: z.string().optional(),
+});
+
 export type TurnstileConfig = Pick<AppConfig, 'logEnv' | 'auth' | 'playground'>;
 
-export interface TurnstileVerificationInput {
+interface TurnstileVerificationInput {
   token: string;
   remoteIp: string;
   idempotencyKey?: string;
 }
 
-export type TurnstileRejectionReason = 'challenge_failed' | 'hostname_mismatch';
+type TurnstileRejectionReason = 'challenge_failed' | 'hostname_mismatch';
 
-export type TurnstileUnavailableReason =
+type TurnstileUnavailableReason =
   | 'not_configured'
   | 'timeout'
   | 'network'
   | 'provider_error'
   | 'unusable_response';
 
-export type TurnstileVerificationResult =
+type TurnstileVerificationResult =
   | { status: 'verified' }
   | { status: 'rejected'; reason: TurnstileRejectionReason }
   | { status: 'unavailable'; reason: TurnstileUnavailableReason };
@@ -95,23 +102,17 @@ function interpretSiteverifyBody(
   body: unknown,
   expectedHostname: string | undefined,
 ): TurnstileVerificationResult {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+  const parsed = SiteverifyBodySchema.safeParse(body);
+  if (!parsed.success) {
     return { status: 'unavailable', reason: 'unusable_response' };
   }
-  const record = body as Record<string, unknown>;
-  if (typeof record.success !== 'boolean') {
-    return { status: 'unavailable', reason: 'unusable_response' };
-  }
-  if (record.hostname !== undefined && typeof record.hostname !== 'string') {
-    return { status: 'unavailable', reason: 'unusable_response' };
-  }
-  if (!record.success) {
+  if (!parsed.data.success) {
     return { status: 'rejected', reason: 'challenge_failed' };
   }
   if (
     expectedHostname !== undefined &&
-    typeof record.hostname === 'string' &&
-    record.hostname.toLowerCase() !== expectedHostname
+    parsed.data.hostname !== undefined &&
+    parsed.data.hostname.toLowerCase() !== expectedHostname
   ) {
     return { status: 'rejected', reason: 'hostname_mismatch' };
   }

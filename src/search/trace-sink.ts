@@ -1,9 +1,9 @@
 import type { Logger } from '../logger/types.ts';
 import type { SearchTraceRecord, SearchTraceSink } from './trace-types.ts';
 
-export const DEFAULT_MAX_PENDING_WRITES = 64;
-export const DEFAULT_DRAIN_TIMEOUT_MS = 2_000;
-export const DEFAULT_BACKPRESSURE_LOG_INTERVAL_MS = 5_000;
+const DEFAULT_MAX_PENDING_WRITES = 64;
+const DEFAULT_DRAIN_TIMEOUT_MS = 2_000;
+const DEFAULT_BACKPRESSURE_LOG_INTERVAL_MS = 5_000;
 
 export interface SearchTracePool {
   query(sql: string, values?: readonly unknown[]): Promise<unknown>;
@@ -113,7 +113,7 @@ export function createPgSearchTraceSink(
       try {
         const timeout = new Promise<void>((resolve) => {
           timer = setTimeout(resolve, timeoutMs);
-          timer.unref?.();
+          timer.unref();
         });
         await Promise.race([Promise.allSettled([...inflight]), timeout]);
       } finally {

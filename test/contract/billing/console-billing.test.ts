@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
+import { z } from 'zod';
 import { buildApp } from '../../../src/app.ts';
 import { generateApiKey } from '../../../src/auth/api-keys.ts';
 import { CSRF_HEADER, csrfProof } from '../../../src/auth/csrf.ts';
@@ -8,6 +9,12 @@ import { SessionService } from '../../../src/auth/session.ts';
 import { sessionCookieName } from '../../../src/auth/session-http.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
+import {
+  must,
+  readError,
+  readJson,
+  readJsonObject,
+} from '../../helpers/assert.ts';
 import {
   cleanupBillingTestData,
   createTestApp,
@@ -17,6 +24,33 @@ import {
   readBalance,
   readTransactions,
 } from './helpers.ts';
+
+const PacksSchema = z.object({ mock_topup_enabled: z.boolean() });
+const MockTopUpSchema = z.object({ new_balance: z.number() });
+const TransactionRowSchema = z.object({
+  id: z.string(),
+  amount: z.number(),
+  amount_cents: z.number().nullable(),
+  reason: z.string(),
+  reference_id: z.string().nullable(),
+  created_at: z.string(),
+});
+const TransactionsBodySchema = z.object({
+  period: z.string(),
+  as_of: z.string(),
+  transactions: z.array(TransactionRowSchema),
+  limit: z.number(),
+  offset: z.number(),
+  total: z.number(),
+  has_more: z.boolean(),
+});
+const SummaryBodySchema = z.object({
+  period: z.string(),
+  as_of: z.string(),
+  credits_used: z.number(),
+  money_spent_cents: z.number(),
+  has_unpriced_purchases: z.boolean(),
+});
 
 const config = createTestConfig();
 const pool = createTestServicePool(config);
@@ -35,10 +69,7 @@ test('GET /v1/billing/balance requires a session', async () => {
   });
 
   assert.equal(response.statusCode, 401);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'UNAUTHORIZED',
-  );
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
 });
 
 test('GET /v1/billing/balance returns zero without creating a balance row', async () => {
@@ -61,7 +92,10 @@ test('GET /v1/billing/balance returns zero without creating a balance row', asyn
     });
 
     assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.json(), { balance: 0, updated_at: null });
+    assert.deepEqual(readJsonObject(response), {
+      balance: 0,
+      updated_at: null,
+    });
     assert.equal(await readBalance(pool, user.id), null);
   } finally {
     await cleanupBillingTestData(pool, email);
@@ -75,10 +109,7 @@ test('GET /v1/billing/transactions requires a session', async () => {
   });
 
   assert.equal(response.statusCode, 401);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'UNAUTHORIZED',
-  );
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
 });
 
 test('GET /v1/billing/transactions rejects invalid limit', async () => {
@@ -100,10 +131,7 @@ test('GET /v1/billing/transactions rejects invalid limit', async () => {
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(
-      response.json<{ error: { code: string } }>()!.error.code,
-      'INVALID_LIMIT',
-    );
+    assert.equal(readError(response).error.code, 'INVALID_LIMIT');
   } finally {
     await cleanupBillingTestData(pool, email);
   }
@@ -128,10 +156,7 @@ test('GET /v1/billing/transactions rejects limit over maximum', async () => {
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(
-      response.json<{ error: { code: string } }>()!.error.code,
-      'INVALID_LIMIT',
-    );
+    assert.equal(readError(response).error.code, 'INVALID_LIMIT');
   } finally {
     await cleanupBillingTestData(pool, email);
   }
@@ -156,10 +181,7 @@ test('GET /v1/billing/transactions rejects negative offset', async () => {
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(
-      response.json<{ error: { code: string } }>()!.error.code,
-      'INVALID_OFFSET',
-    );
+    assert.equal(readError(response).error.code, 'INVALID_OFFSET');
   } finally {
     await cleanupBillingTestData(pool, email);
   }
@@ -184,21 +206,7 @@ test('GET /v1/billing/transactions returns empty page for user with no transacti
     });
 
     assert.equal(response.statusCode, 200);
-    const body = response.json<{
-      period: string;
-      as_of: string;
-      transactions: Array<{
-        id: string;
-        amount: number;
-        reason: string;
-        reference_id: string | null;
-        created_at: string;
-      }>;
-      limit: number;
-      offset: number;
-      total: number;
-      has_more: boolean;
-    }>()!;
+    const body = readJson(response, TransactionsBodySchema);
     assert.deepEqual(body.transactions, []);
     assert.equal(body.period, '30d');
     assert.match(body.as_of, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
@@ -236,26 +244,15 @@ test('GET /v1/billing/transactions returns paginated transactions newest first',
     });
 
     assert.equal(response.statusCode, 200);
-    const body = response.json<{
-      transactions: Array<{
-        id: string;
-        amount: number;
-        reason: string;
-        reference_id: string | null;
-        created_at: string;
-      }>;
-      limit: number;
-      offset: number;
-      has_more: boolean;
-    }>()!;
+    const body = readJson(response, TransactionsBodySchema);
     assert.equal(body.transactions.length, 3);
     assert.equal(body.limit, 20);
     assert.equal(body.offset, 0);
     assert.equal(body.has_more, false);
     // Newest first: api_call (-10), then topup (50), then topup (100)
-    const tx0 = body.transactions[0]!;
-    const tx1 = body.transactions[1]!;
-    const tx2 = body.transactions[2]!;
+    const tx0 = must(body.transactions[0], 'expected tx0');
+    const tx1 = must(body.transactions[1], 'expected tx1');
+    const tx2 = must(body.transactions[2], 'expected tx2');
     assert.equal(tx0.reason, 'api_call');
     assert.equal(tx0.amount, -10);
     assert.equal(tx1.reason, 'topup');
@@ -309,25 +306,14 @@ test('GET /v1/billing/transactions respects limit and offset', async () => {
     });
 
     assert.equal(page1.statusCode, 200);
-    const body1 = page1.json<{
-      transactions: Array<{
-        id: string;
-        amount: number;
-        reason: string;
-        reference_id: string | null;
-        created_at: string;
-      }>;
-      limit: number;
-      offset: number;
-      has_more: boolean;
-    }>()!;
+    const body1 = readJson(page1, TransactionsBodySchema);
     assert.equal(body1.transactions.length, 2);
     assert.equal(body1.limit, 2);
     assert.equal(body1.offset, 0);
     assert.equal(body1.has_more, true);
     // Newest first: ref-5 (50), ref-4 (40)
-    const p1tx0 = body1.transactions[0]!;
-    const p1tx1 = body1.transactions[1]!;
+    const p1tx0 = must(body1.transactions[0], 'expected p1tx0');
+    const p1tx1 = must(body1.transactions[1], 'expected p1tx1');
     assert.equal(p1tx0.reference_id, 'ref-5');
     assert.equal(p1tx1.reference_id, 'ref-4');
 
@@ -341,25 +327,14 @@ test('GET /v1/billing/transactions respects limit and offset', async () => {
     });
 
     assert.equal(page2.statusCode, 200);
-    const body2 = page2.json<{
-      transactions: Array<{
-        id: string;
-        amount: number;
-        reason: string;
-        reference_id: string | null;
-        created_at: string;
-      }>;
-      limit: number;
-      offset: number;
-      has_more: boolean;
-    }>()!;
+    const body2 = readJson(page2, TransactionsBodySchema);
     assert.equal(body2.transactions.length, 2);
     assert.equal(body2.limit, 2);
     assert.equal(body2.offset, 2);
     assert.equal(body2.has_more, true);
     // ref-3 (30), ref-2 (20)
-    const p2tx0 = body2.transactions[0]!;
-    const p2tx1 = body2.transactions[1]!;
+    const p2tx0 = must(body2.transactions[0], 'expected p2tx0');
+    const p2tx1 = must(body2.transactions[1], 'expected p2tx1');
     assert.equal(p2tx0.reference_id, 'ref-3');
     assert.equal(p2tx1.reference_id, 'ref-2');
 
@@ -373,24 +348,13 @@ test('GET /v1/billing/transactions respects limit and offset', async () => {
     });
 
     assert.equal(page3.statusCode, 200);
-    const body3 = page3.json<{
-      transactions: Array<{
-        id: string;
-        amount: number;
-        reason: string;
-        reference_id: string | null;
-        created_at: string;
-      }>;
-      limit: number;
-      offset: number;
-      has_more: boolean;
-    }>()!;
+    const body3 = readJson(page3, TransactionsBodySchema);
     assert.equal(body3.transactions.length, 1);
     assert.equal(body3.limit, 2);
     assert.equal(body3.offset, 4);
     assert.equal(body3.has_more, false);
     // ref-1 (10)
-    const p3tx0 = body3.transactions[0]!;
+    const p3tx0 = must(body3.transactions[0], 'expected p3tx0');
     assert.equal(p3tx0.reference_id, 'ref-1');
   } finally {
     await cleanupBillingTestData(pool, email);
@@ -401,10 +365,7 @@ test('GET /v1/usage requires a session', async () => {
   const response = await app.inject({ method: 'GET', url: '/v1/usage' });
 
   assert.equal(response.statusCode, 401);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'UNAUTHORIZED',
-  );
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
 });
 
 test('GET /v1/usage returns 503 when Redis is unavailable', async () => {
@@ -426,10 +387,7 @@ test('GET /v1/usage returns 503 when Redis is unavailable', async () => {
     });
 
     assert.equal(response.statusCode, 503);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'USAGE_UNAVAILABLE',
-    );
+    assert.equal(readError(response).error.code, 'USAGE_UNAVAILABLE');
   } finally {
     await cleanupBillingTestData(pool, email);
   }
@@ -443,10 +401,7 @@ test('POST /v1/billing/credits/mock-topup requires a session', async () => {
   });
 
   assert.equal(response.statusCode, 401);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'UNAUTHORIZED',
-  );
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
 });
 
 test('POST /v1/billing/credits/mock-topup is disabled by default and matches GET /v1/billing/packs', async () => {
@@ -461,10 +416,7 @@ test('POST /v1/billing/credits/mock-topup is disabled by default and matches GET
 
     const packs = await app.inject({ method: 'GET', url: '/v1/billing/packs' });
     assert.equal(packs.statusCode, 200);
-    assert.equal(
-      packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
-      false,
-    );
+    assert.equal(readJson(packs, PacksSchema).mock_topup_enabled, false);
 
     const response = await app.inject({
       method: 'POST',
@@ -478,10 +430,7 @@ test('POST /v1/billing/credits/mock-topup is disabled by default and matches GET
     });
 
     assert.equal(response.statusCode, 403);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'MOCK_TOPUP_DISABLED',
-    );
+    assert.equal(readError(response).error.code, 'MOCK_TOPUP_DISABLED');
     assert.equal(await readBalance(pool, user.id), null);
     assert.deepEqual(await readTransactions(pool, user.id), []);
   } finally {
@@ -518,10 +467,7 @@ test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-
       url: '/v1/billing/packs',
     });
     assert.equal(packs.statusCode, 200);
-    assert.equal(
-      packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
-      true,
-    );
+    assert.equal(readJson(packs, PacksSchema).mock_topup_enabled, true);
 
     const missingCsrf = await stagingApp.inject({
       method: 'POST',
@@ -533,10 +479,7 @@ test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-
       payload: { pack_id: 'pack_10usd', reference_id: 'console-ref-1' },
     });
     assert.equal(missingCsrf.statusCode, 403);
-    assert.equal(
-      missingCsrf.json<{ error: { code: string } }>().error.code,
-      'FORBIDDEN',
-    );
+    assert.equal(readError(missingCsrf).error.code, 'FORBIDDEN');
 
     const headersA = {
       cookie: `${sessionCookieName(stagingConfig.auth)}=${sessionA.secret}`,
@@ -555,7 +498,7 @@ test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-
     });
     assert.equal(purchase.statusCode, 200);
     assert.equal(purchase.headers['cache-control'], 'no-store');
-    assert.equal(purchase.json<{ new_balance: number }>().new_balance, 10000);
+    assert.equal(readJson(purchase, MockTopUpSchema).new_balance, 10000);
 
     const replay = await stagingApp.inject({
       method: 'POST',
@@ -564,10 +507,7 @@ test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-
       payload: { pack_id: 'pack_10usd', reference_id: 'console-ref-1' },
     });
     assert.equal(replay.statusCode, 409);
-    assert.equal(
-      replay.json<{ error: { code: string } }>().error.code,
-      'DUPLICATE_TRANSACTION',
-    );
+    assert.equal(readError(replay).error.code, 'DUPLICATE_TRANSACTION');
 
     const conflict = await stagingApp.inject({
       method: 'POST',
@@ -576,10 +516,7 @@ test('POST /v1/billing/credits/mock-topup persists catalog cents, blocks double-
       payload: { pack_id: 'pack_50usd', reference_id: 'console-ref-1' },
     });
     assert.equal(conflict.statusCode, 409);
-    assert.equal(
-      conflict.json<{ error: { code: string } }>().error.code,
-      'PAYMENT_REFERENCE_CONFLICT',
-    );
+    assert.equal(readError(conflict).error.code, 'PAYMENT_REFERENCE_CONFLICT');
 
     const userBPurchase = await stagingApp.inject({
       method: 'POST',
@@ -649,10 +586,7 @@ test('live production blocks console mock top-up even when enabled while keeping
       url: '/v1/billing/packs',
     });
     assert.equal(packs.statusCode, 200);
-    assert.equal(
-      packs.json<{ mock_topup_enabled: boolean }>().mock_topup_enabled,
-      false,
-    );
+    assert.equal(readJson(packs, PacksSchema).mock_topup_enabled, false);
 
     const blockedMock = await productionApp.inject({
       method: 'POST',
@@ -665,10 +599,7 @@ test('live production blocks console mock top-up even when enabled while keeping
       payload: { pack_id: 'pack_10usd', reference_id: 'prod-blocked' },
     });
     assert.equal(blockedMock.statusCode, 403);
-    assert.equal(
-      blockedMock.json<{ error: { code: string } }>().error.code,
-      'MOCK_TOPUP_DISABLED',
-    );
+    assert.equal(readError(blockedMock).error.code, 'MOCK_TOPUP_DISABLED');
 
     const apiTopUp = await productionApp.inject({
       method: 'POST',
@@ -754,10 +685,7 @@ test('GET /v1/billing/summary requires a session', async () => {
   });
 
   assert.equal(response.statusCode, 401);
-  assert.equal(
-    response.json<{ error: { code: string } }>().error.code,
-    'UNAUTHORIZED',
-  );
+  assert.equal(readError(response).error.code, 'UNAUTHORIZED');
 });
 
 test('GET /v1/billing/summary defaults to 30d, returns zeros, and is no-store', async () => {
@@ -781,7 +709,7 @@ test('GET /v1/billing/summary defaults to 30d, returns zeros, and is no-store', 
 
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['cache-control'], 'no-store');
-    const body = response.json<SummaryBody>();
+    const body = readJson(response, SummaryBodySchema);
     assert.deepEqual(Object.keys(body).sort(), [
       'as_of',
       'credits_used',
@@ -826,11 +754,7 @@ test('GET /v1/billing/summary rejects invalid periods with the standard 400 erro
       });
 
       assert.equal(response.statusCode, 400, query);
-      assert.equal(
-        response.json<{ error: { code: string } }>().error.code,
-        'INVALID_PERIOD',
-        query,
-      );
+      assert.equal(readError(response).error.code, 'INVALID_PERIOD', query);
     }
   } finally {
     await cleanupBillingTestData(pool, email);
@@ -889,7 +813,7 @@ test('GET /v1/billing/summary totals each fixed UTC window and ignores other acc
         headers,
       });
       assert.equal(response.statusCode, 200, query);
-      return response.json<SummaryBody>();
+      return readJson(response, SummaryBodySchema);
     };
 
     assert.deepEqual(await read(''), {
@@ -914,7 +838,10 @@ test('GET /v1/billing/summary totals each fixed UTC window and ignores other acc
       has_unpriced_purchases: false,
     });
 
-    const expectedYtd = await pool.query(
+    const expectedYtd = await pool.query<{
+      credits_used: string | number;
+      cents: string | number;
+    }>(
       `SELECT
          COALESCE(SUM(-amount) FILTER (WHERE reason = 'api_call'), 0) AS credits_used,
          COALESCE(SUM(amount_cents) FILTER (WHERE reason IN ('topup', 'mock_topup', 'x402_topup')), 0) AS cents
@@ -922,10 +849,11 @@ test('GET /v1/billing/summary totals each fixed UTC window and ignores other acc
        WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
       [user.id, yearStart, now],
     );
+    const ytdRow = must(expectedYtd.rows[0], 'expected ytd summary row');
     const ytd = await read('?period=ytd');
     assert.equal(ytd.period, 'ytd');
-    assert.equal(ytd.credits_used, Number(expectedYtd.rows[0].credits_used));
-    assert.equal(ytd.money_spent_cents, Number(expectedYtd.rows[0].cents));
+    assert.equal(ytd.credits_used, Number(ytdRow.credits_used));
+    assert.equal(ytd.money_spent_cents, Number(ytdRow.cents));
   } finally {
     await fixedApp.close();
     await cleanupBillingTestData(pool, email);
@@ -982,7 +910,7 @@ test('GET /v1/billing/summary flags unpriced purchases without adding money', as
       url: '/v1/billing/summary',
       headers,
     });
-    assert.deepEqual(thirtyDays.json<SummaryBody>(), {
+    assert.deepEqual(readJson(thirtyDays, SummaryBodySchema), {
       period: '30d',
       as_of: now.toISOString(),
       credits_used: 5,
@@ -999,11 +927,9 @@ test('GET /v1/billing/summary flags unpriced purchases without adding money', as
       url: '/v1/billing/summary',
       headers,
     });
-    assert.equal(
-      afterPricing.json<SummaryBody>().has_unpriced_purchases,
-      false,
-    );
-    assert.equal(afterPricing.json<SummaryBody>().money_spent_cents, 1001);
+    const afterPricingBody = readJson(afterPricing, SummaryBodySchema);
+    assert.equal(afterPricingBody.has_unpriced_purchases, false);
+    assert.equal(afterPricingBody.money_spent_cents, 1001);
   } finally {
     await fixedApp.close();
     await cleanupBillingTestData(pool, email);
@@ -1068,7 +994,7 @@ test('GET /v1/billing/transactions shares the summary window, echoes as_of, and 
       });
       assert.equal(response.statusCode, 200, query);
       assert.equal(response.headers['cache-control'], 'no-store', query);
-      return response.json<TransactionsBody>();
+      return readJson(response, TransactionsBodySchema);
     };
 
     const thirtyDays = await read('');
@@ -1198,7 +1124,7 @@ test('GET /v1/billing/transactions orders ties by id and keeps the total past th
         headers,
       });
       assert.equal(response.statusCode, 200);
-      return response.json<TransactionsBody>();
+      return readJson(response, TransactionsBodySchema);
     };
 
     const expectedOrder = [
@@ -1276,11 +1202,7 @@ test('GET /v1/billing/transactions rejects invalid window and paging inputs with
         headers,
       });
       assert.equal(response.statusCode, 400, query);
-      assert.equal(
-        response.json<{ error: { code: string } }>().error.code,
-        code,
-        query,
-      );
+      assert.equal(readError(response).error.code, code, query);
     }
   } finally {
     await fixedApp.close();

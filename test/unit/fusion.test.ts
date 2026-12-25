@@ -6,6 +6,7 @@ import {
   fuseRankedLists,
   selectRerankRows,
 } from '../../src/search/fusion.ts';
+import { must } from '../helpers/assert.ts';
 
 function candidate(
   rowId: string,
@@ -41,10 +42,12 @@ test('fusion keeps the best position per list and retains distinct source rows',
     60,
   );
   assert.equal(result.length, 2);
-  assert.equal(result[0]?.score, 2 / 61);
-  assert.deepEqual(result[0]?.rows, [catalog, live]);
-  assert.equal(result[1]?.score, 1 / 63 + 1 / 62);
-  assert.deepEqual(result[1]?.rows, [otherChain]);
+  const group0 = must(result[0], 'group 0');
+  const group1 = must(result[1], 'group 1');
+  assert.equal(group0.score, 2 / 61);
+  assert.deepEqual(group0.rows, [catalog, live]);
+  assert.equal(group1.score, 1 / 63 + 1 / 62);
+  assert.deepEqual(group1.rows, [otherChain]);
 });
 
 test('fusion uses exact chain and retailer SKU even when product metadata matches', () => {

@@ -12,8 +12,22 @@ const ROLLING_DAY_COUNTS: Readonly<
   '60d': 60,
   '90d': 90,
 };
-const ISO_UTC_TIMESTAMP_PATTERN =
-  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/;
+const ISO_UTC_BASE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+const ISO_FRACTION_PATTERN = /^\d{1,3}$/;
+
+function splitIsoUtcTimestamp(
+  value: string,
+): { base: string; fraction: string } | null {
+  if (!value.endsWith('Z') || value.length < 20) return null;
+  const base = value.slice(0, 19);
+  if (!ISO_UTC_BASE_PATTERN.test(base)) return null;
+  const rest = value.slice(19, -1);
+  if (rest === '') return { base, fraction: '' };
+  if (!rest.startsWith('.')) return null;
+  const fraction = rest.slice(1);
+  if (!ISO_FRACTION_PATTERN.test(fraction)) return null;
+  return { base, fraction };
+}
 
 export interface BillingWindowQuery {
   period?: unknown;
@@ -43,7 +57,10 @@ export function parseBillingWindow(
 
 function parseBillingPeriod(value: unknown): BillingPeriod {
   if (value === undefined) return DEFAULT_BILLING_PERIOD;
-  if (typeof value === 'string' && isBillingPeriod(value)) return value;
+  if (typeof value === 'string') {
+    const matched = BILLING_PERIODS.find((period) => period === value);
+    if (matched !== undefined) return matched;
+  }
   throw new HttpError(
     400,
     'INVALID_PERIOD',
@@ -52,22 +69,14 @@ function parseBillingPeriod(value: unknown): BillingPeriod {
   );
 }
 
-function isBillingPeriod(value: string): value is BillingPeriod {
-  return BILLING_PERIODS.some((period) => period === value);
-}
-
 function parseAsOf(value: unknown, now: Date): Date {
   if (value === undefined) return new Date(now.getTime());
   if (typeof value !== 'string') throw invalidAsOf();
 
-  const match = ISO_UTC_TIMESTAMP_PATTERN.exec(value);
-  if (!match) throw invalidAsOf();
+  const parts = splitIsoUtcTimestamp(value);
+  if (parts === null) throw invalidAsOf();
 
-  const base = match[1];
-  const fraction = match[2] ?? '';
-  if (base === undefined) throw invalidAsOf();
-
-  const canonical = `${base}.${fraction.padEnd(3, '0')}Z`;
+  const canonical = `${parts.base}.${parts.fraction.padEnd(3, '0')}Z`;
   const asOf = new Date(canonical);
   if (Number.isNaN(asOf.getTime()) || asOf.toISOString() !== canonical) {
     throw invalidAsOf();

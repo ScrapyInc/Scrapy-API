@@ -16,6 +16,7 @@ import { PgServiceStore } from '../../src/db/service/store.ts';
 import type { SignupPasswordInput } from '../../src/db/service/types.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -116,7 +117,6 @@ test('signup creates the user and password session and consumes the context', as
     signupInput(email, context.digest),
   );
   assert.equal(result.outcome, 'created');
-  if (result.outcome !== 'created') return;
 
   assert.equal(result.user.email, email);
   assert.equal(result.user.passwordHash, HASH);
@@ -140,7 +140,8 @@ test('signup creates the user and password session and consumes the context', as
     'SELECT sign_in_method FROM user_sessions WHERE id = $1',
     [result.session.id],
   );
-  assert.equal(storedSession.rows[0]!.sign_in_method, 'password');
+  const stored = must(storedSession.rows[0], 'expected stored session');
+  assert.equal(stored.sign_in_method, 'password');
 });
 
 test('a duplicate email rolls back without consuming the context or adding a session', async () => {
@@ -190,9 +191,7 @@ test('concurrent signup with one context has exactly one winner', async () => {
   assert.ok(
     results.every(
       (result) =>
-        result.outcome === 'created' ||
-        result.outcome === 'context_changed' ||
-        result.outcome === 'email_conflict',
+        result.outcome === 'created' || result.outcome === 'context_changed',
     ),
   );
 

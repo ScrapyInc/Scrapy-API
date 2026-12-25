@@ -1,9 +1,50 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import type { SqlClient, SqlPool } from '../../../../src/db/rows.ts';
 import { PgServiceStore } from '../../../../src/db/service/store.ts';
 import { HttpError } from '../../../../src/http/errors.ts';
 import type { Logger } from '../../../../src/logger/types.ts';
+import { must } from '../../../helpers/assert.ts';
+
+function reqStr(value: unknown): string {
+  if (typeof value !== 'string') {
+    assert.fail(`Expected string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqNullableStr(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    assert.fail(`Expected string, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqKeyType(value: unknown): 'live' | 'test' {
+  if (value === 'live' || value === 'test') return value;
+  assert.fail(`Unexpected key type: ${String(value)}`);
+}
+
+function reqReason(value: unknown): 'topup' | 'x402_topup' | 'api_call' {
+  if (value === 'topup' || value === 'x402_topup' || value === 'api_call') {
+    return value;
+  }
+  assert.fail(`Unexpected reason: ${String(value)}`);
+}
+
+function reqNum(value: unknown): number {
+  if (typeof value !== 'number') {
+    assert.fail(`Expected number, got ${typeof value}`);
+  }
+  return value;
+}
+
+function reqDateOrNull(value: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+  assert.ok(value instanceof Date);
+  return value;
+}
 
 function createMockLogger(): Logger {
   return {
@@ -159,343 +200,265 @@ function createMockPool() {
     };
   }
 
-  const mockClient = {
-    users,
-    apiKeys,
-    apiKeysByKeyId,
-    tiers,
-    creditBalances,
-    creditTransactions,
+  function handleApiKeyMutation(
+    normalizedSql: string,
+    params: readonly unknown[],
+  ) {
+    if (normalizedSql.includes('insert into api_keys')) {
+      const id = crypto.randomUUID();
+      const now = new Date();
+      const apiKey: MockApiKey = {
+        id,
+        userId: reqStr(params[0]),
+        keyId: reqStr(params[1]),
+        keyType: reqKeyType(params[2]),
+        keyLast4: reqStr(params[3]),
+        keyHash: reqStr(params[4]),
+        isActive: true,
+        revokedAt: null,
+        expiresAt: reqDateOrNull(params[5]),
+        createdAt: now,
+        label: reqNullableStr(params[6]),
+        description: reqNullableStr(params[7]),
+        allowedIps: null,
+        allowedOrigins: null,
+        restrictionMode: 'none',
+      };
+      apiKeys.set(id, apiKey);
+      apiKeysByKeyId.set(apiKey.keyId, apiKey);
+      return Promise.resolve({ rows: [toDbApiKey(apiKey)], rowCount: 1 });
+    }
+    if (
+      normalizedSql.includes('update api_keys set is_active = false') &&
+      normalizedSql.includes('revoked_at = now()')
+    ) {
+      const apiKey = apiKeysByKeyId.get(reqStr(params[0]));
+      if (apiKey) {
+        apiKey.isActive = false;
+        apiKey.revokedAt = new Date();
+      }
+      return Promise.resolve({ rows: [], rowCount: apiKey ? 1 : 0 });
+    }
+    if (
+      normalizedSql.startsWith('update api_keys set ') &&
+      normalizedSql.includes('where id = $1 and user_id = $2')
+    ) {
+      const apiKey = apiKeys.get(reqStr(params[0]));
+      if (!apiKey || apiKey.userId !== params[1]) {
+        return Promise.resolve({ rows: [], rowCount: 0 });
+      }
+      applyApiKeyMetadataUpdate(apiKey, normalizedSql, params);
+      return Promise.resolve({ rows: [toDbApiKey(apiKey)], rowCount: 1 });
+    }
+    return null;
+  }
+
+  function applyApiKeyMetadataUpdate(
+    apiKey: MockApiKey,
+    normalizedSql: string,
+    params: readonly unknown[],
+  ) {
+    const setClauseMatch = /^update api_keys set (.+?) where /.exec(
+      normalizedSql,
+    );
+    if (!setClauseMatch) return;
+    const assignments = must(setClauseMatch[1], 'set clause')
+      .split(',')
+      .map((part) => part.trim());
+    for (const assignment of assignments) {
+      const match = /^(label|description) = \$(\d+)$/.exec(assignment);
+      if (!match) continue;
+      const value = reqNullableStr(params[Number(match[2]) - 1]);
+      if (match[1] === 'label') {
+        apiKey.label = value;
+      } else {
+        apiKey.description = value;
+      }
+    }
+  }
+
+  function handleCreditMutation(
+    normalizedSql: string,
+    params: readonly unknown[],
+  ) {
+    if (normalizedSql.includes('insert into credit_transactions')) {
+      const userId = reqStr(params[0]);
+      transactionIdCounter++;
+      const isApiCall = normalizedSql.includes("'api_call'");
+      const transaction: MockCreditTransaction = {
+        id: `txn-${transactionIdCounter}`,
+        userId,
+        amount: isApiCall ? Number(params[1] ?? 0) : reqNum(params[1]),
+        reason: isApiCall ? 'api_call' : reqReason(params[2]),
+        referenceId: reqNullableStr(isApiCall ? params[2] : params[3]),
+        apiKeyId: isApiCall ? reqNullableStr(params[3]) : null,
+        createdAt: new Date(),
+      };
+      const existing = creditTransactions.get(userId) ?? [];
+      existing.unshift(transaction);
+      creditTransactions.set(userId, existing);
+      return Promise.resolve({
+        rows: [toDbCreditTransaction(transaction)],
+        rowCount: 1,
+      });
+    }
+    if (
+      normalizedSql.includes(
+        'update credit_balances set balance = balance - $2',
+      )
+    ) {
+      const userId = reqStr(params[0]);
+      const balance =
+        (creditBalances.get(userId)?.balance ?? 0) - Number(params[1] ?? 0);
+      const now = new Date();
+      creditBalances.set(userId, { userId, balance, updatedAt: now });
+      return Promise.resolve({
+        rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
+        rowCount: 1,
+      });
+    }
+    if (
+      normalizedSql.includes('insert into credit_balances') ||
+      normalizedSql.includes('on conflict (user_id) do update')
+    ) {
+      const userId = reqStr(params[0]);
+      const balance =
+        (creditBalances.get(userId)?.balance ?? 0) + Number(params[1] ?? 0);
+      const now = new Date();
+      creditBalances.set(userId, { userId, balance, updatedAt: now });
+      return Promise.resolve({
+        rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
+        rowCount: 1,
+      });
+    }
+    return null;
+  }
+
+  function rowResult(row: { [column: string]: unknown } | undefined) {
+    return Promise.resolve({
+      rows: row ? [row] : [],
+      rowCount: row ? 1 : 0,
+    });
+  }
+
+  function selectApiKeys(normalizedSql: string, params: readonly unknown[]) {
+    if (normalizedSql.includes('where key_id =')) {
+      const apiKey = apiKeysByKeyId.get(reqStr(params[0]));
+      return rowResult(apiKey ? toDbApiKey(apiKey) : undefined);
+    }
+    const userId = reqStr(params[0]);
+    const results = [...apiKeys.values()]
+      .filter((key) => key.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return Promise.resolve({
+      rows: results.map(toDbApiKey),
+      rowCount: results.length,
+    });
+  }
+
+  function selectTransactions(
+    normalizedSql: string,
+    params: readonly unknown[],
+  ) {
+    if (normalizedSql.includes("reason = 'api_call'")) {
+      const match = (creditTransactions.get(reqStr(params[0])) ?? []).find(
+        (transaction) =>
+          transaction.reason === 'api_call' &&
+          transaction.referenceId === params[1],
+      );
+      return rowResult(match ? toDbCreditTransaction(match) : undefined);
+    }
+    const limit = typeof params[1] === 'number' ? params[1] : 10;
+    const rows = (creditTransactions.get(reqStr(params[0])) ?? [])
+      .slice(0, limit)
+      .map(toDbCreditTransaction);
+    return Promise.resolve({ rows, rowCount: rows.length });
+  }
+
+  function handleSelect(normalizedSql: string, params: readonly unknown[]) {
+    if (normalizedSql.includes('from users')) {
+      const user = normalizedSql.includes('where email =')
+        ? [...users.values()].find((u) => u.email === params[0])
+        : users.get(reqStr(params[0]));
+      return rowResult(user ? toDbUser(user) : undefined);
+    }
+    if (normalizedSql.includes('from api_keys')) {
+      return selectApiKeys(normalizedSql, params);
+    }
+    if (normalizedSql.includes('from tiers')) {
+      const tier = tiers.get(reqStr(params[0]));
+      return rowResult(tier ? toDbTier(tier) : undefined);
+    }
+    if (normalizedSql.includes('from credit_balances')) {
+      const balance = creditBalances.get(reqStr(params[0]));
+      return rowResult(balance ? toDbCreditBalance(balance) : undefined);
+    }
+    if (normalizedSql.includes('from credit_transactions')) {
+      return selectTransactions(normalizedSql, params);
+    }
+    return Promise.resolve({ rows: [], rowCount: 0 });
+  }
+
+  function handleTxOrUser(normalizedSql: string, params: readonly unknown[]) {
+    if (
+      normalizedSql === 'begin isolation level repeatable read' ||
+      normalizedSql === 'begin'
+    ) {
+      mockClient.inTransaction = true;
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    if (normalizedSql === 'commit' || normalizedSql === 'rollback') {
+      mockClient.inTransaction = false;
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    if (normalizedSql.includes('insert into users')) {
+      const id = crypto.randomUUID();
+      const now = new Date();
+      const user: MockUser = {
+        id,
+        email: reqStr(params[0]),
+        passwordHash: reqNullableStr(params[1]),
+        securityVersion: 0,
+        googleLinkRevision: 0,
+        fullName: null,
+        avatarUrl: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      users.set(id, user);
+      return Promise.resolve({ rows: [toDbUser(user)], rowCount: 1 });
+    }
+    return null;
+  }
+
+  const mockClient: SqlClient & { inTransaction: boolean } = {
     inTransaction: false,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    query(sql: string, params?: any[]) {
+    query(sql: string, params: readonly unknown[] = []) {
       const normalizedSql = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-
-      // Handle transaction queries
-      if (
-        normalizedSql === 'begin isolation level repeatable read' ||
-        normalizedSql === 'begin'
-      ) {
-        this.inTransaction = true;
-        return Promise.resolve({ rows: [] });
+      const txResult = handleTxOrUser(normalizedSql, params);
+      if (txResult) return txResult;
+      const keyResult = handleApiKeyMutation(normalizedSql, params);
+      if (keyResult) return keyResult;
+      const creditResult = handleCreditMutation(normalizedSql, params);
+      if (creditResult) return creditResult;
+      if (normalizedSql.includes('select')) {
+        return handleSelect(normalizedSql, params);
       }
-      if (normalizedSql === 'commit') {
-        this.inTransaction = false;
-        return Promise.resolve({ rows: [] });
-      }
-      if (normalizedSql === 'rollback') {
-        this.inTransaction = false;
-        return Promise.resolve({ rows: [] });
-      }
-
-      // INSERT user
-      if (normalizedSql.includes('insert into users')) {
-        const email = params?.[0];
-        const passwordHash = params?.[1];
-        const id = crypto.randomUUID();
-        const now = new Date();
-        const user: MockUser = {
-          id,
-          email,
-          passwordHash,
-          securityVersion: 0,
-          googleLinkRevision: 0,
-          fullName: null,
-          avatarUrl: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        users.set(id, user);
-        return { rows: [toDbUser(user)] };
-      }
-
-      // INSERT api_key
-      if (normalizedSql.includes('insert into api_keys')) {
-        const userId = params?.[0];
-        const keyId = params?.[1];
-        const keyType = params?.[2];
-        const keyLast4 = params?.[3];
-        const keyHash = params?.[4];
-        const expiresAt = params?.[5];
-        const label = params?.[6];
-        const description = params?.[7];
-        const id = crypto.randomUUID();
-        const now = new Date();
-        const apiKey: MockApiKey = {
-          id,
-          userId,
-          keyId,
-          keyType,
-          keyLast4,
-          keyHash,
-          isActive: true,
-          revokedAt: null,
-          expiresAt,
-          createdAt: now,
-          label,
-          description,
-          allowedIps: null,
-          allowedOrigins: null,
-          restrictionMode: 'none',
-        };
-        apiKeys.set(id, apiKey);
-        apiKeysByKeyId.set(keyId, apiKey);
-        return { rows: [toDbApiKey(apiKey)] };
-      }
-
-      // UPDATE api_keys SET is_active = false, revoked_at = now()
-      if (
-        normalizedSql.includes('update api_keys set is_active = false') &&
-        normalizedSql.includes('revoked_at = now()')
-      ) {
-        const keyId = params?.[0];
-        const apiKey = apiKeysByKeyId.get(keyId);
-        if (apiKey) {
-          apiKey.isActive = false;
-          apiKey.revokedAt = new Date();
-        }
-        return { rows: [] };
-      }
-
-      // UPDATE api_keys SET label/description WHERE id = $1 AND user_id = $2
-      if (
-        normalizedSql.startsWith('update api_keys set ') &&
-        normalizedSql.includes('where id = $1 and user_id = $2')
-      ) {
-        const id = params?.[0];
-        const userId = params?.[1];
-        const apiKey = apiKeys.get(id);
-        if (!apiKey || apiKey.userId !== userId) {
-          return { rows: [] };
-        }
-        const setClauseMatch = /^update api_keys set (.+?) where /.exec(
-          normalizedSql,
-        );
-        if (setClauseMatch) {
-          const assignments = setClauseMatch[1]!
-            .split(',')
-            .map((part) => part.trim());
-          for (const assignment of assignments) {
-            const match = /^(label|description) = \$(\d+)$/.exec(assignment);
-            if (!match) continue;
-            const field = match[1];
-            const index = Number(match[2]) - 1;
-            const value = (params?.[index] ?? null) as string | null;
-            if (field === 'label') {
-              apiKey.label = value;
-            } else {
-              apiKey.description = value;
-            }
-          }
-        }
-        return { rows: [toDbApiKey(apiKey)] };
-      }
-
-      // Metered ledger entries use a literal reason.
-      if (
-        normalizedSql.includes('insert into credit_transactions') &&
-        normalizedSql.includes("'api_call'")
-      ) {
-        const userId = params?.[0];
-        const amount = Number(params?.[1] ?? 0);
-        const referenceId = params?.[2] ?? null;
-        transactionIdCounter++;
-        const transaction: MockCreditTransaction = {
-          id: `txn-${transactionIdCounter}`,
-          userId,
-          amount,
-          reason: 'api_call',
-          referenceId,
-          apiKeyId: params?.[3],
-          createdAt: new Date(),
-        };
-        const existing = creditTransactions.get(userId) ?? [];
-        existing.unshift(transaction);
-        creditTransactions.set(userId, existing);
-        return { rows: [toDbCreditTransaction(transaction)] };
-      }
-
-      // INSERT credit_transactions
-      if (normalizedSql.includes('insert into credit_transactions')) {
-        const userId = params?.[0];
-        const amount = params?.[1];
-        const reason = params?.[2];
-        const referenceId = params?.[3];
-        transactionIdCounter++;
-        const id = `txn-${transactionIdCounter}`;
-        const now = new Date();
-        const transaction: MockCreditTransaction = {
-          id,
-          userId,
-          amount,
-          reason,
-          referenceId,
-          apiKeyId: null,
-          createdAt: now,
-        };
-        const existing = creditTransactions.get(userId) ?? [];
-        existing.unshift(transaction);
-        creditTransactions.set(userId, existing);
-        return { rows: [toDbCreditTransaction(transaction)] };
-      }
-
-      // Metered deductions subtract rather than add.
-      if (
-        normalizedSql.includes(
-          'update credit_balances set balance = balance - $2',
-        )
-      ) {
-        const userId = params?.[0];
-        const amount = Number(params?.[1] ?? 0);
-        const existing = creditBalances.get(userId);
-        const balance = (existing?.balance ?? 0) - amount;
-        const now = new Date();
-        creditBalances.set(userId, { userId, balance, updatedAt: now });
-        return {
-          rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
-        };
-      }
-
-      // INSERT/UPDATE credit_balances
-      if (
-        normalizedSql.includes('insert into credit_balances') ||
-        normalizedSql.includes('on conflict (user_id) do update')
-      ) {
-        const userId = params?.[0];
-        const amount = Number(params?.[1] ?? 0);
-        const existing = creditBalances.get(userId);
-        const balance = (existing?.balance ?? 0) + amount;
-        const now = new Date();
-        creditBalances.set(userId, {
-          userId,
-          balance,
-          updatedAt: now,
-        });
-        return {
-          rows: [toDbCreditBalance({ userId, balance, updatedAt: now })],
-        };
-      }
-
-      // SELECT queries for withSnapshot
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from users') &&
-        normalizedSql.includes('where email =')
-      ) {
-        const email = params?.[0];
-        for (const user of users.values()) {
-          if (user.email === email) {
-            return { rows: [toDbUser(user)] };
-          }
-        }
-        return { rows: [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from users') &&
-        normalizedSql.includes('where id =')
-      ) {
-        const id = params?.[0];
-        const user = users.get(id);
-        return { rows: user ? [toDbUser(user)] : [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from api_keys') &&
-        normalizedSql.includes('where key_id =')
-      ) {
-        const keyId = params?.[0];
-        const apiKey = apiKeysByKeyId.get(keyId);
-        return { rows: apiKey ? [toDbApiKey(apiKey)] : [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from api_keys') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const results: MockApiKey[] = [];
-        for (const key of apiKeys.values()) {
-          if (key.userId === userId) {
-            results.push(key);
-          }
-        }
-        results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-        return { rows: results.map(toDbApiKey) };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from tiers') &&
-        normalizedSql.includes('where id =')
-      ) {
-        const id = params?.[0];
-        const tier = tiers.get(id);
-        return { rows: tier ? [toDbTier(tier)] : [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from credit_balances') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const balance = creditBalances.get(userId);
-        return { rows: balance ? [toDbCreditBalance(balance)] : [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from credit_transactions') &&
-        normalizedSql.includes("reason = 'api_call'") &&
-        normalizedSql.includes('reference_id = $2')
-      ) {
-        const userId = params?.[0];
-        const referenceId = params?.[1];
-        const match = (creditTransactions.get(userId) ?? []).find(
-          (transaction) =>
-            transaction.reason === 'api_call' &&
-            transaction.referenceId === referenceId,
-        );
-        return { rows: match ? [toDbCreditTransaction(match)] : [] };
-      }
-
-      if (
-        normalizedSql.includes('select') &&
-        normalizedSql.includes('from credit_transactions') &&
-        normalizedSql.includes('where user_id =')
-      ) {
-        const userId = params?.[0];
-        const limit = params?.[1] ?? 10;
-        const transactions = creditTransactions.get(userId) ?? [];
-        return {
-          rows: transactions.slice(0, limit).map(toDbCreditTransaction),
-        };
-      }
-
-      return { rows: [] };
+      return Promise.resolve({ rows: [], rowCount: 0 });
     },
     release: () => undefined,
   };
 
-  return {
-    connect: async () => mockClient,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    query: async (sql: string, params?: any[]) => mockClient.query(sql, params),
-    end: () => Promise.resolve(),
-    on: () => undefined,
+  const pool: SqlPool = {
+    connect: () => Promise.resolve(mockClient),
+    query: (sql, params) => mockClient.query(sql, params),
   };
+  return pool;
 }
 
 test('PgServiceStore.createUser creates user with password hash', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
@@ -509,10 +472,7 @@ test('PgServiceStore.createUser creates user with password hash', async () => {
 
 test('PgServiceStore.createUser accepts a password-less Google account', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('google@example.com', null);
 
@@ -521,10 +481,7 @@ test('PgServiceStore.createUser accepts a password-less Google account', async (
 
 test('PgServiceStore.createUser gives new users the free tier', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser(
     'tier-test@example.com',
@@ -532,7 +489,7 @@ test('PgServiceStore.createUser gives new users the free tier', async () => {
   );
 
   assert.equal(user.tierId, 'free');
-  const found = await store.withSnapshot(async (reader) =>
+  const found = await store.withSnapshot((reader) =>
     reader.findUserById(user.id),
   );
   assert.equal(found?.tierId, 'free');
@@ -540,10 +497,7 @@ test('PgServiceStore.createUser gives new users the free tier', async () => {
 
 test('PgServiceStore.createUser creates unique users', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user1 = await store.createUser('user1@example.com', 'hash1');
   const user2 = await store.createUser('user2@example.com', 'hash2');
@@ -553,28 +507,22 @@ test('PgServiceStore.createUser creates unique users', async () => {
 
 test('PgServiceStore.withSnapshot provides reader access', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
-  const found = await store.withSnapshot(async (reader) =>
+  const found = await store.withSnapshot((reader) =>
     reader.findUserById(user.id),
   );
 
   assert.ok(found);
-  assert.equal(found?.id, user.id);
-  assert.equal(found?.email, 'test@example.com');
+  assert.equal(found.id, user.id);
+  assert.equal(found.email, 'test@example.com');
 });
 
 test('PgServiceStore.createApiKey creates API key with all fields', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
   const apiKey = await store.createApiKey(
@@ -601,10 +549,7 @@ test('PgServiceStore.createApiKey creates API key with all fields', async () => 
 
 test('PgServiceStore.createApiKey stores and returns label and description', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser(
     'metadata@example.com',
@@ -629,10 +574,7 @@ test('PgServiceStore.createApiKey stores and returns label and description', asy
 
 test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enforces ownership', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const owner = await store.createUser(
     'owner-meta@example.com',
@@ -715,19 +657,19 @@ test('PgServiceStore.updateOwnedApiKeyMetadata updates supplied fields and enfor
     { outcome: 'not_found' },
   );
 
-  const persisted = await store.withSnapshot(async (reader) =>
-    reader.findApiKeyByKeyId('patchkey123'),
+  const persisted = must(
+    await store.withSnapshot((reader) =>
+      reader.findApiKeyByKeyId('patchkey123'),
+    ),
+    'expected persisted api key',
   );
-  assert.equal(persisted?.label, null);
-  assert.equal(persisted?.description, 'Updated notes');
+  assert.equal(persisted.label, null);
+  assert.equal(persisted.description, 'Updated notes');
 });
 
 test('PgServiceStore.revokeApiKey marks key as revoked', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
   const apiKey = await store.createApiKey(
@@ -744,20 +686,17 @@ test('PgServiceStore.revokeApiKey marks key as revoked', async () => {
 
   await store.revokeApiKey('revoke-key');
 
-  const revoked = await store.withSnapshot(async (reader) =>
+  const revoked = await store.withSnapshot((reader) =>
     reader.findApiKeyByKeyId('revoke-key'),
   );
   assert.ok(revoked);
-  assert.equal(revoked?.isActive, false);
-  assert.ok(revoked?.revokedAt);
+  assert.equal(revoked.isActive, false);
+  assert.ok(revoked.revokedAt);
 });
 
 test('PgServiceStore.createCreditTransaction creates transaction record', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
   const txn = await store.createCreditTransaction(
@@ -777,34 +716,29 @@ test('PgServiceStore.createCreditTransaction creates transaction record', async 
 
 test('PgServiceStore.updateCreditBalance updates balance correctly', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
   // Initial balance should be 0
-  let balance = await store.withSnapshot(async (reader) =>
+  let balance = await store.withSnapshot((reader) =>
     reader.findCreditBalanceByUserId(user.id),
   );
-  assert.ok(balance === null || balance?.balance === 0);
+  assert.ok(balance === null || balance.balance === 0);
 
-  // Add credits
   await store.createCreditTransaction(user.id, 1000, 'topup', 'payment-123');
   await store.updateCreditBalance(user.id, 1000);
 
-  balance = await store.withSnapshot(async (reader) =>
+  balance = await store.withSnapshot((reader) =>
     reader.findCreditBalanceByUserId(user.id),
   );
   assert.ok(balance);
   assert.equal(balance.balance, 1000);
 
-  // Deduct credits
   await store.createCreditTransaction(user.id, -1, 'api_call', 'key-id');
   await store.updateCreditBalance(user.id, -1);
 
-  balance = await store.withSnapshot(async (reader) =>
+  balance = await store.withSnapshot((reader) =>
     reader.findCreditBalanceByUserId(user.id),
   );
   assert.ok(balance);
@@ -813,10 +747,7 @@ test('PgServiceStore.updateCreditBalance updates balance correctly', async () =>
 
 test('PgServiceStore.deductCreditsWithLedger charges once per request id', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
   const user = await store.createUser('meter@example.com', 'hashed-password');
   await store.updateCreditBalance(user.id, 10);
 
@@ -844,10 +775,11 @@ test('PgServiceStore.deductCreditsWithLedger charges once per request id', async
     reader.findCreditTransactionsByUserId(user.id, 10),
   );
   assert.equal(transactions.length, 1);
-  assert.equal(transactions[0]?.amount, -3);
-  assert.equal(transactions[0]?.reason, 'api_call');
-  assert.equal(transactions[0]?.referenceId, 'request-1');
-  assert.equal(transactions[0]?.apiKeyId, key.id);
+  const recorded = must(transactions[0], 'expected recorded transaction');
+  assert.equal(recorded.amount, -3);
+  assert.equal(recorded.reason, 'api_call');
+  assert.equal(recorded.referenceId, 'request-1');
+  assert.equal(recorded.apiKeyId, key.id);
 
   const replay = await store.deductCreditsWithLedger(
     user.id,
@@ -864,10 +796,7 @@ test('PgServiceStore.deductCreditsWithLedger charges once per request id', async
 
 test('PgServiceStore.deductCreditsWithLedger refuses to overdraw the balance', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
   const user = await store.createUser(
     'meter-overdraw@example.com',
     'hashed-password',
@@ -892,10 +821,7 @@ test('PgServiceStore.deductCreditsWithLedger refuses to overdraw the balance', a
 
 test('PgServiceStore.findApiKeysByUserId returns keys ordered by created_at desc', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
@@ -904,23 +830,18 @@ test('PgServiceStore.findApiKeysByUserId returns keys ordered by created_at desc
   await new Promise((r) => setTimeout(r, 10));
   await store.createApiKey(user.id, 'key2', 'test', 'bbbb', 'hash2', null);
 
-  const keys = await store.withSnapshot(async (reader) =>
+  const keys = await store.withSnapshot((reader) =>
     reader.findApiKeysByUserId(user.id),
   );
 
   assert.equal(keys.length, 2);
-  assert.ok(keys[0]);
-  assert.ok(keys[1]);
-  assert.equal(keys[0]!.keyId, 'key2'); // newer first
-  assert.equal(keys[1]!.keyId, 'key1');
+  assert.equal(must(keys[0], 'first key').keyId, 'key2');
+  assert.equal(must(keys[1], 'second key').keyId, 'key1');
 });
 
 test('PgServiceStore.withSnapshot propagates HttpError', async () => {
   const mockPool = createMockPool();
-  const store = new PgServiceStore(
-    mockPool as unknown as Pool,
-    createMockLogger(),
-  );
+  const store = new PgServiceStore(mockPool, createMockLogger());
 
   const user = await store.createUser('test@example.com', 'hashed-password');
 
@@ -938,9 +859,9 @@ test('PgServiceStore.withSnapshot propagates HttpError', async () => {
   }
 
   // User should still exist (error propagated, transaction rolled back)
-  const found = await store.withSnapshot(async (reader) =>
+  const found = await store.withSnapshot((reader) =>
     reader.findUserById(user.id),
   );
   assert.ok(found);
-  assert.ok(found!.id);
+  assert.ok(found.id);
 });

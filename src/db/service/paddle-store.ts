@@ -1,5 +1,14 @@
-import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
 
+import { HttpError } from '../../http/errors.ts';
+import {
+  PgIntSchema,
+  PgNullableTimestampSchema,
+  PgTimestampSchema,
+  type SqlClient,
+  type SqlPool,
+  type SqlQueryable,
+} from '../rows.ts';
 import type {
   PaddleCheckoutIntent,
   PaddleDowngrade,
@@ -10,6 +19,135 @@ import type {
   PaddleUpgradeStatus,
   UserSubscription,
 } from './types.ts';
+
+const PaddleEnvironmentSchema = z.enum(['sandbox', 'live']);
+const PaddleProviderStatusSchema = z.enum([
+  'active',
+  'past_due',
+  'canceled',
+  'paused',
+  'trialing',
+]);
+const PaddleUpgradeStatusSchema = z.enum([
+  'quoted',
+  'confirming',
+  'declined',
+  'failed',
+  'completed',
+]);
+const PaddleDowngradeStatusSchema = z.enum([
+  'confirming',
+  'scheduled',
+  'failed',
+  'closed',
+]);
+
+const UserSubscriptionRowSchema = z.object({
+  userId: z.string(),
+  tierId: z.string(),
+  environment: PaddleEnvironmentSchema.nullable(),
+  customerId: z.string().nullable(),
+  subscriptionId: z.string().nullable(),
+  providerStatus: PaddleProviderStatusSchema.nullable(),
+  paymentId: z.string().nullable(),
+  paidTierId: z.string().nullable(),
+  paidFrom: PgNullableTimestampSchema,
+  paidThrough: PgNullableTimestampSchema,
+  accessUntil: PgNullableTimestampSchema,
+  cancellationAt: PgNullableTimestampSchema,
+  renewalFailureId: z.string().nullable(),
+  renewalFailedAt: PgNullableTimestampSchema,
+  reconcileAt: PgNullableTimestampSchema,
+  projectionVersion: PgIntSchema,
+  updatedAt: PgTimestampSchema,
+});
+
+const PaddleCheckoutIntentRowSchema = z.object({
+  id: z.string(),
+  userId: z.string(),
+  environment: PaddleEnvironmentSchema,
+  priceId: z.string(),
+  customerId: z.string().nullable(),
+  transactionId: z.string().nullable(),
+  providerReference: z.string(),
+  createAttemptedAt: PgNullableTimestampSchema,
+  confirmationPending: z.boolean(),
+  reconcileAt: PgNullableTimestampSchema,
+  closedAt: PgNullableTimestampSchema,
+  createdAt: PgTimestampSchema,
+  updatedAt: PgTimestampSchema,
+});
+
+const PaddleUpgradeRowSchema = z.object({
+  userId: z.string(),
+  id: z.string(),
+  environment: PaddleEnvironmentSchema,
+  customerId: z.string(),
+  subscriptionId: z.string(),
+  fromPriceId: z.string(),
+  toPriceId: z.string(),
+  periodStart: PgTimestampSchema,
+  periodEnd: PgTimestampSchema,
+  dueNowCents: PgIntSchema,
+  nextTotalCents: PgIntSchema,
+  recurringTotalCents: PgIntSchema,
+  expiresAt: PgTimestampSchema,
+  status: PaddleUpgradeStatusSchema,
+  createdAt: PgTimestampSchema,
+  updatedAt: PgTimestampSchema,
+});
+
+const PaddleDowngradeRowSchema = z.object({
+  userId: z.string(),
+  id: z.string(),
+  environment: PaddleEnvironmentSchema,
+  customerId: z.string(),
+  subscriptionId: z.string(),
+  targetPriceId: z.string(),
+  effectiveAt: PgTimestampSchema,
+  requestedAt: PgTimestampSchema,
+  status: PaddleDowngradeStatusSchema,
+  updatedAt: PgTimestampSchema,
+});
+
+const PaddleEventInboxRowSchema = z.object({
+  environment: PaddleEnvironmentSchema,
+  eventId: z.string(),
+  eventType: z.string(),
+  occurredAt: PgTimestampSchema,
+  payload: z.record(z.string(), z.unknown()),
+  receivedAt: PgTimestampSchema,
+  availableAt: PgTimestampSchema,
+  attempts: PgIntSchema,
+  leaseToken: z.string().nullable(),
+  leaseUntil: PgNullableTimestampSchema,
+  processedAt: PgNullableTimestampSchema,
+});
+
+function decodeRow<T>(schema: z.ZodType<T>, row: unknown): T {
+  const parsed = schema.safeParse(row);
+  if (!parsed.success) {
+    throw new HttpError(
+      503,
+      'UNAVAILABLE',
+      'Database unavailable',
+      undefined,
+      5,
+    );
+  }
+  return parsed.data;
+}
+
+function decodeOptionalRow<T>(schema: z.ZodType<T>, row: unknown): T | null {
+  if (row === undefined) {
+    return null;
+  }
+  return decodeRow(schema, row);
+}
+
+function decodeRows<T>(schema: z.ZodType<T>, rows: readonly unknown[]): T[] {
+  return rows.map((row) => decodeRow(schema, row));
+}
 
 export type SubscriptionProjection = Omit<
   UserSubscription,
@@ -171,19 +309,19 @@ const DOWNGRADE_COLUMNS = `
   status, updated_at AS "updatedAt"`;
 
 export class PgPaddleStore implements PaddleStore {
-  private readonly pool: Pool;
-  private client?: PoolClient;
+  private readonly pool: SqlPool;
+  private client?: SqlClient;
 
-  constructor(pool: Pool) {
+  constructor(pool: SqlPool) {
     this.pool = pool;
   }
 
-  private get db(): Pool | PoolClient {
+  private get db(): SqlQueryable {
     return this.client ?? this.pool;
   }
 
   private async transaction<T>(
-    fn: (client: PoolClient) => Promise<T>,
+    fn: (client: SqlClient) => Promise<T>,
   ): Promise<T> {
     if (this.client) return fn(this.client);
 
@@ -209,11 +347,11 @@ export class PgPaddleStore implements PaddleStore {
   async getSubscriptionByUserId(
     userId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UserSubscription>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1`,
       [userId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(UserSubscriptionRowSchema, rows[0]);
   }
 
   private async insertSubscriptionIfMissing(userId: string): Promise<void> {
@@ -237,22 +375,22 @@ export class PgPaddleStore implements PaddleStore {
     environment: PaddleEnvironment,
     customerId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UserSubscription>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND customer_id = $2`,
       [environment, customerId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(UserSubscriptionRowSchema, rows[0]);
   }
 
   async findSubscriptionBySubscriptionId(
     environment: PaddleEnvironment,
     subscriptionId: string,
   ): Promise<UserSubscription | null> {
-    const { rows } = await this.db.query<UserSubscription>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE environment = $1 AND subscription_id = $2`,
       [environment, subscriptionId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(UserSubscriptionRowSchema, rows[0]);
   }
 
   async withUserSubscriptionLock<T>(
@@ -267,15 +405,14 @@ export class PgPaddleStore implements PaddleStore {
       store.client = client;
       await store.insertSubscriptionIfMissing(userId);
 
-      const {
-        rows: [subscription],
-      } = await client.query<UserSubscription>(
+      const { rows } = await client.query(
         `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
-      if (!subscription)
+      if (rows[0] === undefined) {
         throw new Error('Cannot lock a subscription for a missing user');
-      return fn(subscription, store);
+      }
+      return fn(decodeRow(UserSubscriptionRowSchema, rows[0]), store);
     });
   }
 
@@ -285,9 +422,7 @@ export class PgPaddleStore implements PaddleStore {
     projection: SubscriptionProjection,
   ): Promise<UserSubscription | null> {
     return this.transaction(async (client) => {
-      const {
-        rows: [subscription],
-      } = await client.query<UserSubscription>(
+      const { rows } = await client.query(
         `UPDATE user_subscriptions
          SET tier_id = $3, environment = $4, customer_id = $5, subscription_id = $6, provider_status = $7,
              payment_id = $8, paid_tier_id = $9, paid_from = $10, paid_through = $11, access_until = $12,
@@ -314,6 +449,10 @@ export class PgPaddleStore implements PaddleStore {
           projection.reconcileAt,
         ],
       );
+      const subscription = decodeOptionalRow(
+        UserSubscriptionRowSchema,
+        rows[0],
+      );
       if (!subscription) return null;
 
       const updated = await client.query(
@@ -334,13 +473,13 @@ export class PgPaddleStore implements PaddleStore {
     limit: number,
     environment?: PaddleEnvironment,
   ): Promise<UserSubscription[]> {
-    const { rows } = await this.db.query<UserSubscription>(
+    const { rows } = await this.db.query(
       `SELECT ${SUBSCRIPTION_COLUMNS} FROM user_subscriptions
        WHERE reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
        ORDER BY reconcile_at, user_id LIMIT $2`,
       [now, limit, environment],
     );
-    return rows;
+    return decodeRows(UserSubscriptionRowSchema, rows);
   }
 
   async scheduleSubscriptionReconciliation(
@@ -371,17 +510,17 @@ export class PgPaddleStore implements PaddleStore {
   async getOpenCheckoutIntent(
     userId: string,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<PaddleCheckoutIntent>(
+    const { rows } = await this.db.query(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents WHERE user_id = $1 AND closed_at IS NULL`,
       [userId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleCheckoutIntentRowSchema, rows[0]);
   }
 
   async createCheckoutIntent(
     input: NewCheckoutIntent,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<PaddleCheckoutIntent>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_checkout_intents (user_id, environment, price_id, provider_reference, customer_id, reconcile_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id) WHERE closed_at IS NULL DO NOTHING
@@ -395,7 +534,7 @@ export class PgPaddleStore implements PaddleStore {
         input.reconcileAt,
       ],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleCheckoutIntentRowSchema, rows[0]);
   }
 
   async updateCheckoutIntent(
@@ -417,12 +556,12 @@ export class PgPaddleStore implements PaddleStore {
       values.push(value);
       assignments.push(`${column} = $${values.length}`);
     }
-    const { rows } = await this.db.query<PaddleCheckoutIntent>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_checkout_intents SET ${assignments.join(', ')}
        WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
       values,
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleCheckoutIntentRowSchema, rows[0]);
   }
 
   async closeCheckoutIntent(
@@ -430,13 +569,13 @@ export class PgPaddleStore implements PaddleStore {
     id: string,
     now: Date,
   ): Promise<PaddleCheckoutIntent | null> {
-    const { rows } = await this.db.query<PaddleCheckoutIntent>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_checkout_intents
        SET closed_at = $3, reconcile_at = NULL, updated_at = $3
        WHERE user_id = $1 AND id = $2 AND closed_at IS NULL RETURNING ${CHECKOUT_COLUMNS}`,
       [userId, id, now],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleCheckoutIntentRowSchema, rows[0]);
   }
 
   async listDueCheckoutIntentReconciliations(
@@ -444,13 +583,13 @@ export class PgPaddleStore implements PaddleStore {
     limit: number,
     environment?: PaddleEnvironment,
   ): Promise<PaddleCheckoutIntent[]> {
-    const { rows } = await this.db.query<PaddleCheckoutIntent>(
+    const { rows } = await this.db.query(
       `SELECT ${CHECKOUT_COLUMNS} FROM paddle_checkout_intents
        WHERE closed_at IS NULL AND reconcile_at <= $1 AND ($3::text IS NULL OR environment = $3)
        ORDER BY reconcile_at, id LIMIT $2`,
       [now, limit, environment],
     );
-    return rows;
+    return decodeRows(PaddleCheckoutIntentRowSchema, rows);
   }
 
   async claimDueCheckoutIntentReconciliation(
@@ -467,17 +606,15 @@ export class PgPaddleStore implements PaddleStore {
   }
 
   async getUpgradeByUserId(userId: string): Promise<PaddleUpgrade | null> {
-    const { rows } = await this.db.query<PaddleUpgrade>(
+    const { rows } = await this.db.query(
       `SELECT ${UPGRADE_COLUMNS} FROM paddle_upgrades WHERE user_id = $1`,
       [userId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleUpgradeRowSchema, rows[0]);
   }
 
   async upsertUpgrade(input: NewPaddleUpgrade): Promise<PaddleUpgrade> {
-    const {
-      rows: [upgrade],
-    } = await this.db.query<PaddleUpgrade>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_upgrades (
          user_id, id, environment, customer_id, subscription_id, from_price_id, to_price_id,
          period_start, period_end, due_now_cents, next_total_cents, recurring_total_cents, expires_at, status
@@ -508,8 +645,10 @@ export class PgPaddleStore implements PaddleStore {
         input.status,
       ],
     );
-    if (!upgrade) throw new Error('Paddle upgrade upsert returned no row');
-    return upgrade;
+    if (rows[0] === undefined) {
+      throw new Error('Paddle upgrade upsert returned no row');
+    }
+    return decodeRow(PaddleUpgradeRowSchema, rows[0]);
   }
 
   async updateUpgradeStatus(
@@ -518,26 +657,24 @@ export class PgPaddleStore implements PaddleStore {
     status: PaddleUpgradeStatus,
     expectedStatus?: PaddleUpgradeStatus,
   ): Promise<PaddleUpgrade | null> {
-    const { rows } = await this.db.query<PaddleUpgrade>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_upgrades SET status = $3, updated_at = now()
        WHERE user_id = $1 AND id = $2 AND ($4::text IS NULL OR status = $4) RETURNING ${UPGRADE_COLUMNS}`,
       [userId, id, status, expectedStatus],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleUpgradeRowSchema, rows[0]);
   }
 
   async getDowngradeByUserId(userId: string): Promise<PaddleDowngrade | null> {
-    const { rows } = await this.db.query<PaddleDowngrade>(
+    const { rows } = await this.db.query(
       `SELECT ${DOWNGRADE_COLUMNS} FROM paddle_downgrades WHERE user_id = $1`,
       [userId],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleDowngradeRowSchema, rows[0]);
   }
 
   async upsertDowngrade(input: NewPaddleDowngrade): Promise<PaddleDowngrade> {
-    const {
-      rows: [downgrade],
-    } = await this.db.query<PaddleDowngrade>(
+    const { rows } = await this.db.query(
       `INSERT INTO paddle_downgrades (
          user_id, id, environment, customer_id, subscription_id, target_price_id, effective_at, requested_at, status
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $9)
@@ -561,8 +698,10 @@ export class PgPaddleStore implements PaddleStore {
         input.status,
       ],
     );
-    if (!downgrade) throw new Error('Paddle downgrade upsert returned no row');
-    return downgrade;
+    if (rows[0] === undefined) {
+      throw new Error('Paddle downgrade upsert returned no row');
+    }
+    return decodeRow(PaddleDowngradeRowSchema, rows[0]);
   }
 
   async updateDowngradeStatus(
@@ -571,12 +710,12 @@ export class PgPaddleStore implements PaddleStore {
     status: PaddleDowngradeStatus,
     expectedStatus?: PaddleDowngradeStatus,
   ): Promise<PaddleDowngrade | null> {
-    const { rows } = await this.db.query<PaddleDowngrade>(
+    const { rows } = await this.db.query(
       `UPDATE paddle_downgrades SET status = $3, updated_at = now()
        WHERE user_id = $1 AND id = $2 AND ($4::text IS NULL OR status = $4) RETURNING ${DOWNGRADE_COLUMNS}`,
       [userId, id, status, expectedStatus],
     );
-    return rows[0] ?? null;
+    return decodeOptionalRow(PaddleDowngradeRowSchema, rows[0]);
   }
 
   async enqueuePaddleEvent(
@@ -616,7 +755,7 @@ export class PgPaddleStore implements PaddleStore {
       );
     }
 
-    const { rows } = await this.db.query<PaddleEventInboxRow>(
+    const { rows } = await this.db.query(
       `WITH due AS (
          SELECT environment, event_id FROM paddle_event_inbox
          WHERE processed_at IS NULL AND available_at <= $1
@@ -636,7 +775,7 @@ export class PgPaddleStore implements PaddleStore {
        FROM leased ORDER BY available_at, received_at, environment, event_id`,
       [now, limit, leaseToken, leaseUntil, environment],
     );
-    return rows;
+    return decodeRows(PaddleEventInboxRowSchema, rows);
   }
 
   async markPaddleEventProcessed(

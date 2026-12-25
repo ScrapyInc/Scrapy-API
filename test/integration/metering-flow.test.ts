@@ -11,12 +11,13 @@ import { generateApiKey } from '../../src/auth/api-keys.ts';
 import type { AppConfig } from '../../src/config.ts';
 import type { CatalogStore } from '../../src/db/catalog.ts';
 import { createServicePool } from '../../src/db/pool.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { must } from '../helpers/assert.ts';
+import { createStubRedis, type TestAppRedis } from '../helpers/store-stubs.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const TIER_ID = `integration_metering_${process.pid}`;
@@ -29,7 +30,7 @@ let servicePool: pg.Pool;
 let store: PgServiceStore;
 let redis: CountingRedis;
 
-interface CountingRedis extends RedisInstance {
+interface CountingRedis extends TestAppRedis {
   values: Map<string, number>;
   ttls: Map<string, number>;
 }
@@ -44,9 +45,9 @@ function createCountingRedis(): CountingRedis {
   };
   type Result = [null, number | string | null];
 
-  function createPipeline() {
+  function createPipeline(): ReturnType<TestAppRedis['pipeline']> {
     const commands: Command[] = [];
-    const pipeline = {
+    const pipeline: ReturnType<TestAppRedis['pipeline']> = {
       incr(key: string) {
         commands.push({ cmd: 'incr', key });
         return pipeline;
@@ -63,7 +64,7 @@ function createCountingRedis(): CountingRedis {
         commands.push({ cmd: 'expire', key, seconds });
         return pipeline;
       },
-      async exec(): Promise<Result[]> {
+      exec(): Promise<Result[]> {
         const results: Result[] = [];
         for (const command of commands) {
           if (command.cmd === 'incr') {
@@ -82,56 +83,24 @@ function createCountingRedis(): CountingRedis {
           }
         }
         commands.length = 0;
-        return results;
+        return Promise.resolve(results);
       },
     };
     return pipeline;
   }
 
   return {
+    ...createStubRedis({ pipeline: createPipeline }),
     values,
     ttls,
-    pipeline: createPipeline,
-    async incr(key: string) {
-      const next = (values.get(key) ?? 0) + 1;
-      values.set(key, next);
-      return next;
-    },
-    async get(key: string) {
-      return values.get(key) ?? null;
-    },
-    async set(key: string, value: string) {
-      values.set(key, Number(value));
-      return 'OK';
-    },
-    async expire(key: string, seconds: number) {
-      ttls.set(key, seconds);
-      return 1;
-    },
-    async del(key: string) {
-      values.delete(key);
-      ttls.delete(key);
-      return 1;
-    },
-    async quit() {
-      return 'OK';
-    },
-    on() {
-      return this;
-    },
-    options: { lazyConnect: true, retryStrategy: () => null },
-  } as unknown as CountingRedis;
+  };
 }
 
 const catalog: CatalogStore = {
-  async withSnapshot(fn) {
+  withSnapshot(fn) {
     return fn({
-      async findBySku() {
-        return [];
-      },
-      async findNameCandidates() {
-        return [];
-      },
+      findBySku: () => Promise.resolve([]),
+      findNameCandidates: () => Promise.resolve([]),
     });
   },
 };
@@ -282,7 +251,8 @@ test('tier quota calls are free and over-quota calls settle through credits', as
     'SELECT balance FROM credit_balances WHERE user_id = $1',
     [userId],
   );
-  assert.equal(Number(balance.rows[0]!.balance), 9994);
+  const balanceRow = must(balance.rows[0], 'expected balance row');
+  assert.equal(Number(balanceRow.balance), 9994);
 
   const transactions = await servicePool.query<{
     amount: string;
@@ -294,8 +264,9 @@ test('tier quota calls are free and over-quota calls settle through credits', as
     [userId],
   );
   assert.equal(transactions.rows.length, 3);
-  assert.equal(Number(transactions.rows[0]!.amount), 10_000);
-  assert.equal(transactions.rows[0]!.reason, 'topup');
+  const firstTx = must(transactions.rows[0], 'expected first transaction');
+  assert.equal(Number(firstTx.amount), 10_000);
+  assert.equal(firstTx.reason, 'topup');
 
   const apiCalls = transactions.rows.filter((row) => row.reason === 'api_call');
   assert.equal(apiCalls.length, 2);
@@ -351,7 +322,7 @@ test('quota-exhausted user without credits is denied until top-up', async () => 
     'SELECT count(*)::text AS count FROM credit_transactions WHERE user_id = $1',
     [user.id],
   );
-  assert.equal(Number(paidBefore.rows[0]!.count), 0);
+  assert.equal(Number(must(paidBefore.rows[0], 'expected count row').count), 0);
 
   const topUp = await app.inject({
     method: 'POST',

@@ -20,6 +20,8 @@ import { PgServiceStore } from '../../src/db/service/store.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
+import { createStubSqlPool } from '../helpers/store-stubs.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,20 +54,22 @@ function uniqueName(prefix: string): string {
 function storeWithQueryHook(
   beforeQuery: (sql: string) => void | Promise<void>,
 ): PgServiceStore {
-  const pool = {
+  const pool = createStubSqlPool({
     async connect() {
       const client = await servicePool.connect();
       return {
-        async query(sql: string, params?: unknown[]) {
+        async query(sql, params) {
           await beforeQuery(sql);
-          return client.query(sql, params);
+          return params === undefined
+            ? client.query(sql)
+            : client.query(sql, [...params]);
         },
         release() {
           client.release();
         },
       };
     },
-  } as unknown as pg.Pool;
+  });
   return new PgServiceStore(pool, logger);
 }
 
@@ -318,7 +322,8 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
     'SELECT google_link_revision FROM users WHERE id = $1',
     [user.id],
   );
-  assert.equal(Number(revRow.rows[0]!.google_link_revision), 1);
+  const revision = must(revRow.rows[0], 'expected revision row');
+  assert.equal(revision.google_link_revision, 1);
 
   // Prepare a sign_in completion observing the active link, then race unlink vs sign_in completion.
   const ctx = await contexts.create();
@@ -345,18 +350,18 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
 
   const times = sessionTimes(NOW);
   const signInSecret = generateSessionSecret();
-  const unlinkHasUserLock = Promise.withResolvers<void>();
-  const signInReachesUserLock = Promise.withResolvers<void>();
+  const unlinkHasUserLock = Promise.withResolvers<undefined>();
+  const signInReachesUserLock = Promise.withResolvers<undefined>();
   const unlinkStore = storeWithQueryHook(async (sql) => {
     if (sql.includes("revocation_reason = 'google_unlink'")) {
-      unlinkHasUserLock.resolve();
+      unlinkHasUserLock.resolve(undefined);
       await signInReachesUserLock.promise;
     }
   });
   const signInStore = storeWithQueryHook(async (sql) => {
     if (sql.includes('FROM users WHERE id = $1 FOR UPDATE')) {
       await unlinkHasUserLock.promise;
-      signInReachesUserLock.resolve();
+      signInReachesUserLock.resolve(undefined);
     }
   });
 
@@ -369,7 +374,9 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
         securityVersion: user.securityVersion,
         now: NOW,
       })
-      .finally(unlinkHasUserLock.resolve),
+      .finally(() => {
+        unlinkHasUserLock.resolve(undefined);
+      }),
     signInStore
       .completeGoogleSignIn({
         completionDigest: digestSessionSecret(published.completionId),
@@ -380,7 +387,9 @@ test('B23: unlink rolls back atomically on injected DB error, and races cleanly 
         idleExpiresAt: times.idleExpiresAt,
         absoluteExpiresAt: times.absoluteExpiresAt,
       })
-      .finally(signInReachesUserLock.resolve),
+      .finally(() => {
+        signInReachesUserLock.resolve(undefined);
+      }),
   ]);
   assert.equal(unlinkOutcome.outcome, 'unlinked');
   assert.equal(signInOutcome.outcome, 'flow_invalid');

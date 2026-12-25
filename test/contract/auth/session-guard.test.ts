@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { csrfProof } from '../../../src/auth/csrf.ts';
 import type {
@@ -15,6 +16,27 @@ import {
   type SessionGuard,
 } from '../../../src/http/session-middleware.ts';
 import { createTestAuthConfig } from '../../fixtures/config.ts';
+import { readError, readJson } from '../../helpers/assert.ts';
+
+const ErrorWithRequestIdSchema = z.object({
+  error: z.object({ code: z.string(), message: z.string() }),
+  requestId: z.string(),
+});
+const ProtectedSchema = z.object({
+  userId: z.string().optional(),
+  sessionId: z.string().optional(),
+});
+const MaybeSchema = z.object({ authenticated: z.boolean() });
+const MutateSchema = z.object({
+  ok: z.boolean(),
+  sessionId: z.string().optional(),
+});
+
+function headerText(value: string | string[] | number | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 const SECRET = 'a'.repeat(43);
@@ -59,8 +81,8 @@ before(async () => {
   guard = createSessionGuard({
     config: CONFIG,
     resolver: {
-      async resolve(secret) {
-        return secret === SECRET ? RESOLVED : null;
+      resolve(secret) {
+        return Promise.resolve(secret === SECRET ? RESOLVED : null);
       },
     },
   });
@@ -72,27 +94,35 @@ before(async () => {
     return reply.code(mapped.statusCode).send(errorBody(mapped, request.id));
   });
 
-  app.get('/protected', { preHandler: [guard.required] }, async (request) => ({
-    userId: request.auth?.user.id,
-    sessionId: request.auth?.session.id,
-  }));
-  app.get('/maybe', { preHandler: [guard.optional] }, async (request) => ({
-    authenticated: request.auth !== null,
-  }));
+  app.get('/protected', { preHandler: [guard.required] }, (request) =>
+    Promise.resolve({
+      userId: request.auth?.user.id,
+      sessionId: request.auth?.session.id,
+    }),
+  );
+  app.get('/maybe', { preHandler: [guard.optional] }, (request) =>
+    Promise.resolve({
+      authenticated: request.auth !== null,
+    }),
+  );
   app.post(
     '/mutate',
     {
       preHandler: [
         guard.required,
-        async (request) => csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            csrf.sessionMutation(request);
+          }),
       ],
     },
-    async (request) => ({ ok: true, sessionId: request.auth?.session.id }),
+    (request) =>
+      Promise.resolve({ ok: true, sessionId: request.auth?.session.id }),
   );
-  app.post('/context-mutate', async (request) => {
+  app.post('/context-mutate', (request) => {
     csrf.origin(request);
     csrf.contextProof(request, OTHER_SECRET);
-    return { ok: true };
+    return Promise.resolve({ ok: true });
   });
 
   await app.ready();
@@ -113,7 +143,7 @@ test('a valid cookie resolves the session for handlers', async () => {
     headers: { cookie: sessionCookie() },
   });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.json(), {
+  assert.deepEqual(readJson(response, ProtectedSchema), {
     userId: 'user-1',
     sessionId: 'session-1',
   });
@@ -135,13 +165,13 @@ test('missing, stale, expired, and duplicate cookies are 401', async () => {
       headers,
     });
     assert.equal(response.statusCode, 401, JSON.stringify(headers));
-    const body = response.json();
+    const body = readJson(response, ErrorWithRequestIdSchema);
     assert.equal(body.error.code, 'UNAUTHORIZED');
     assert.equal(body.error.message, 'Authentication required');
     assert.ok(body.requestId);
     if (headers.cookie) {
       assert.match(
-        String(response.headers['set-cookie']),
+        headerText(response.headers['set-cookie']),
         /scrapy-session-local=;/,
       );
     } else {
@@ -153,7 +183,7 @@ test('missing, stale, expired, and duplicate cookies are 401', async () => {
 test('the optional guard falls back to anonymous and clears a stale cookie', async () => {
   const anonymous = await app.inject({ method: 'GET', url: '/maybe' });
   assert.equal(anonymous.statusCode, 200);
-  assert.deepEqual(anonymous.json(), { authenticated: false });
+  assert.deepEqual(readJson(anonymous, MaybeSchema), { authenticated: false });
   assert.equal(anonymous.headers['set-cookie'], undefined);
 
   const stale = await app.inject({
@@ -162,15 +192,16 @@ test('the optional guard falls back to anonymous and clears a stale cookie', asy
     headers: { cookie: sessionCookie(OTHER_SECRET) },
   });
   assert.equal(stale.statusCode, 200);
-  assert.deepEqual(stale.json(), { authenticated: false });
-  assert.match(String(stale.headers['set-cookie']), /scrapy-session-local=;/);
+  assert.deepEqual(readJson(stale, MaybeSchema), { authenticated: false });
+  const staleCookie = headerText(stale.headers['set-cookie']);
+  assert.match(staleCookie, /scrapy-session-local=;/);
 
   const valid = await app.inject({
     method: 'GET',
     url: '/maybe',
     headers: { cookie: sessionCookie() },
   });
-  assert.deepEqual(valid.json(), { authenticated: true });
+  assert.deepEqual(readJson(valid, MaybeSchema), { authenticated: true });
 });
 
 test('authenticated mutations run session, origin, proof, JSON, then session id', async () => {
@@ -189,7 +220,10 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     payload: '{}',
   });
   assert.equal(ok.statusCode, 200);
-  assert.deepEqual(ok.json(), { ok: true, sessionId: 'session-1' });
+  assert.deepEqual(readJson(ok, MutateSchema), {
+    ok: true,
+    sessionId: 'session-1',
+  });
 
   const baseWithoutOrigin: Record<string, string> = { ...base };
   delete baseWithoutOrigin.origin;
@@ -200,7 +234,7 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     payload: '{}',
   });
   assert.equal(noOrigin.statusCode, 403);
-  assert.equal(noOrigin.json().error.message, 'Origin not allowed');
+  assert.equal(readError(noOrigin).error.message, 'Origin not allowed');
 
   const foreignOrigin = await app.inject({
     method: 'POST',
@@ -217,7 +251,7 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     payload: '{}',
   });
   assert.equal(badProof.statusCode, 403);
-  assert.equal(badProof.json().error.message, 'Invalid CSRF proof');
+  assert.equal(readError(badProof).error.message, 'Invalid CSRF proof');
 
   const wrongKind = await app.inject({
     method: 'POST',
@@ -234,7 +268,7 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     payload: '{}',
   });
   assert.equal(nonJson.statusCode, 415);
-  assert.equal(nonJson.json().error.code, 'UNSUPPORTED_MEDIA_TYPE');
+  assert.equal(readError(nonJson).error.code, 'UNSUPPORTED_MEDIA_TYPE');
 
   const wrongSession = await app.inject({
     method: 'POST',
@@ -243,7 +277,7 @@ test('authenticated mutations run session, origin, proof, JSON, then session id'
     payload: '{}',
   });
   assert.equal(wrongSession.statusCode, 401);
-  assert.equal(wrongSession.json().error.message, 'Session changed');
+  assert.equal(readError(wrongSession).error.message, 'Session changed');
 
   const sameSession = await app.inject({
     method: 'POST',
@@ -279,5 +313,5 @@ test('context proofs are domain-separated from session proofs', async () => {
     payload: '{}',
   });
   assert.equal(sessionKind.statusCode, 403);
-  assert.equal(sessionKind.json().error.message, 'Invalid CSRF proof');
+  assert.equal(readError(sessionKind).error.message, 'Invalid CSRF proof');
 });

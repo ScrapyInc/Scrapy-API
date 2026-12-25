@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
-import type pg from 'pg';
+import { z } from 'zod';
 import { buildApp } from '../../../src/app.ts';
 import type { MockPaymentService } from '../../../src/billing/mock-payment.ts';
 import type { AppConfig } from '../../../src/config.ts';
@@ -12,9 +12,16 @@ import {
   MOCK_PAYMENT_PATH,
   registerMockPayment,
 } from '../../../src/routes/billing/mock-payment.ts';
+import { readError, readJson, readJsonObject } from '../../helpers/assert.ts';
+import { createStubSqlPool } from '../../helpers/store-stubs.ts';
 import { createTestConfig } from './helpers.ts';
 
-const DUMMY_POOL = {} as pg.Pool;
+const ErrorWithRequestIdSchema = z.object({
+  error: z.object({ code: z.string() }),
+  requestId: z.string(),
+});
+
+const DUMMY_POOL = createStubSqlPool();
 
 function testLogger() {
   return createLoggerFactory({
@@ -44,7 +51,7 @@ function createRouteApp(
     const mapped = mapError(error);
     return reply.code(mapped.statusCode).send(errorBody(mapped, request.id));
   });
-  const requireApiKey = async (request: FastifyRequest): Promise<void> => {
+  const requireApiKey = (request: FastifyRequest): Promise<void> => {
     if (keyType !== 'none') {
       request.apiKeyUser = {
         id: 'user-1',
@@ -54,6 +61,7 @@ function createRouteApp(
         keyType,
       };
     }
+    return Promise.resolve();
   };
   registerMockPayment(app, service, requireApiKey);
   return app;
@@ -68,16 +76,16 @@ function recordingService(): {
   return {
     calls,
     service: {
-      async pay(input) {
+      pay(input) {
         calls.push(input);
-        return {
+        return Promise.resolve({
           payment_mode: 'mock',
           reference_id: input.referenceId,
           pack_id: input.packId,
           credits_added: 10000,
           previous_balance: 0,
           new_balance: 10000,
-        };
+        });
       },
     },
   };
@@ -108,10 +116,7 @@ test('the mock route is absent unless sandbox payments are enabled with a sandbo
         payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
       });
       assert.equal(response.statusCode, 404);
-      assert.equal(
-        response.json<{ error: { code: string } }>().error.code,
-        'NOT_FOUND',
-      );
+      assert.equal(readError(response).error.code, 'NOT_FOUND');
     }
 
     const response = await enabled.inject({
@@ -120,10 +125,7 @@ test('the mock route is absent unless sandbox payments are enabled with a sandbo
       payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
     });
     assert.equal(response.statusCode, 401);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'UNAUTHORIZED',
-    );
+    assert.equal(readError(response).error.code, 'UNAUTHORIZED');
   } finally {
     await Promise.all([disabled.close(), noPool.close(), enabled.close()]);
   }
@@ -139,7 +141,7 @@ test('the mock route requires a test API key and returns the mock response', asy
       payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
     });
     assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.json(), {
+    assert.deepEqual(readJsonObject(response), {
       payment_mode: 'mock',
       reference_id: 'ref-1',
       pack_id: 'pack_10usd',
@@ -162,10 +164,7 @@ test('the mock route requires a test API key and returns the mock response', asy
       payload: { pack_id: 'pack_10usd', reference_id: 'ref-1' },
     });
     assert.equal(response.statusCode, 403);
-    assert.equal(
-      response.json<{ error: { code: string } }>().error.code,
-      'TEST_KEY_REQUIRED',
-    );
+    assert.equal(readError(response).error.code, 'TEST_KEY_REQUIRED');
     assert.equal(recorder.calls.length, 1);
   } finally {
     await liveKeyApp.close();
@@ -186,10 +185,7 @@ test('the mock route validates its body before calling the service', async () =>
         payload,
       });
       assert.equal(response.statusCode, 400);
-      assert.equal(
-        response.json<{ error: { code: string } }>().error.code,
-        code,
-      );
+      assert.equal(readError(response).error.code, code);
     }
     assert.equal(recorder.calls.length, 0);
   } finally {
@@ -199,8 +195,10 @@ test('the mock route validates its body before calling the service', async () =>
 
 test('the mock route preserves simulator errors in the shared error envelope', async () => {
   const failing: MockPaymentService = {
-    async pay() {
-      throw new HttpError(402, 'PAYMENT_DECLINED', 'Mock payment was declined');
+    pay() {
+      return Promise.reject(
+        new HttpError(402, 'PAYMENT_DECLINED', 'Mock payment was declined'),
+      );
     },
   };
   const app = createRouteApp(failing);
@@ -211,10 +209,7 @@ test('the mock route preserves simulator errors in the shared error envelope', a
       payload: { pack_id: 'pack_10usd', reference_id: 'decline_ref-1' },
     });
     assert.equal(response.statusCode, 402);
-    const body = response.json<{
-      error: { code: string };
-      requestId: string;
-    }>();
+    const body = readJson(response, ErrorWithRequestIdSchema);
     assert.equal(body.error.code, 'PAYMENT_DECLINED');
     assert.ok(body.requestId);
   } finally {

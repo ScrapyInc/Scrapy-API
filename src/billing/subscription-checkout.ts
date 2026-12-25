@@ -51,15 +51,15 @@ const FALLBACK_TIER_INFO: Record<
   paid_pro: { name: 'Pro', monthlyPriceCents: 8000 },
 };
 
-export type SubscriptionStatus = 'none' | PaddleProviderStatus;
+type SubscriptionStatus = 'none' | PaddleProviderStatus;
 
-export interface PendingDowngradeView {
+interface PendingDowngradeView {
   target_tier_id: PaddlePaidTier;
   effective_at: string;
   status: PaddleDowngradeStatus;
 }
 
-export interface UpgradeStateView {
+interface UpgradeStateView {
   id: string;
   status: PaddleUpgradeStatus;
   due_now_cents: number;
@@ -68,20 +68,20 @@ export interface UpgradeStateView {
   expires_at: string;
 }
 
-export interface AvailableTierView {
+interface AvailableTierView {
   tier_id: PaddlePaidTier;
   name: string;
   monthly_price_cents: number;
 }
 
-export interface OpenIntentView {
+interface OpenIntentView {
   intent_id: string;
   tier_id: PaddlePaidTier;
   transaction_id: string | null;
   confirmation_pending: boolean;
 }
 
-export interface CheckoutOptionsView {
+interface CheckoutOptionsView {
   enabled: boolean;
   environment: PaddleEnvironment | null;
   available_tiers: AvailableTierView[];
@@ -102,7 +102,7 @@ export interface SubscriptionView {
   portal_available: boolean;
 }
 
-export interface CheckoutStartResult {
+interface CheckoutStartResult {
   environment: PaddleEnvironment;
   client_token: string;
   transaction_id: string;
@@ -174,8 +174,7 @@ function getActivePaddleEnv(config: PaddleConfig): ActivePaddleEnv | null {
   if (!config.subscriptionsEnabled || !active) return null;
   const settings = config[active];
   if (
-    !settings ||
-    !settings.apiKey.trim() ||
+    !settings?.apiKey.trim() ||
     !settings.clientToken.trim() ||
     !settings.webhookSecret.trim() ||
     !settings.starterPriceId.trim() ||
@@ -364,7 +363,7 @@ function errorKind(error: unknown): string {
 function singlePriceId(items: PaddleTransaction['items']): string | null {
   if (!Array.isArray(items) || items.length !== 1 || items[0]?.quantity !== 1)
     return null;
-  const priceId = items[0].price?.id;
+  const priceId = items[0].price.id;
   return typeof priceId === 'string' ? priceId : null;
 }
 
@@ -495,6 +494,162 @@ export function createSubscriptionCheckoutService(
     }
   }
 
+  async function resumeExistingCheckout(
+    http: SubscriptionPaddleHttpClient,
+    activeEnv: ActivePaddleEnv,
+    userId: string,
+    initialIntent: PaddleCheckoutIntent,
+    priceId: string,
+  ): Promise<CheckoutStartResult | null> {
+    let existingTxn: PaddleTransaction | null;
+    try {
+      existingTxn = await findOrInspectExistingTransaction(http, initialIntent);
+    } catch (error) {
+      deps.logger.warn('Paddle checkout transaction inspection failed', {
+        environment: activeEnv.environment,
+        failure: errorKind(error),
+      });
+      throw new HttpError(
+        503,
+        'BILLING_PROVIDER_UNAVAILABLE',
+        'Checkout is temporarily unavailable. Try again shortly.',
+      );
+    }
+    if (!existingTxn) {
+      return null;
+    }
+    if (existingTxn.status === 'canceled') {
+      await deps.paddleStore.closeCheckoutIntent(
+        userId,
+        initialIntent.id,
+        currentTime(),
+      );
+      return null;
+    }
+    if (!isCheckoutTransactionOpen(existingTxn.status)) {
+      await deps.paddleStore.updateCheckoutIntent(userId, initialIntent.id, {
+        transactionId: existingTxn.id,
+        confirmationPending: true,
+        reconcileAt: currentTime(),
+      });
+      throw new HttpError(
+        409,
+        'CHECKOUT_CONFIRMATION_PENDING',
+        'A checkout payment is already pending confirmation',
+      );
+    }
+    if (initialIntent.priceId !== priceId) {
+      return null;
+    }
+    if (!initialIntent.transactionId) {
+      await deps.paddleStore.updateCheckoutIntent(userId, initialIntent.id, {
+        transactionId: existingTxn.id,
+      });
+    }
+    return {
+      environment: activeEnv.environment,
+      client_token: activeEnv.clientToken,
+      transaction_id: existingTxn.id,
+      intent_id: initialIntent.id,
+    };
+  }
+
+  async function lockOrCreateCheckoutIntent(
+    userId: string,
+    environment: PaddleEnvironment,
+    priceId: string,
+    customerId: string,
+  ): Promise<PaddleCheckoutIntent> {
+    return deps.paddleStore.withUserSubscriptionLock(
+      userId,
+      async (lockedSub, lockedStore) => {
+        const lockedNow = currentTime();
+        const lockedIntent = await lockedStore.getOpenCheckoutIntent(userId);
+        validateCheckoutScope(lockedSub, lockedIntent, environment, lockedNow);
+        if (lockedIntent) {
+          if (lockedIntent.priceId === priceId) {
+            if (!lockedIntent.customerId) {
+              const patched = await lockedStore.updateCheckoutIntent(
+                userId,
+                lockedIntent.id,
+                { customerId },
+              );
+              return patched ?? lockedIntent;
+            }
+            return lockedIntent;
+          }
+          await lockedStore.closeCheckoutIntent(
+            userId,
+            lockedIntent.id,
+            lockedNow,
+          );
+        }
+        const created = await lockedStore.createCheckoutIntent({
+          userId,
+          environment,
+          priceId,
+          providerReference: randomUUID(),
+          customerId,
+          reconcileAt: new Date(
+            lockedNow.getTime() + CHECKOUT_IDLE_RECONCILE_MS,
+          ),
+        });
+        if (created) {
+          return created;
+        }
+        const raced = await lockedStore.getOpenCheckoutIntent(userId);
+        if (!raced) {
+          throw new HttpError(
+            503,
+            'BILLING_PROVIDER_UNAVAILABLE',
+            'Checkout could not be initialized. Try again shortly.',
+          );
+        }
+        validateCheckoutScope(lockedSub, raced, environment, lockedNow);
+        return raced;
+      },
+    );
+  }
+
+  async function createCheckoutTransaction(
+    http: SubscriptionPaddleHttpClient,
+    activeEnv: ActivePaddleEnv,
+    userId: string,
+    intent: PaddleCheckoutIntent,
+    intentCustomerId: string,
+  ): Promise<PaddleTransaction> {
+    try {
+      return await http.createTransaction({
+        customer_id: intentCustomerId,
+        items: [{ price_id: intent.priceId, quantity: 1 }],
+        collection_mode: 'automatic',
+        custom_data: {
+          user_id: userId,
+          intent_id: intent.id,
+          [PADDLE_CHECKOUT_REFERENCE]: intent.providerReference,
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof PaddleHttpError &&
+        RESET_CREATE_ATTEMPT_STATUSES.has(error.status)
+      ) {
+        await deps.paddleStore.updateCheckoutIntent(userId, intent.id, {
+          createAttemptedAt: null,
+        });
+      }
+      deps.logger.warn('Paddle transaction creation failed', {
+        environment: activeEnv.environment,
+        failure: errorKind(error),
+      });
+      throw new HttpError(
+        503,
+        'BILLING_PROVIDER_UNAVAILABLE',
+        'Checkout could not be started. Try again shortly.',
+      );
+    }
+  }
+
   return {
     getSubscription(userId: string): Promise<SubscriptionView> {
       return buildSubscriptionView(userId, {
@@ -529,63 +684,15 @@ export function createSubscriptionCheckoutService(
       );
 
       if (initialIntent) {
-        let existingTxn: PaddleTransaction | null;
-        try {
-          existingTxn = await findOrInspectExistingTransaction(
-            http,
-            initialIntent,
-          );
-        } catch (error) {
-          deps.logger.warn('Paddle checkout transaction inspection failed', {
-            environment: activeEnv.environment,
-            failure: errorKind(error),
-          });
-          throw new HttpError(
-            503,
-            'BILLING_PROVIDER_UNAVAILABLE',
-            'Checkout is temporarily unavailable. Try again shortly.',
-          );
-        }
-
-        if (existingTxn) {
-          if (existingTxn.status === 'canceled') {
-            await deps.paddleStore.closeCheckoutIntent(
-              user.id,
-              initialIntent.id,
-              currentTime(),
-            );
-          } else if (!isCheckoutTransactionOpen(existingTxn.status)) {
-            await deps.paddleStore.updateCheckoutIntent(
-              user.id,
-              initialIntent.id,
-              {
-                transactionId: existingTxn.id,
-                confirmationPending: true,
-                reconcileAt: currentTime(),
-              },
-            );
-            throw new HttpError(
-              409,
-              'CHECKOUT_CONFIRMATION_PENDING',
-              'A checkout payment is already pending confirmation',
-            );
-          } else if (initialIntent.priceId === priceId) {
-            if (!initialIntent.transactionId) {
-              await deps.paddleStore.updateCheckoutIntent(
-                user.id,
-                initialIntent.id,
-                {
-                  transactionId: existingTxn.id,
-                },
-              );
-            }
-            return {
-              environment: activeEnv.environment,
-              client_token: activeEnv.clientToken,
-              transaction_id: existingTxn.id,
-              intent_id: initialIntent.id,
-            };
-          }
+        const resumed = await resumeExistingCheckout(
+          http,
+          activeEnv,
+          user.id,
+          initialIntent,
+          priceId,
+        );
+        if (resumed) {
+          return resumed;
         }
       }
 
@@ -597,70 +704,12 @@ export function createSubscriptionCheckoutService(
         user,
         knownCustomerId ?? null,
       );
-
-      const intent = await deps.paddleStore.withUserSubscriptionLock(
+      const intent = await lockOrCreateCheckoutIntent(
         user.id,
-        async (lockedSub, lockedStore) => {
-          const lockedNow = currentTime();
-          const lockedIntent = await lockedStore.getOpenCheckoutIntent(user.id);
-          validateCheckoutScope(
-            lockedSub,
-            lockedIntent,
-            activeEnv.environment,
-            lockedNow,
-          );
-
-          if (lockedIntent) {
-            if (lockedIntent.priceId === priceId) {
-              if (!lockedIntent.customerId) {
-                const patched = await lockedStore.updateCheckoutIntent(
-                  user.id,
-                  lockedIntent.id,
-                  {
-                    customerId,
-                  },
-                );
-                return patched ?? lockedIntent;
-              }
-              return lockedIntent;
-            }
-            await lockedStore.closeCheckoutIntent(
-              user.id,
-              lockedIntent.id,
-              lockedNow,
-            );
-          }
-
-          const created = await lockedStore.createCheckoutIntent({
-            userId: user.id,
-            environment: activeEnv.environment,
-            priceId,
-            providerReference: randomUUID(),
-            customerId,
-            reconcileAt: new Date(
-              lockedNow.getTime() + CHECKOUT_IDLE_RECONCILE_MS,
-            ),
-          });
-          if (created) return created;
-
-          const raced = await lockedStore.getOpenCheckoutIntent(user.id);
-          if (!raced) {
-            throw new HttpError(
-              503,
-              'BILLING_PROVIDER_UNAVAILABLE',
-              'Checkout could not be initialized. Try again shortly.',
-            );
-          }
-          validateCheckoutScope(
-            lockedSub,
-            raced,
-            activeEnv.environment,
-            lockedNow,
-          );
-          return raced;
-        },
+        activeEnv.environment,
+        priceId,
+        customerId,
       );
-
       if (intent.transactionId) {
         return {
           environment: activeEnv.environment,
@@ -676,38 +725,13 @@ export function createSubscriptionCheckoutService(
         createAttemptedAt: currentTime(),
       });
 
-      let transaction: PaddleTransaction;
-      try {
-        transaction = await http.createTransaction({
-          customer_id: intentCustomerId,
-          items: [{ price_id: intent.priceId, quantity: 1 }],
-          collection_mode: 'automatic',
-          custom_data: {
-            user_id: user.id,
-            intent_id: intent.id,
-            [PADDLE_CHECKOUT_REFERENCE]: intent.providerReference,
-          },
-        });
-      } catch (error) {
-        if (
-          error instanceof PaddleHttpError &&
-          RESET_CREATE_ATTEMPT_STATUSES.has(error.status)
-        ) {
-          await deps.paddleStore.updateCheckoutIntent(user.id, intent.id, {
-            createAttemptedAt: null,
-          });
-        }
-        deps.logger.warn('Paddle transaction creation failed', {
-          environment: activeEnv.environment,
-          failure: errorKind(error),
-        });
-        throw new HttpError(
-          503,
-          'BILLING_PROVIDER_UNAVAILABLE',
-          'Checkout could not be started. Try again shortly.',
-        );
-      }
-
+      const transaction = await createCheckoutTransaction(
+        http,
+        activeEnv,
+        user.id,
+        intent,
+        intentCustomerId,
+      );
       if (transaction.status === 'canceled') {
         await deps.paddleStore.closeCheckoutIntent(
           user.id,

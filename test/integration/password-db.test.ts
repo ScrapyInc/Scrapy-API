@@ -16,6 +16,7 @@ import { createServicePool } from '../../src/db/pool.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
+import { must } from '../helpers/assert.ts';
 import { localTestDatabase, stopLocalTestDatabase } from './postgres-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -125,11 +126,11 @@ test('addPassword sets the first password once under concurrency and preserves s
   }>('SELECT password_hash, security_version FROM users WHERE id = $1', [
     user.id,
   ]);
+  const userRow = must(row.rows[0], 'expected user row');
   assert.ok(
-    row.rows[0]?.password_hash === HASH_1 ||
-      row.rows[0]?.password_hash === HASH_2,
+    userRow.password_hash === HASH_1 || userRow.password_hash === HASH_2,
   );
-  assert.equal(Number(row.rows[0]?.security_version), 0);
+  assert.equal(userRow.security_version, 0);
   assert.ok(await sessions.resolve(first.secret));
   assert.ok(await sessions.resolve(second.secret));
 });

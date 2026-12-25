@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import { z } from 'zod';
 
 import {
   LOCAL_CATALOG_ADAPTER,
@@ -39,8 +40,13 @@ export interface SearchConfig {
   traceConfigSnapshot?: SearchTraceConfigSnapshot;
 }
 
+const QueryObjectSchema = z.looseObject({});
+
 export function parseSearchRequest(input: unknown, markets: MarketRegistry) {
-  const query = input as Record<string, unknown>;
+  const parsedInput = QueryObjectSchema.safeParse(input);
+  const query: { [key: string]: unknown } = parsedInput.success
+    ? parsedInput.data
+    : {};
   rejectUnknownQueryKeys(query, [
     'country',
     'queryType',

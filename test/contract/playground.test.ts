@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
-import type pg from 'pg';
+import { z } from 'zod';
 
 import { buildApp } from '../../src/app.ts';
 import { generateApiKey } from '../../src/auth/api-keys.ts';
@@ -11,7 +11,7 @@ import type {
   CatalogSnapshotStore,
   CatalogStore,
 } from '../../src/db/catalog.ts';
-import type { RedisInstance } from '../../src/db/redis.ts';
+import type { SqlPool } from '../../src/db/rows.ts';
 import { PgServiceStore } from '../../src/db/service/store.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -27,6 +27,34 @@ import {
   createTestPlaygroundConfig,
 } from '../fixtures/config.ts';
 import { testSearchConfig } from '../fixtures/search-config.ts';
+import { JsonValueSchema, readError, readJson } from '../helpers/assert.ts';
+import {
+  createStubRedis,
+  createStubSqlPool,
+  type TestAppRedis,
+} from '../helpers/store-stubs.ts';
+
+const ErrorWithRequestIdSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    supportedCountries: z.array(z.string()).optional(),
+  }),
+  requestId: z.string(),
+});
+const SearchResultsSchema = z.array(
+  z.object({
+    itemCode: z.string(),
+    score: z.number(),
+  }),
+);
+const JsonArraySchema = z.array(JsonValueSchema);
+
+function headerText(value: string | string[] | number | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return '';
+}
 
 const NOW = new Date('2026-12-15T12:00:42.000Z');
 const RESET = '2026-12-16T00:00:00.000Z';
@@ -58,8 +86,8 @@ interface HarnessOptions {
   verify?: TurnstileVerifier['verify'];
   searchError?: Error;
   hybridSearch?: HybridSearch;
-  servicePool?: pg.Pool;
-  meteringPipeline?: () => unknown;
+  servicePool?: SqlPool;
+  meteringPipeline?: TestAppRedis['pipeline'];
   customerLimit?: number;
 }
 
@@ -82,26 +110,26 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
     }),
   });
   const verify = t.mock.fn<TurnstileVerifier['verify']>(
-    options.verify ?? (async () => ({ status: 'verified' })),
+    options.verify ?? (() => Promise.resolve({ status: 'verified' })),
   );
-  const redis = {
-    async eval(_script: string, keys: number, ...args: string[]) {
+  const redis = createStubRedis({
+    eval(_script, keys, ...args) {
       events.push(keys === 4 ? 'reserve' : 'refund');
-      return options.evalRedis ? options.evalRedis(keys, args) : [0, 1];
+      return Promise.resolve(
+        options.evalRedis ? options.evalRedis(keys, [...args]) : [0, 1],
+      );
     },
-    pipeline: options.meteringPipeline,
-  } as RedisInstance;
+    ...(options.meteringPipeline ? { pipeline: options.meteringPipeline } : {}),
+  });
   const catalog: CatalogStore = {
-    async withSnapshot(run) {
+    withSnapshot(run) {
       events.push('search');
-      if (options.searchError) throw options.searchError;
+      if (options.searchError) return Promise.reject(options.searchError);
       return run({
-        async findBySku(q) {
-          return q === PRODUCT.itemCode ? [PRODUCT] : [];
-        },
-        async findNameCandidates(q) {
-          return q === 'oat milk' ? [PRODUCT] : [];
-        },
+        findBySku: (q) =>
+          Promise.resolve(q === PRODUCT.itemCode ? [PRODUCT] : []),
+        findNameCandidates: (q) =>
+          Promise.resolve(q === 'oat milk' ? [PRODUCT] : []),
       });
     },
   };
@@ -112,7 +140,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
     now: () => NOW,
     redis: options.withoutRedis ? undefined : redis,
     turnstileVerifier: {
-      async verify(input) {
+      verify(input) {
         events.push('verify');
         return verify(input);
       },
@@ -145,10 +173,10 @@ function playground(
   remoteAddress = IP,
 ) {
   const requestHeaders: Record<string, string> = {};
-  for (const [key, value] of Object.entries({
-    'x-turnstile-token': TOKEN,
-    ...headers,
-  })) {
+  if (!('x-turnstile-token' in headers)) {
+    requestHeaders['x-turnstile-token'] = TOKEN;
+  }
+  for (const [key, value] of Object.entries(headers)) {
     if (value !== undefined) requestHeaders[key] = value;
   }
   return app.inject({
@@ -166,10 +194,11 @@ function assertResponse(
 ) {
   assert.equal(response.statusCode, status, response.body);
   assert.equal(response.headers['cache-control'], 'no-store');
-  assert.match(String(response.headers['x-request-id']), /^[0-9a-f-]{36}$/);
+  assert.match(headerText(response.headers['x-request-id']), /^[0-9a-f-]{36}$/);
   if (code) {
-    assert.equal(response.json().error.code, code);
-    assert.equal(response.json().requestId, response.headers['x-request-id']);
+    const body = readJson(response, ErrorWithRequestIdSchema);
+    assert.equal(body.error.code, code);
+    assert.equal(body.requestId, response.headers['x-request-id']);
   }
 }
 
@@ -191,8 +220,9 @@ test('returns the customer name and SKU arrays with quota headers and structured
       'sec-fetch-site': 'same-origin',
     });
     assertResponse(response, 200);
-    assert.deepEqual(response.json(), customer.json());
-    assert.equal(response.json().length, resultCount);
+    const body = readJson(response, JsonArraySchema);
+    assert.deepEqual(body, readJson(customer, JsonArraySchema));
+    assert.equal(body.length, resultCount);
     assert.equal(response.headers['x-playground-limit'], '20');
     assert.equal(response.headers['x-playground-remaining'], '19');
     assert.equal(response.headers['x-playground-reset-at'], RESET);
@@ -209,11 +239,11 @@ test('returns the customer name and SKU arrays with quota headers and structured
         record.meta.requestId === response.headers['x-request-id'],
     );
     assert.equal(log?.level, 'info');
-    assert.equal(log?.meta.country, 'IL');
-    assert.equal(log?.meta.queryType, queryType);
-    assert.equal(log?.meta.resultCount, resultCount);
-    assert.equal(log?.meta.candidatesScored, resultCount);
-    assert.equal(typeof log?.meta.databaseMs, 'number');
+    assert.equal(log.meta.country, 'IL');
+    assert.equal(log.meta.queryType, queryType);
+    assert.equal(log.meta.resultCount, resultCount);
+    assert.equal(log.meta.candidatesScored, resultCount);
+    assert.equal(typeof log.meta.databaseMs, 'number');
   }
   assert.deepEqual(
     events,
@@ -268,10 +298,12 @@ test('development test keys can verify consecutive searches with the same Cloudf
 
 test('uses the same hybrid search configuration and records searchMs', async (t) => {
   const items = [{ itemCode: '00123', score: 0.8 }];
-  const hybridSearch = t.mock.fn<HybridSearch>(async () => ({
-    items,
-    candidatesScored: 2,
-  }));
+  const hybridSearch = t.mock.fn<HybridSearch>(() =>
+    Promise.resolve({
+      items,
+      candidatesScored: 2,
+    }),
+  );
   const { app, records, events } = harness(t, { hybridSearch });
   const response = await playground(app, SKU_QUERY, {
     'sec-fetch-site': 'none',
@@ -280,8 +312,9 @@ test('uses the same hybrid search configuration and records searchMs', async (t)
   const customer = await app.inject(`/v1/search?${SKU_QUERY}`);
   assertResponse(response, 200);
   assert.equal(customer.statusCode, 200);
-  assert.deepEqual(response.json(), items);
-  assert.deepEqual(response.json(), customer.json());
+  const responseBody = readJson(response, JsonArraySchema);
+  assert.deepEqual(responseBody, items);
+  assert.deepEqual(responseBody, readJson(customer, JsonArraySchema));
   assert.equal(hybridSearch.mock.callCount(), 2);
   assert.deepEqual(
     hybridSearch.mock.calls[0]?.arguments,
@@ -289,7 +322,7 @@ test('uses the same hybrid search configuration and records searchMs', async (t)
   );
   const log = records.find((record) => record.message === 'playground_search');
   assert.equal(log?.meta.candidatesScored, 2);
-  assert.equal(typeof log?.meta.searchMs, 'number');
+  assert.equal(typeof log.meta.searchMs, 'number');
   assert.deepEqual(events, ['reserve', 'verify']);
 });
 
@@ -304,34 +337,29 @@ test('playground and customer hybrid search keep the same shortlist, candidate c
   const phrases: string[] = [];
   const passages: string[][] = [];
   const catalog: CatalogSnapshotStore = {
-    async withSnapshot(run) {
+    withSnapshot(run) {
       snapshots++;
       return run({
-        async readSnapshotIdentity() {
-          return '10:20:';
-        },
-        async findBySku() {
-          return [PRODUCT];
-        },
-        async findNameCandidates() {
-          assert.fail('expected a batched keyword read');
-        },
-        async findNameCandidatesBatch(input) {
+        readSnapshotIdentity: () => Promise.resolve('10:20:'),
+        findBySku: () => Promise.resolve([PRODUCT]),
+        findNameCandidates: () =>
+          assert.fail('expected a batched keyword read'),
+        findNameCandidatesBatch(input) {
           keywordReads++;
-          return input.map((phrase) => ({ phrase, products: [PRODUCT] }));
+          return Promise.resolve(
+            input.map((phrase) => ({ phrase, products: [PRODUCT] })),
+          );
         },
-        async findByDocumentIds() {
-          assert.fail('expected batched hydration');
-        },
-        async findByDocumentIdsBatch(requests) {
+        findByDocumentIds: () => assert.fail('expected batched hydration'),
+        findByDocumentIdsBatch(requests) {
           assert.deepEqual(requests, [
             { phrase: 'oat milk', documentIds: ['1'] },
             { phrase: 'milk', documentIds: ['2', '1'] },
           ]);
-          return [
+          return Promise.resolve([
             { phrase: 'oat milk', products: [vectorProduct] },
             { phrase: 'milk', products: [PRODUCT, vectorProduct] },
-          ];
+          ]);
         },
       });
     },
@@ -348,15 +376,15 @@ test('playground and customer hybrid search keep the same shortlist, candidate c
     chainCap: 6,
     rerankCap: 2,
     resultLimit: 2,
-    async searchVectors(phrase) {
+    searchVectors(phrase) {
       phrases.push(phrase);
       const hits = [{ documentId: '1', similarity: 0.8 }];
       if (phrase === 'milk') hits.unshift({ documentId: '2', similarity: 0.9 });
-      return hits;
+      return Promise.resolve(hits);
     },
-    async rerank(_query, input) {
+    rerank(_query, input) {
       passages.push([...input]);
-      throw new Error('fixture reranker unavailable');
+      return Promise.reject(new Error('fixture reranker unavailable'));
     },
   });
   const { app, records } = harness(t, { hybridSearch });
@@ -365,9 +393,10 @@ test('playground and customer hybrid search keep the same shortlist, candidate c
   const response = await playground(app, query);
   assertResponse(response, 200);
   assert.equal(customer.statusCode, 200);
-  assert.deepEqual(response.json(), customer.json());
+  const responseItems = readJson(response, SearchResultsSchema);
+  assert.deepEqual(responseItems, readJson(customer, SearchResultsSchema));
   assert.deepEqual(
-    response.json().map(({ itemCode }: { itemCode: string }) => itemCode),
+    responseItems.map(({ itemCode }) => itemCode),
     ['00123', '00456'],
   );
   assert.deepEqual(passages, [
@@ -392,7 +421,7 @@ test('playground and customer hybrid search keep the same shortlist, candidate c
 
   const sku = await playground(app);
   assertResponse(sku, 200);
-  assert.equal(sku.json()[0]?.score, 10000);
+  assert.equal(readJson(sku, SearchResultsSchema)[0]?.score, 10000);
   assertResponse(
     await playground(app, 'country=IL&queryType=name&q=%20'),
     400,
@@ -432,12 +461,12 @@ test('browser, token, and query checks fail in order before any admission I/O', 
   });
   assertResponse(crossSite, 403, 'FORBIDDEN');
   assert.equal(
-    crossSite.json().error.message,
+    readError(crossSite).error.message,
     'Cross-site requests are not allowed',
   );
   const badOrigin = await playground(app, 'unexpected=1', disallowed);
   assertResponse(badOrigin, 403, 'FORBIDDEN');
-  assert.equal(badOrigin.json().error.message, 'Origin not allowed');
+  assert.equal(readError(badOrigin).error.message, 'Origin not allowed');
   for (const token of [undefined, '', '  ', 'a'.repeat(2049)]) {
     assertResponse(
       await playground(app, 'unexpected=1', { 'x-turnstile-token': token }),
@@ -456,8 +485,10 @@ test('browser, token, and query checks fail in order before any admission I/O', 
   const response = await playground(app, unsupported);
   const customer = await app.inject(`/v1/search?${unsupported}`);
   assertResponse(response, 400, 'UNSUPPORTED_COUNTRY');
-  assert.deepEqual(response.json().error, customer.json().error);
-  assert.deepEqual(response.json().error.supportedCountries, ['IL']);
+  const responseError = readJson(response, ErrorWithRequestIdSchema).error;
+  const customerError = readJson(customer, ErrorWithRequestIdSchema).error;
+  assert.deepEqual(responseError, customerError);
+  assert.deepEqual(responseError.supportedCountries, ['IL']);
   assert.deepEqual(events, []);
 });
 
@@ -507,7 +538,7 @@ test('Turnstile rejection and timeout refund the original reservation before res
   ] as const) {
     const argsByCall: string[][] = [];
     const { app, events } = harness(t, {
-      verify: async () => verifyResult,
+      verify: () => Promise.resolve(verifyResult),
       evalRedis(keys, args) {
         argsByCall.push(args);
         return keys === 4 ? [0, 1] : [1, 0];
@@ -571,61 +602,113 @@ test('anonymous, session-cookie, and API-key requests share IP quota independent
   }
   const credential = generateApiKey('test');
   const userId = 'customer';
-  const key = {
+  const key: {
+    id: string;
+    user_id: string;
+    key_id: string;
+    key_type: 'live' | 'test';
+    key_last4: string;
+    key_hash: string;
+    is_active: boolean;
+    revoked_at: null;
+    expires_at: null;
+    created_at: Date;
+    restriction_mode: 'none';
+    last_used_at: Date | null;
+  } = {
     id: 'customer-key',
     user_id: userId,
     key_id: credential.keyId,
     key_type: credential.keyType,
+    key_last4: credential.keyLast4,
     key_hash: credential.keyHash,
     is_active: true,
     revoked_at: null,
     expires_at: null,
-    last_used_at: null as Date | null,
+    created_at: NOW,
+    restriction_mode: 'none',
+    last_used_at: null,
   };
   let balance = 50;
   let usage = 0;
   const ledger: unknown[][] = [];
-  const query = t.mock.fn(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('FROM api_keys')) return { rows: [key] };
-    if (sql.includes('FROM users'))
-      return {
-        rows: [{ id: userId, email: 'customer@example.com', tier_id: 'free' }],
-      };
-    if (sql.includes('UPDATE api_keys')) key.last_used_at = params[1] as Date;
+  const query = t.mock.fn((sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes('FROM api_keys')) {
+      return Promise.resolve({ rows: [key], rowCount: 1 });
+    }
+    if (sql.includes('FROM users')) {
+      return Promise.resolve({
+        rows: [
+          {
+            id: userId,
+            email: 'customer@example.com',
+            tier_id: 'free',
+            password_hash: null,
+            security_version: 0,
+            google_link_revision: 0,
+            full_name: null,
+            avatar_url: null,
+            created_at: NOW,
+            updated_at: NOW,
+          },
+        ],
+        rowCount: 1,
+      });
+    }
+    if (sql.includes('UPDATE api_keys') && params[1] instanceof Date) {
+      key.last_used_at = params[1];
+    }
     if (sql.includes('FROM tiers')) {
-      return {
+      return Promise.resolve({
         rows: [
           {
             id: 'free',
+            name: 'Free',
             daily_search_cap: 5,
             monthly_search_cap: null,
             credit_per_search: 3,
+            monthly_price_cents: 0,
+            created_at: NOW,
           },
         ],
-      };
+        rowCount: 1,
+      });
     }
-    if (sql.includes('FROM credit_balances'))
-      return { rows: [{ user_id: userId, balance }] };
-    if (sql.includes('INSERT INTO credit_transactions')) ledger.push(params);
+    if (sql.includes('FROM credit_balances')) {
+      return Promise.resolve({
+        rows: [{ user_id: userId, balance, updated_at: NOW }],
+        rowCount: 1,
+      });
+    }
+    if (sql.includes('INSERT INTO credit_transactions')) {
+      ledger.push([...params]);
+    }
     if (sql.includes('UPDATE credit_balances')) {
       balance -= Number(params[1]);
-      return { rows: [{ balance }] };
+      return Promise.resolve({ rows: [{ balance }], rowCount: 1 });
     }
-    return { rows: [] };
+    return Promise.resolve({ rows: [], rowCount: 0 });
   });
-  const pipeline = {
+  const pipeline: ReturnType<TestAppRedis['pipeline']> = {
     incr(counterKey: string) {
       assert.equal(counterKey, 'metering:daily:user:customer:2026-12-15');
+      return pipeline;
+    },
+    decr() {
+      return pipeline;
+    },
+    get() {
       return pipeline;
     },
     expire() {
       return pipeline;
     },
-    async exec() {
-      return [
-        [null, ++usage],
+    exec() {
+      usage += 1;
+      return Promise.resolve([
+        [null, usage],
         [null, 1],
-      ];
+      ]);
     },
   };
   const meteringPipeline = t.mock.fn(() => pipeline);
@@ -633,17 +716,14 @@ test('anonymous, session-cookie, and API-key requests share IP quota independent
   const { app, config, events } = harness(t, {
     customerLimit: 1,
     playground: { ipRequestsPerDay: 3 },
-    servicePool: {
+    servicePool: createStubSqlPool({
       query,
-      async connect() {
-        return {
+      connect: () =>
+        Promise.resolve({
           query,
-          release() {
-            return undefined;
-          },
-        };
-      },
-    } as unknown as pg.Pool,
+          release: () => undefined,
+        }),
+    }),
     meteringPipeline,
     evalRedis(keys, args) {
       assert.equal(keys, 4);

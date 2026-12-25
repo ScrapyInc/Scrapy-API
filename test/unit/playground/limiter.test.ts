@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { PlaygroundLimiter } from '../../../src/playground/limiter.ts';
+import { must } from '../../helpers/assert.ts';
 
 const IP = '203.0.113.9';
 const TOKEN = 'fixture-turnstile-token';
@@ -17,13 +18,19 @@ const LIMITS = {
 function fakeRedis(respond: () => unknown) {
   const calls: { numKeys: number; args: string[] }[] = [];
   const redis = {
-    async eval(
+    eval(
       _script: string,
       numKeys: number,
       ...args: string[]
     ): Promise<unknown> {
       calls.push({ numKeys, args });
-      return respond();
+      try {
+        return Promise.resolve(respond());
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error ? error : new Error('Redis eval failed'),
+        );
+      }
     },
   };
   return { redis, calls };
@@ -46,8 +53,9 @@ test('reserves three fixed-window buckets and claims a token digest in one call'
   const tokenDigest = createHash('sha256').update(TOKEN).digest('hex');
   const minute = Math.floor(NOW / 60_000);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.numKeys, 4);
-  assert.deepEqual(calls[0]?.args, [
+  const call = must(calls[0], 'expected eval call');
+  assert.equal(call.numKeys, 4);
+  assert.deepEqual(call.args, [
     `scrapy:playground:v1:global:min:${minute}`,
     `scrapy:playground:v1:ip:min:${ipDigest}:${minute}`,
     `scrapy:playground:v1:ip:day:${ipDigest}:2026-12-15`,
@@ -60,7 +68,7 @@ test('reserves three fixed-window buckets and claims a token digest in one call'
     '300',
   ]);
   assert.equal(
-    calls[0]?.args.some((arg) => arg.includes(IP) || arg.includes(TOKEN)),
+    call.args.some((arg) => arg.includes(IP) || arg.includes(TOKEN)),
     false,
   );
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 
 import {
   acceptsScore,
@@ -10,19 +11,27 @@ import {
   scoreMatch,
   tokenize,
 } from '../../src/search/score.ts';
+import { parseJson } from '../helpers/assert.ts';
 
-interface NormalizationFixture {
-  vectors: Array<{ text: string; normalized: string; tokens: string[] }>;
-}
+const NormalizationFixtureSchema = z.object({
+  vectors: z.array(
+    z.object({
+      text: z.string(),
+      normalized: z.string(),
+      tokens: z.array(z.string()),
+    }),
+  ),
+});
 
-const fixture = JSON.parse(
+const fixture = parseJson(
   readFileSync(
     fileURLToPath(
       new URL('../../contracts/fixtures/normalization.json', import.meta.url),
     ),
     'utf8',
   ),
-) as NormalizationFixture;
+  NormalizationFixtureSchema,
+);
 
 test('dagesh is removed as its own code point', () => {
   assert.deepEqual(tokenize('א\u05BC'), ['א']);

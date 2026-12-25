@@ -5,9 +5,8 @@ export type LogMeta = Record<string, unknown>;
 export type LogContext = Record<string, unknown>;
 
 export type LogFn = {
-  (message: string, meta?: LogMeta): void;
+  (messageOrError: string | Error, meta?: LogMeta): void;
   (meta: LogMeta, message?: string): void;
-  (error: Error, meta?: LogMeta): void;
 };
 
 export interface Logger {

@@ -72,7 +72,7 @@ test('the webhook plugin rejects non-JSON and malformed signed event fields', as
       },
     },
     store: {
-      async enqueuePaddleEvent() {
+      enqueuePaddleEvent: () => {
         assert.fail('Invalid event reached enqueue');
       },
     },

@@ -1,5 +1,19 @@
-import type pg from 'pg';
-import { camelizeRow } from '../rows.ts';
+import { z } from 'zod';
+import {
+  PgIntSchema,
+  PgNullableTimestampSchema,
+  PgTimestampSchema,
+  type SqlClient,
+} from '../rows.ts';
+import {
+  asApiKey,
+  asCreditBalance,
+  asCreditTransaction,
+  asTier,
+  asUser,
+  decodeServiceRow,
+} from './row-decoders.ts';
+
 import {
   asResolvedSession,
   asUserSession,
@@ -24,59 +38,49 @@ import type {
 const USER_COLUMNS =
   'id, email, tier_id, password_hash, security_version, google_link_revision, full_name, avatar_url, created_at, updated_at';
 
-function asUser(row: Record<string, unknown>): User {
+const BillingPeriodTotalsRowSchema = z.object({
+  credits_used: PgIntSchema,
+  money_spent_cents: PgIntSchema,
+  has_unpriced_purchases: z.boolean(),
+});
+
+const BillingKeyUsageRowSchema = z.object({
+  id: z.string(),
+  key_id: z.string(),
+  label: z.string().nullable().optional(),
+  key_type: z.enum(['live', 'test']),
+  is_active: z.boolean(),
+  revoked_at: PgNullableTimestampSchema,
+  created_at: PgTimestampSchema,
+  last_used_at: PgNullableTimestampSchema,
+  calls_count: PgIntSchema,
+  credits_used: PgIntSchema,
+});
+
+const BillingTransactionTotalRowSchema = z.object({
+  total: PgIntSchema,
+});
+
+function asBillingKeyUsage(row: unknown): BillingKeyUsage {
+  const data = decodeServiceRow(BillingKeyUsageRowSchema, row);
   return {
-    id: row.id as string,
-    email: row.email as string,
-    tierId: (row.tier_id as string | undefined) ?? 'free',
-    passwordHash: row.password_hash as string | null,
-    securityVersion: Number(row.security_version),
-    googleLinkRevision: Number(row.google_link_revision),
-    fullName: row.full_name as string | null,
-    avatarUrl: row.avatar_url as string | null,
-    createdAt: new Date(row.created_at as string),
-    updatedAt: new Date(row.updated_at as string),
-  };
-}
-
-function asApiKey(row: Record<string, unknown>): ApiKey {
-  return camelizeRow(row) as unknown as ApiKey;
-}
-
-function asTier(row: Record<string, unknown>): Tier {
-  return camelizeRow(row) as unknown as Tier;
-}
-
-function asCreditBalance(row: Record<string, unknown>): CreditBalance {
-  return camelizeRow(row) as unknown as CreditBalance;
-}
-
-function asCreditTransaction(row: Record<string, unknown>): CreditTransaction {
-  const rawAmountCents = row.amount_cents;
-  const amountCents =
-    rawAmountCents === null || rawAmountCents === undefined
-      ? null
-      : Number(rawAmountCents);
-  const createdAt =
-    row.created_at instanceof Date
-      ? row.created_at
-      : new Date(row.created_at as string);
-  return {
-    id: row.id as string,
-    userId: row.user_id as string,
-    amount: Number(row.amount),
-    amountCents,
-    reason: row.reason as CreditTransactionReason,
-    referenceId: (row.reference_id as string | null | undefined) ?? null,
-    apiKeyId: row.api_key_id as string | null,
-    createdAt,
+    id: data.id,
+    keyId: data.key_id,
+    label: data.label ?? null,
+    keyType: data.key_type,
+    isActive: data.is_active,
+    revokedAt: data.revoked_at,
+    createdAt: data.created_at,
+    lastUsedAt: data.last_used_at,
+    callsCount: data.calls_count,
+    creditsUsed: data.credits_used,
   };
 }
 
 export class PgReader implements ServiceReader {
-  private readonly client: pg.PoolClient;
+  private readonly client: SqlClient;
 
-  constructor(client: pg.PoolClient) {
+  constructor(client: SqlClient) {
     this.client = client;
   }
 
@@ -208,11 +212,11 @@ export class PgReader implements ServiceReader {
        WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
       [userId, start, end],
     );
-    const row = result.rows[0] as Record<string, unknown>;
+    const data = decodeServiceRow(BillingPeriodTotalsRowSchema, result.rows[0]);
     return {
-      creditsUsed: Number(row.credits_used),
-      moneySpentCents: Number(row.money_spent_cents),
-      hasUnpricedPurchases: row.has_unpriced_purchases === true,
+      creditsUsed: data.credits_used,
+      moneySpentCents: data.money_spent_cents,
+      hasUnpricedPurchases: data.has_unpriced_purchases,
     };
   }
 
@@ -237,9 +241,7 @@ export class PgReader implements ServiceReader {
        ORDER BY k.created_at DESC, k.id DESC`,
       [userId, start, end],
     );
-    return result.rows.map(
-      (row) => camelizeRow(row) as unknown as BillingKeyUsage,
-    );
+    return result.rows.map(asBillingKeyUsage);
   }
 
   async readBillingTransactionPage(
@@ -269,9 +271,12 @@ export class PgReader implements ServiceReader {
        ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST`,
       [userId, start, end, limit, offset],
     );
-    const rows = result.rows as Array<Record<string, unknown>>;
-    const total = Number(rows[0]?.total ?? 0);
-    const transactions = rows
+    const firstRow = result.rows[0];
+    const total =
+      firstRow === undefined
+        ? 0
+        : decodeServiceRow(BillingTransactionTotalRowSchema, firstRow).total;
+    const transactions = result.rows
       .filter((row) => row.id !== null && row.id !== undefined)
       .map(asCreditTransaction);
     return { total, transactions };

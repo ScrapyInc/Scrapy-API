@@ -1,11 +1,76 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 
-import type pg from 'pg';
-
-import type { ChainId } from '../contracts/chains.ts';
+import { CHAIN_IDS, type ChainId } from '../contracts/chains.ts';
+import {
+  PgNullableTimestampSchema,
+  PgTimestampSchema,
+  type SqlClient,
+  type SqlPool,
+} from '../db/rows.ts';
 import { HttpError } from '../http/errors.ts';
 import { scrubText } from '../logger/redact.ts';
 import type { DispatchOutcome } from './dispatch.ts';
+
+const ConflictRowSchema = z.object({
+  chain_id: z.string(),
+  run_id: z.string(),
+});
+
+const RefreshRunRowSchema = z.object({
+  id: z.string(),
+  origin: z.string(),
+  status: z.string(),
+  dispatch_state: z.string(),
+  created_at: PgTimestampSchema,
+  started_at: PgNullableTimestampSchema,
+  finished_at: PgNullableTimestampSchema,
+  github_run_id: z.string().nullable(),
+  requested_chains: z.array(z.string()),
+});
+
+const RefreshRunChainRowSchema = z.object({
+  chain_id: z.string(),
+  status: z.string(),
+  attempt_count: z.number(),
+  successful_branch_count: z.number(),
+  product_count: z.number(),
+  error_code: z.string().nullable(),
+  error_message: z.string().nullable(),
+});
+
+const ChainStatusDbRowSchema = z.object({
+  id: z.enum(CHAIN_IDS),
+  display_name: z.string(),
+  product_count: z.number(),
+  catalog_updated_at: PgNullableTimestampSchema,
+  source_updated_at: PgNullableTimestampSchema,
+  active_run_id: z.string().nullable(),
+  latest_status: z.string().nullable(),
+});
+
+const ExpiredLeaseRowSchema = z.object({
+  run_id: z.string(),
+  chain_id: z.string(),
+});
+
+function decodeRows<T>(rows: readonly unknown[], schema: z.ZodType<T>): T[] {
+  const decoded: T[] = [];
+  for (const row of rows) {
+    const parsed = schema.safeParse(row);
+    if (!parsed.success) {
+      throw new HttpError(
+        503,
+        'UNAVAILABLE',
+        'Database unavailable',
+        undefined,
+        5,
+      );
+    }
+    decoded.push(parsed.data);
+  }
+  return decoded;
+}
 
 export interface ActiveConflict {
   chainId: string;
@@ -53,18 +118,14 @@ export interface RefreshStore {
     chains: readonly ChainId[],
   ): Promise<AdmittedRun | { conflicts: ActiveConflict[] }>;
   recordDispatch(runId: string, outcome: DispatchOutcome): Promise<void>;
-  getRun(
-    runId: string,
-    now: Date,
-    staleAfterHours: number,
-  ): Promise<RunStatus | null>;
+  getRun(runId: string): Promise<RunStatus | null>;
   listChains(now: Date, staleAfterHours: number): Promise<ChainStatusRow[]>;
 }
 
 export class PgRefreshStore implements RefreshStore {
-  private readonly pool: pg.Pool;
+  private readonly pool: SqlPool;
 
-  constructor(pool: pg.Pool) {
+  constructor(pool: SqlPool) {
     this.pool = pool;
   }
 
@@ -79,18 +140,16 @@ export class PgRefreshStore implements RefreshStore {
         'SELECT id FROM public.chains WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE',
         [chains],
       );
-      const conflicts = await client.query<{
-        chain_id: string;
-        run_id: string;
-      }>(
+      const conflictsResult = await client.query(
         `SELECT chain_id, run_id FROM public.chain_leases
          WHERE chain_id = ANY($1::text[]) AND expires_at > clock_timestamp()`,
         [chains],
       );
-      if (conflicts.rows.length > 0) {
+      const conflictRows = decodeRows(conflictsResult.rows, ConflictRowSchema);
+      if (conflictRows.length > 0) {
         await client.query('ROLLBACK');
         return {
-          conflicts: conflicts.rows.map((row) => ({
+          conflicts: conflictRows.map((row) => ({
             chainId: row.chain_id,
             runId: row.run_id,
           })),
@@ -192,47 +251,27 @@ export class PgRefreshStore implements RefreshStore {
     }
   }
 
-  async getRun(
-    runId: string,
-    now: Date,
-    staleAfterHours: number,
-  ): Promise<RunStatus | null> {
+  async getRun(runId: string): Promise<RunStatus | null> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await this.reconcile(client);
-      const run = await client.query<{
-        id: string;
-        origin: string;
-        status: string;
-        dispatch_state: string;
-        created_at: Date;
-        started_at: Date | null;
-        finished_at: Date | null;
-        github_run_id: string | null;
-        requested_chains: string[];
-      }>('SELECT * FROM public.refresh_runs WHERE id = $1', [runId]);
-      const row = run.rows[0];
+      const runResult = await client.query(
+        'SELECT * FROM public.refresh_runs WHERE id = $1',
+        [runId],
+      );
+      const row = decodeRows(runResult.rows, RefreshRunRowSchema)[0];
       if (!row) {
         await client.query('COMMIT');
         return null;
       }
-      const chains = await client.query<{
-        chain_id: string;
-        status: string;
-        attempt_count: number;
-        successful_branch_count: number;
-        product_count: number;
-        error_code: string | null;
-        error_message: string | null;
-      }>(
+      const chainsResult = await client.query(
         `SELECT chain_id, status, attempt_count, successful_branch_count, product_count, error_code, error_message
          FROM public.refresh_run_chains WHERE run_id = $1 ORDER BY chain_id`,
         [runId],
       );
+      const chainRows = decodeRows(chainsResult.rows, RefreshRunChainRowSchema);
       await client.query('COMMIT');
-      void now;
-      void staleAfterHours;
       return {
         runId: row.id,
         origin: row.origin,
@@ -243,7 +282,7 @@ export class PgRefreshStore implements RefreshStore {
         finishedAt: row.finished_at?.toISOString() ?? null,
         githubRunId: row.github_run_id,
         requestedChains: row.requested_chains,
-        chains: chains.rows.map((chain) => ({
+        chains: chainRows.map((chain) => ({
           chainId: chain.chain_id,
           status: chain.status,
           attemptCount: chain.attempt_count,
@@ -276,15 +315,7 @@ export class PgRefreshStore implements RefreshStore {
     try {
       await client.query('BEGIN');
       await this.reconcile(client);
-      const result = await client.query<{
-        id: ChainId;
-        display_name: string;
-        product_count: number;
-        catalog_updated_at: Date | null;
-        source_updated_at: Date | null;
-        active_run_id: string | null;
-        latest_status: string | null;
-      }>(
+      const result = await client.query(
         `SELECT c.id, c.display_name, c.product_count, c.catalog_updated_at, c.source_updated_at,
                 l.run_id AS active_run_id, rc.status AS latest_status
          FROM public.chains c
@@ -298,8 +329,9 @@ export class PgRefreshStore implements RefreshStore {
          ) rc ON true
          ORDER BY c.id`,
       );
+      const rows = decodeRows(result.rows, ChainStatusDbRowSchema);
       await client.query('COMMIT');
-      return result.rows.map((row) => ({
+      return rows.map((row) => ({
         id: row.id,
         displayName: row.display_name,
         productCount: row.product_count,
@@ -327,22 +359,23 @@ export class PgRefreshStore implements RefreshStore {
     }
   }
 
-  private async reconcile(client: pg.PoolClient): Promise<void> {
-    const expired = await client.query<{ run_id: string; chain_id: string }>(
+  private async reconcile(client: SqlClient): Promise<void> {
+    const expiredResult = await client.query(
       `DELETE FROM public.chain_leases
        WHERE expires_at <= clock_timestamp()
        RETURNING run_id, chain_id`,
     );
-    if (expired.rows.length === 0) return;
+    const expiredRows = decodeRows(expiredResult.rows, ExpiredLeaseRowSchema);
+    if (expiredRows.length === 0) return;
     await client.query(
       `UPDATE public.chains c SET current_run_id = NULL
        WHERE (c.current_run_id, c.id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
       [
-        expired.rows.map((row) => row.run_id),
-        expired.rows.map((row) => row.chain_id),
+        expiredRows.map((row) => row.run_id),
+        expiredRows.map((row) => row.chain_id),
       ],
     );
-    const runIds = [...new Set(expired.rows.map((row) => row.run_id))];
+    const runIds = [...new Set(expiredRows.map((row) => row.run_id))];
     await client.query(
       `UPDATE public.refresh_run_chains
        SET status = 'FAILED', finished_at = clock_timestamp(), error_code = 'LEASE_EXPIRED'

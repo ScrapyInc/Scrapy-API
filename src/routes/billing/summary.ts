@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
@@ -14,6 +15,10 @@ interface SummaryRouteDeps {
   now?: () => Date;
 }
 
+const SummaryQuerySchema = z.looseObject({
+  period: z.unknown().optional(),
+});
+
 export function registerSummary(
   app: FastifyInstance,
   deps: SummaryRouteDeps,
@@ -21,14 +26,20 @@ export function registerSummary(
   app.get(
     '/v1/billing/summary',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {
       const { user } = requireRequestAuth(request);
-      const query = request.query as { period?: unknown };
+      const parsedQuery = SummaryQuerySchema.safeParse(request.query);
       const now = deps.now ? deps.now() : new Date();
-      const window = parseBillingWindow({ period: query.period }, now);
+      const window = parseBillingWindow(
+        { period: parsedQuery.success ? parsedQuery.data.period : undefined },
+        now,
+      );
 
       const totals = await deps.store.withSnapshot((reader) =>
         reader.summarizeBillingPeriod(user.id, window.start, window.end),

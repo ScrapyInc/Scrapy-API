@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import { PaddleHttpError } from '../../../src/billing/paddle-http.ts';
 import { createSubscriptionUpgradeService } from '../../../src/billing/subscription-upgrade.ts';
-import type { ServiceReader } from '../../../src/db/service/types.ts';
 import { HttpError } from '../../../src/http/errors.ts';
 import {
   createChangeFixture,
@@ -11,6 +10,7 @@ import {
   PRO_PRICE,
   USER_ID,
 } from '../../fixtures/subscription-changes.ts';
+import { createStubServiceReader } from '../../helpers/store-stubs.ts';
 
 test('upgrade rejects malformed or non-USD quote totals without persisting a quote', async () => {
   const h = createChangeFixture();
@@ -33,8 +33,8 @@ test('upgrade rechecks expiry under the subscription lock after re-preview', asy
     serviceStore: { withSnapshot: () => assert.fail() },
   });
   const quote = await service.preview(USER_ID);
-  const preview = h.paddleHttp.previewSubscriptionUpdate;
-  h.paddleHttp.previewSubscriptionUpdate = async (id, update) => {
+  const preview = h.paddleHttp.previewSubscriptionUpdate.bind(h.paddleHttp);
+  h.paddleHttp.previewSubscriptionUpdate = (id, update) => {
     h.setNow(new Date(+NOW + 120_000));
     return preview(id, update);
   };
@@ -48,14 +48,14 @@ test('upgrade rechecks expiry under the subscription lock after re-preview', asy
 
 test('concurrent confirmations only send one Paddle write and preserve existing custom data', async () => {
   const h = createChangeFixture();
-  const reader = {
-    findUserById: async () => null,
-    findAllTiers: async () => [],
-  };
+  const reader = createStubServiceReader({
+    findUserById: () => Promise.resolve(null),
+    findAllTiers: () => Promise.resolve([]),
+  });
   const service = createSubscriptionUpgradeService({
     ...h,
     serviceStore: {
-      withSnapshot: (fn) => fn(reader as unknown as ServiceReader),
+      withSnapshot: (fn) => fn(reader),
     },
   });
   const quote = await service.preview(USER_ID);
@@ -88,9 +88,8 @@ test('a definite provider rejection fails the quote and allows a new quote', asy
     serviceStore: { withSnapshot: () => assert.fail() },
   });
   const quote = await service.preview(USER_ID);
-  h.paddleHttp.updateSubscription = async () => {
-    throw new PaddleHttpError(400);
-  };
+  h.paddleHttp.updateSubscription = () =>
+    Promise.reject(new PaddleHttpError(400));
 
   await assert.rejects(service.confirm(USER_ID, quote.id), { statusCode: 503 });
   assert.equal(

@@ -1,4 +1,3 @@
-import type { RedisInstance } from '../db/redis.ts';
 import type { Tier } from '../db/service/types.ts';
 import {
   type CounterValues,
@@ -6,9 +5,10 @@ import {
   getNextMonthlyReset,
   getSecondsUntilReset,
   incrementCounters,
+  type MeteringRedis,
 } from './redis-counters.ts';
 
-export type MeteringErrorCode = 'TIER_CAP_EXCEEDED' | 'INSUFFICIENT_CREDITS';
+type MeteringErrorCode = 'TIER_CAP_EXCEEDED' | 'INSUFFICIENT_CREDITS';
 
 export interface CounterCheckResult extends CounterValues {
   allowed: boolean;
@@ -25,7 +25,7 @@ export interface CreditCheckResult {
 }
 
 export interface CounterCheckConfig {
-  redis: RedisInstance;
+  redis: MeteringRedis;
   userId: string;
   tier: Tier;
   now?: () => Date;

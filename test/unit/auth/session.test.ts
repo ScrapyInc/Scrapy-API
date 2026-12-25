@@ -22,6 +22,7 @@ import type {
   User,
   UserSession,
 } from '../../../src/db/service/types.ts';
+import { must } from '../../helpers/assert.ts';
 
 const NOW = new Date('2026-12-09T10:00:00.000Z');
 
@@ -59,33 +60,24 @@ function makeSession(overrides: Partial<UserSession> = {}): UserSession {
 
 function fakeStore(overrides: Partial<SessionStore> = {}): SessionStore {
   return {
-    async createSession(input: NewSession) {
-      return makeSession({
-        userId: input.userId,
-        securityVersion: input.securityVersion,
-        signInMethod: input.signInMethod,
-        createdAt: input.createdAt,
-        lastActivityAt: input.lastActivityAt,
-        idleExpiresAt: input.idleExpiresAt,
-        absoluteExpiresAt: input.absoluteExpiresAt,
-        deviceLabel: input.deviceLabel,
-      });
-    },
-    async resolveSession() {
-      return null;
-    },
-    async renewSession() {
-      return null;
-    },
-    async revokeSession() {
-      return 'revoked';
-    },
-    revokeAllSessions() {
-      return Promise.resolve();
-    },
-    async listLiveSessions() {
-      return [];
-    },
+    createSession: (input: NewSession) =>
+      Promise.resolve(
+        makeSession({
+          userId: input.userId,
+          securityVersion: input.securityVersion,
+          signInMethod: input.signInMethod,
+          createdAt: input.createdAt,
+          lastActivityAt: input.lastActivityAt,
+          idleExpiresAt: input.idleExpiresAt,
+          absoluteExpiresAt: input.absoluteExpiresAt,
+          deviceLabel: input.deviceLabel,
+        }),
+      ),
+    resolveSession: () => Promise.resolve(null),
+    renewSession: () => Promise.resolve(null),
+    revokeSession: () => Promise.resolve('revoked'),
+    revokeAllSessions: () => Promise.resolve(),
+    listLiveSessions: () => Promise.resolve([]),
     ...overrides,
   };
 }
@@ -162,15 +154,17 @@ test('device labels map the supported platforms and default safely', () => {
 });
 
 test('issue generates a secret and persists only its digest with the session policy', async () => {
-  let captured: NewSession | undefined;
+  const state: { captured: NewSession | undefined } = { captured: undefined };
   const service = new SessionService(
     fakeStore({
-      async createSession(input) {
-        captured = input;
-        return makeSession({
-          userId: input.userId,
-          deviceLabel: input.deviceLabel,
-        });
+      createSession: (input) => {
+        state.captured = input;
+        return Promise.resolve(
+          makeSession({
+            userId: input.userId,
+            deviceLabel: input.deviceLabel,
+          }),
+        );
       },
     }),
     () => NOW,
@@ -184,6 +178,7 @@ test('issue generates a secret and persists only its digest with the session pol
   });
 
   assert.equal(issued.secret.length, 43);
+  const captured = state.captured;
   assert.ok(captured);
   assert.equal(captured.secretDigest, digestSessionSecret(issued.secret));
   assert.notEqual(captured.secretDigest, issued.secret);
@@ -204,9 +199,9 @@ test('resolve rejects malformed secrets without touching the store', async () =>
   let calls = 0;
   const service = new SessionService(
     fakeStore({
-      async resolveSession() {
+      resolveSession: () => {
         calls += 1;
-        return { session: makeSession(), user: makeUser() };
+        return Promise.resolve({ session: makeSession(), user: makeUser() });
       },
     }),
     () => NOW,
@@ -227,17 +222,17 @@ test('renew skips the write under the five-minute throttle', async () => {
   });
   const service = new SessionService(
     fakeStore({
-      async renewSession() {
+      renewSession: () => {
         calls += 1;
-        return session;
+        return Promise.resolve(session);
       },
     }),
     () => NOW,
   );
 
-  const result = await service.renew(session);
-  assert.equal(result?.extended, false);
-  assert.equal(result?.session, session);
+  const result = must(await service.renew(session), 'expected renewal result');
+  assert.equal(result.extended, false);
+  assert.equal(result.session, session);
   assert.equal(calls, 0);
 });
 
@@ -246,12 +241,18 @@ test('renew writes at the throttle and caps idle expiry at the absolute deadline
     lastActivityAt: new Date(NOW.getTime() - 5 * 60 * 1000),
     absoluteExpiresAt: new Date(NOW.getTime() + 60_000),
   });
-  let captured: { id: string; now: Date; idle: Date } | undefined;
+  const state: {
+    captured: { id: string; now: Date; idle: Date } | undefined;
+  } = { captured: undefined };
   const service = new SessionService(
     fakeStore({
-      async renewSession(id, now, idleExpiresAt) {
-        captured = { id, now, idle: idleExpiresAt };
-        return { ...nearAbsolute, lastActivityAt: now, idleExpiresAt };
+      renewSession: (id, now, idleExpiresAt) => {
+        state.captured = { id, now, idle: idleExpiresAt };
+        return Promise.resolve({
+          ...nearAbsolute,
+          lastActivityAt: now,
+          idleExpiresAt,
+        });
       },
     }),
     () => NOW,
@@ -259,7 +260,7 @@ test('renew writes at the throttle and caps idle expiry at the absolute deadline
 
   const result = await service.renew(nearAbsolute);
   assert.equal(result?.extended, true);
-  assert.deepEqual(captured, {
+  assert.deepEqual(state.captured, {
     id: 'session-1',
     now: NOW,
     idle: nearAbsolute.absoluteExpiresAt,
@@ -272,9 +273,7 @@ test('renew returns null when the session was revoked before the write', async (
   });
   const service = new SessionService(
     fakeStore({
-      async renewSession() {
-        return null;
-      },
+      renewSession: () => Promise.resolve(null),
     }),
     () => NOW,
   );
@@ -286,14 +285,14 @@ test('revoke and list use the current session and clock', async () => {
   const session = makeSession();
   const service = new SessionService(
     fakeStore({
-      async revokeSession(id, userId, reason, now) {
+      revokeSession: (id, userId, reason, now) => {
         calls.push([id, userId, reason, now]);
-        return 'revoked';
+        return Promise.resolve('revoked');
       },
-      async listLiveSessions(userId, now) {
+      listLiveSessions: (userId, now) => {
         assert.equal(userId, 'user-1');
         assert.equal(now, NOW);
-        return [session];
+        return Promise.resolve([session]);
       },
     }),
     () => NOW,
@@ -308,8 +307,9 @@ test('revokeAll bumps the security version through the store', async () => {
   let captured: [string, string, Date] | undefined;
   const service = new SessionService(
     fakeStore({
-      async revokeAllSessions(userId, reason, now) {
+      revokeAllSessions: (userId, reason, now) => {
         captured = [userId, reason, now];
+        return Promise.resolve();
       },
     }),
     () => NOW,
@@ -323,14 +323,16 @@ test('a resolved session carries the version-checked user', async () => {
   const user = { ...makeUser(), securityVersion: 2 };
   const service = new SessionService(
     fakeStore({
-      async resolveSession() {
-        return { session, user } satisfies ResolvedSession;
-      },
+      resolveSession: () =>
+        Promise.resolve({ session, user } satisfies ResolvedSession),
     }),
     () => NOW,
   );
 
-  const resolved = await service.resolve('b'.repeat(43));
-  assert.equal(resolved?.session.securityVersion, 2);
-  assert.equal(resolved?.user.securityVersion, 2);
+  const resolved = must(
+    await service.resolve('b'.repeat(43)),
+    'expected resolved session',
+  );
+  assert.equal(resolved.session.securityVersion, 2);
+  assert.equal(resolved.user.securityVersion, 2);
 });
