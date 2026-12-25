@@ -1,9 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
-import {
-  type BillingWindowQuery,
-  parseBillingWindow,
-} from '../../billing/period.ts';
+import { parseBillingWindow } from '../../billing/period.ts';
 import type { ServiceStore } from '../../db/service/types.ts';
 import { setNoStore } from '../../http/credential-request.ts';
 import {
@@ -17,6 +15,11 @@ interface KeyUsageRouteDeps {
   now?: () => Date;
 }
 
+const BillingWindowQuerySchema = z.looseObject({
+  period: z.unknown().optional(),
+  as_of: z.unknown().optional(),
+});
+
 export function registerKeyUsage(
   app: FastifyInstance,
   deps: KeyUsageRouteDeps,
@@ -24,14 +27,18 @@ export function registerKeyUsage(
   app.get(
     '/v1/billing/key-usage',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {
       const { user } = requireRequestAuth(request);
       const now = deps.now?.() ?? new Date();
+      const parsedQuery = BillingWindowQuerySchema.safeParse(request.query);
       const window = parseBillingWindow(
-        request.query as BillingWindowQuery,
+        parsedQuery.success ? parsedQuery.data : {},
         now,
       );
       const keys = await deps.store.withSnapshot((reader) =>

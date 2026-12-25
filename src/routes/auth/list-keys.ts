@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { setNoStore } from '../../http/credential-request.ts';
 import { HttpError } from '../../http/errors.ts';
@@ -16,7 +17,7 @@ export function registerListKeys(
       setNoStore(reply);
       const auth = requireRequestAuth(request);
       const page = parseKeyPage(request.query);
-      const keys = await deps.store.withSnapshot(async (reader) =>
+      const keys = await deps.store.withSnapshot((reader) =>
         reader.findApiKeysByUserId(auth.user.id),
       );
 
@@ -32,11 +33,11 @@ export function registerListKeys(
   );
 }
 
+const KeyPageQuerySchema = z.looseObject({});
+
 function parseKeyPage(query: unknown): { limit: number; offset: number } {
-  const record =
-    query !== null && typeof query === 'object'
-      ? (query as Record<string, unknown>)
-      : {};
+  const parsed = KeyPageQuerySchema.safeParse(query);
+  const record: { [key: string]: unknown } = parsed.success ? parsed.data : {};
   return {
     limit: parsePageNumber(record.limit, 50, 'limit'),
     offset: parsePageNumber(record.offset, 0, 'offset'),

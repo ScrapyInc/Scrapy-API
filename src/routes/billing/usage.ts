@@ -28,7 +28,10 @@ export function registerUsage(
   app.get(
     '/v1/usage',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {

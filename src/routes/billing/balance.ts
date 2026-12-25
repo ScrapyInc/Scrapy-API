@@ -14,7 +14,10 @@ export function registerBalance(
   app.get(
     '/v1/billing/balance',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [deps.guard.required],
     },
     async (request) => {

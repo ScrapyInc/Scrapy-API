@@ -27,7 +27,10 @@ export function registerLogoutRoute(
     {
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {
@@ -44,7 +47,10 @@ export function registerLogoutRoute(
     {
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {

@@ -1,6 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import type { AppConfig } from '../../config.ts';
 import type {
@@ -13,8 +14,31 @@ import { HttpError } from '../../http/errors.ts';
 const REPLAY_WINDOW_SECONDS = 5;
 const EVENT_ID = /^evt_[a-z0-9]{26}$/;
 const EVENT_TYPE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
-const OCCURRED_AT =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_DATE_HMS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+const ISO_OFFSET = /^[+-]\d{2}:\d{2}$/;
+const DIGITS_ONLY = /^\d+$/;
+const EventEnvelopeSchema = z.looseObject({
+  event_id: z.string(),
+  event_type: z.string(),
+  occurred_at: z.string(),
+  data: z.looseObject({}),
+});
+
+function isOccurredAtTimestamp(value: string): boolean {
+  if (value.length < 20 || !ISO_DATE_HMS.test(value.slice(0, 19))) {
+    return false;
+  }
+  let offsetStart = 19;
+  if (value[offsetStart] === '.') {
+    const endIdx = value.search(/[Z+-]/);
+    const frac =
+      endIdx > offsetStart ? value.slice(offsetStart + 1, endIdx) : '';
+    if (!DIGITS_ONLY.test(frac)) return false;
+    offsetStart = endIdx;
+  }
+  const zone = value.slice(offsetStart);
+  return zone === 'Z' || ISO_OFFSET.test(zone);
+}
 
 export function verifyPaddleSignature(
   body: Buffer,
@@ -49,10 +73,6 @@ export function verifyPaddleSignature(
   );
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function parseEvent(
   raw: Buffer,
   environment: PaddleEnvironment,
@@ -62,28 +82,25 @@ function parseEvent(
     'VALIDATION_ERROR',
     'Invalid Paddle event',
   );
-  let envelope: unknown;
+  let rawEnvelope: unknown;
   try {
-    envelope = JSON.parse(raw.toString('utf8'));
+    rawEnvelope = JSON.parse(raw.toString('utf8'));
   } catch {
     throw invalidEvent;
   }
-  if (!isObject(envelope)) throw invalidEvent;
+  const parsed = EventEnvelopeSchema.safeParse(rawEnvelope);
+  if (!parsed.success) throw invalidEvent;
   const {
     event_id: eventId,
     event_type: eventType,
     occurred_at: occurred,
     data: payload,
-  } = envelope;
+  } = parsed.data;
   if (
-    typeof eventId !== 'string' ||
     !EVENT_ID.test(eventId) ||
-    typeof eventType !== 'string' ||
     eventType.length > 120 ||
     !EVENT_TYPE.test(eventType) ||
-    typeof occurred !== 'string' ||
-    !OCCURRED_AT.test(occurred) ||
-    !isObject(payload)
+    !isOccurredAtTimestamp(occurred)
   ) {
     throw invalidEvent;
   }
@@ -115,7 +132,7 @@ export function registerPaddleWebhook(
     now?: () => Date;
   },
 ): void {
-  app.register(async (webhook) => {
+  app.register((webhook) => {
     webhook.removeAllContentTypeParsers();
     webhook.addContentTypeParser(
       'application/json',
@@ -128,15 +145,18 @@ export function registerPaddleWebhook(
     webhook.post<{ Params: { environment: string }; Body: Buffer }>(
       '/v1/billing/webhooks/paddle/:environment',
       {
-        onRequest: async (request) => {
+        onRequest: (request, _reply, done) => {
           const mediaType = request.headers['content-type']
             ?.split(';')[0]
             ?.trim()
             .toLowerCase();
           const encoding =
             request.headers['content-encoding']?.toLowerCase() ?? 'identity';
-          if (mediaType !== 'application/json' || encoding !== 'identity')
-            throw unsupportedMedia();
+          if (mediaType !== 'application/json' || encoding !== 'identity') {
+            done(unsupportedMedia());
+            return;
+          }
+          done();
         },
       },
       async (request) => {
@@ -170,5 +190,6 @@ export function registerPaddleWebhook(
         return { received: true };
       },
     );
+    return Promise.resolve();
   });
 }

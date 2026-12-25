@@ -20,17 +20,20 @@ export function registerMockPayment(
   service: MockPaymentService,
   requireApiKey: PreHandler,
 ): void {
-  const requireTestKey = async (request: FastifyRequest): Promise<void> => {
+  const requireTestKey = (request: FastifyRequest): Promise<void> => {
     if (request.apiKeyUser?.keyType !== 'test') {
-      throw new HttpError(
-        403,
-        'TEST_KEY_REQUIRED',
-        'Mock payments require a test API key',
+      return Promise.reject(
+        new HttpError(
+          403,
+          'TEST_KEY_REQUIRED',
+          'Mock payments require a test API key',
+        ),
       );
     }
+    return Promise.resolve();
   };
 
-  app.post<{ Body: MockPaymentBody }>(
+  app.post<{ Body: MockPaymentBody | undefined }>(
     MOCK_PAYMENT_PATH,
     { preHandler: [requireApiKey, requireTestKey] },
     async (request, reply) => {
@@ -49,8 +52,12 @@ export function registerMockPayment(
         );
       }
 
+      const apiKeyUser = request.apiKeyUser;
+      if (!apiKeyUser) {
+        throw new HttpError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
       const result = await service.pay({
-        userId: request.apiKeyUser!.id,
+        userId: apiKeyUser.id,
         packId: body.pack_id,
         referenceId: body.reference_id,
       });

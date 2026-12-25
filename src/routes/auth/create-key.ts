@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { generateApiKey } from '../../auth/api-keys.ts';
 import {
@@ -24,7 +25,10 @@ export function registerCreateKey(
       bodyLimit: CREDENTIAL_BODY_LIMIT_BYTES,
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {
@@ -50,6 +54,8 @@ export function registerCreateKey(
   );
 }
 
+const CreateKeyBodySchema = z.looseObject({});
+
 function parseCreateKeyBody(
   body: unknown,
   now: Date,
@@ -59,14 +65,15 @@ function parseCreateKeyBody(
   label: string | null;
   description: string | null;
 } {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+  const parsed = CreateKeyBodySchema.safeParse(body);
+  if (!parsed.success) {
     throw new HttpError(
       400,
       'INVALID_KEY_TYPE',
       'key_type must be "live" or "test"',
     );
   }
-  const record = body as Record<string, unknown>;
+  const record = parsed.data;
   if (record.key_type !== 'live' && record.key_type !== 'test') {
     throw new HttpError(
       400,

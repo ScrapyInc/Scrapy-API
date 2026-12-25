@@ -30,13 +30,19 @@ export function registerMockTopUp(
 ): void {
   const billing = createBillingService(deps.store);
 
-  app.post<{ Body: MockTopUpBody }>(
+  app.post<{ Body: MockTopUpBody | undefined }>(
     '/v1/billing/credits/mock-topup',
     {
-      onRequest: async (_request, reply) => setNoStore(reply),
+      onRequest: (_request, reply, done) => {
+        setNoStore(reply);
+        done();
+      },
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request) => {

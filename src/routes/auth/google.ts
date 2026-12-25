@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 
 import { assertCsrfProof, readCsrfProof } from '../../auth/csrf.ts';
 import type { GoogleFlowService } from '../../auth/google-flow.ts';
@@ -81,11 +82,11 @@ async function resolveOptionalSession(
   return null;
 }
 
+const PurposePeekSchema = z.looseObject({ purpose: z.unknown().optional() });
+
 function peekBodyPurpose(body: unknown): unknown {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return undefined;
-  }
-  return (body as Record<string, unknown>).purpose;
+  const parsed = PurposePeekSchema.safeParse(body);
+  return parsed.success ? parsed.data.purpose : undefined;
 }
 
 async function resolveStartBinding(
@@ -160,9 +161,9 @@ export function registerGoogleRoutes(
   app: FastifyInstance,
   deps: GoogleRouteDeps,
 ): void {
-  app.get('/v1/auth/google/status', async (_request, reply) => {
+  app.get('/v1/auth/google/status', (_request, reply) => {
     setNoStore(reply);
-    return { enabled: true };
+    return Promise.resolve({ enabled: true });
   });
 
   app.post(
@@ -295,7 +296,10 @@ export function registerGoogleRoutes(
     {
       preHandler: [
         deps.guard.required,
-        async (request) => deps.csrf.sessionMutation(request),
+        (request) =>
+          Promise.resolve().then(() => {
+            deps.csrf.sessionMutation(request);
+          }),
       ],
     },
     async (request, reply) => {
