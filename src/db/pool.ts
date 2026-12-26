@@ -1,4 +1,5 @@
 import pg from 'pg';
+import type { Logger } from '../logger/types.ts';
 import type { SqlClient, SqlPool } from './rows.ts';
 
 const { Pool } = pg;
@@ -116,6 +117,28 @@ export function databasePoolCounts(pool: SqlPool) {
   };
 }
 
+export function logIdleDatabaseErrors(
+  pool: pg.Pool,
+  logger: Logger,
+  database: string,
+): void {
+  pool.on('error', (error) => {
+    logger.warn('Idle database connection failed', {
+      database,
+      databaseCode: databaseCode(error),
+      errorKind: classifyDatabaseError(error),
+    });
+  });
+}
+
+function createPoolWithClientErrorHandler(options: pg.PoolConfig): pg.Pool {
+  const pool = new Pool(options);
+  pool.on('connect', (client) => {
+    client.on('error', () => undefined);
+  });
+  return pool;
+}
+
 export async function queryPool(
   pool: Pick<SqlPool, 'connect'>,
   text: string,
@@ -178,7 +201,7 @@ export function createPool(
     url.searchParams.set('sslmode', 'verify-full');
     if (sslRootCert) url.searchParams.set('sslrootcert', sslRootCert);
   }
-  const pool = new Pool({
+  return createPoolWithClientErrorHandler({
     connectionString: url.toString(),
     max: options.max ?? 5,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
@@ -187,7 +210,6 @@ export function createPool(
       ? undefined
       : { rejectUnauthorized: true },
   });
-  return pool;
 }
 
 export function createServicePool(
@@ -203,7 +225,7 @@ export function createServicePool(
   if (!isLocalDatabase(connectionString)) {
     url.searchParams.set('sslmode', 'verify-full');
   }
-  const pool = new Pool({
+  return createPoolWithClientErrorHandler({
     connectionString: url.toString(),
     max: poolOptions.max ?? 4,
     connectionTimeoutMillis: poolOptions.connectionTimeoutMillis ?? 5_000,
@@ -212,7 +234,6 @@ export function createServicePool(
       ? undefined
       : { rejectUnauthorized: true },
   });
-  return pool;
 }
 
 export function createEvalsPool(
@@ -225,7 +246,7 @@ export function createEvalsPool(
   if (!local) {
     url.searchParams.set('sslmode', 'verify-full');
   }
-  return new Pool({
+  return createPoolWithClientErrorHandler({
     connectionString: url.toString(),
     max: 2,
     connectionTimeoutMillis: connectionTimeoutMs,

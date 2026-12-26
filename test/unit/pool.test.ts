@@ -14,9 +14,12 @@ import {
   createEvalsPool,
   createPool,
   createServicePool,
+  logIdleDatabaseErrors,
   queryPool,
   readDatabaseErrorMeta,
 } from '../../src/db/pool.ts';
+import { createLoggerFactory } from '../../src/logger/factory.ts';
+import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import { must } from '../helpers/assert.ts';
 
 const SslOptionsSchema = z.looseObject({
@@ -150,6 +153,58 @@ test('queryPool preserves the result and releases the client', async () => {
   assert.equal(await queryPool(pool, 'SELECT $1', [1]), result);
   assert.deepEqual(query.mock.calls[0]?.arguments, ['SELECT $1', [1]]);
   assert.deepEqual(release.mock.calls[0]?.arguments, [false]);
+});
+
+test('a pooled client can emit a connection error without crashing while checked out', async () => {
+  const pool = createServicePool(
+    'postgresql://app@127.0.0.1/service_db',
+    15_000,
+  );
+  const client = new pg.Client(pool.options);
+  const error = Object.assign(new Error('read ECONNRESET'), {
+    code: 'ECONNRESET',
+  });
+
+  try {
+    pool.emit('connect', client);
+    assert.doesNotThrow(() => client.emit('error', error));
+  } finally {
+    await pool.end();
+  }
+});
+
+test('idle pool errors are reported with a database label and a safe code', async () => {
+  const pool = createServicePool(
+    'postgresql://app@127.0.0.1/service_db',
+    15_000,
+  );
+  const transport = createMemoryTransport();
+  const logger = createLoggerFactory({
+    level: 'warn',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
+  }).create();
+  const error = Object.assign(new Error('private connection detail'), {
+    code: 'ECONNRESET',
+  });
+
+  try {
+    logIdleDatabaseErrors(pool, logger, 'service');
+    pool.emit('error', error);
+    const [record] = transport.records;
+    assert.ok(record);
+    assert.equal(record.message, 'Idle database connection failed');
+    assert.equal(record.meta.database, 'service');
+    assert.equal(record.meta.databaseCode, 'ECONNRESET');
+    assert.equal(record.meta.errorKind, 'connection_error');
+    assert.doesNotMatch(
+      JSON.stringify(transport.records),
+      /private connection detail/,
+    );
+  } finally {
+    await pool.end();
+  }
 });
 
 test('queryPool records connect and query failures on the original errors', async () => {

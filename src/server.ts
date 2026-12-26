@@ -9,6 +9,7 @@ import {
   createEvalsPool,
   createPool,
   createServicePool,
+  logIdleDatabaseErrors,
   queryPool,
   readDatabaseErrorMeta,
 } from './db/pool.ts';
@@ -226,7 +227,11 @@ async function validateStartupDependencies(
   redisClient: RedisInstance,
   sandboxPool?: Pool,
 ): Promise<void> {
-  const catalogOk = await checkDatabase(logger, catalogPool, 'catalog');
+  logIdleDatabaseErrors(catalogPool, logger, 'catalog');
+  logIdleDatabaseErrors(servicePool, logger, 'service');
+  const catalogOk = await checkDatabase(logger, catalogPool, 'catalog', {
+    retryConnectTimeout: true,
+  });
   if (!catalogOk) {
     throw new Error('Catalog database unavailable at startup');
   }
@@ -247,6 +252,7 @@ async function validateStartupDependencies(
   logger.info('Redis connection verified');
 
   if (sandboxPool) {
+    logIdleDatabaseErrors(sandboxPool, logger, 'sandbox-service');
     const sandboxOk = await checkDatabase(
       logger,
       sandboxPool,
