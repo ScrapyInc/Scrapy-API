@@ -50,18 +50,23 @@ export async function start(
     });
   }
 
+  const retainIdleConnection = config.logEnv === 'development';
+  const databasePoolOptions = {
+    min: Number(retainIdleConnection),
+    connectionTimeoutMillis: config.dbConnectionTimeoutMs,
+  };
   const catalogPool = createPool(
     config.databaseUrl,
     config.dbQueryTimeoutMs,
     config.databaseSslRootCert,
     {
+      ...databasePoolOptions,
       max: config.dbPoolMax,
-      connectionTimeoutMillis: config.dbConnectionTimeoutMs,
     },
   );
   const servicePoolOptions = {
+    ...databasePoolOptions,
     max: config.serviceDbPoolMax,
-    connectionTimeoutMillis: config.dbConnectionTimeoutMs,
   };
   const servicePool = createServicePool(
     config.serviceDatabaseUrl,

@@ -195,13 +195,21 @@ export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
     let admissionWaitMs = 0;
     let connectStarted = started;
     let connectedAt: number | undefined;
-    const read = (waitMs: number) => {
+    const read = async (waitMs: number) => {
       admissionWaitMs = waitMs;
       options.onAdmitted?.();
       connectStarted = performance.now();
-      return this.readSnapshot(fn, () => {
-        connectedAt = performance.now();
+      let checkoutEnded = connectStarted;
+      const result = await this.readSnapshot(fn, () => {
+        checkoutEnded = performance.now();
+        connectedAt = checkoutEnded;
       });
+      this.logger.debug('Catalog snapshot complete', {
+        admissionWaitMs,
+        connectMs: checkoutEnded - connectStarted,
+        snapshotMs: performance.now() - checkoutEnded,
+      });
+      return result;
     };
     try {
       if (this.gate) return await this.gate.run(read, options);

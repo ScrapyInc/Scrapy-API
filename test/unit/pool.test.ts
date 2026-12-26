@@ -123,15 +123,17 @@ test('createServicePool uses SSL for remote connections', async () => {
 test('catalog and service pools accept sizing overrides and keep their defaults', async () => {
   const url = 'postgresql://app@localhost/catalog';
   const catalog = createPool(url, 15_000);
-  const options = { max: 12, connectionTimeoutMillis: 900 };
+  const options = { max: 12, min: 1, connectionTimeoutMillis: 900 };
   const customCatalog = createPool(url, 15_000, undefined, options);
   const customService = createServicePool(url, 15_000, options);
   const legacyService = createServicePool(url, 15_000, 700);
   try {
     assert.equal(catalog.options.max, 5);
+    assert.equal(catalog.options.min, 0);
     assert.equal(catalog.options.connectionTimeoutMillis, 5_000);
     for (const pool of [customCatalog, customService]) {
       assert.equal(pool.options.max, 12);
+      assert.equal(pool.options.min, 1);
       assert.equal(pool.options.connectionTimeoutMillis, 900);
     }
     assert.equal(legacyService.options.connectionTimeoutMillis, 700);

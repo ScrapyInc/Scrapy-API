@@ -6,6 +6,7 @@ const { Pool } = pg;
 
 interface PoolOptions {
   max?: number;
+  min?: number;
   connectionTimeoutMillis?: number;
 }
 
@@ -204,6 +205,7 @@ export function createPool(
   return createPoolWithClientErrorHandler({
     connectionString: url.toString(),
     max: options.max ?? 5,
+    min: options.min,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
     statement_timeout: statementTimeoutMs,
     ssl: isLocalDatabase(connectionString)
@@ -228,6 +230,7 @@ export function createServicePool(
   return createPoolWithClientErrorHandler({
     connectionString: url.toString(),
     max: poolOptions.max ?? 4,
+    min: poolOptions.min,
     connectionTimeoutMillis: poolOptions.connectionTimeoutMillis ?? 5_000,
     statement_timeout: statementTimeoutMs,
     ssl: isLocalDatabase(connectionString)

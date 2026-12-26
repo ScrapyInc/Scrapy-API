@@ -47,6 +47,8 @@ Connection and query failures log `phase` and `databaseCode` without driver mess
 
 `DB_CONNECTION_TIMEOUT_MS` defaults to 15000 in development and 5000 in other environments. An explicit value overrides the default. A startup log with `errorKind: connect_timeout` and `phase: connect` means PostgreSQL did not finish connecting within that window. The startup `SELECT 1` runs after the connection succeeds.
 
+Development keeps one established connection in each catalog and service pool after idle eviction. The `Catalog snapshot complete` debug log reports the admission wait, pool checkout, and snapshot duration separately.
+
 `POST /v1/refreshes` is implemented. It admits a run only when all four GitHub settings below are present, then asks GitHub to dispatch a workflow. The scraper does not yet have a manual-run path, so a successful dispatch does not finish ingestion. Without those settings the route returns `503 DISPATCH_UNAVAILABLE` and does not create a run.
 
 These four are required together only for dispatch:
