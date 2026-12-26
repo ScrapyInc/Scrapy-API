@@ -1,16 +1,28 @@
 import { pathToFileURL } from 'node:url';
-import { z } from 'zod';
+import type { Pool } from 'pg';
 import { buildApp } from './app.ts';
 import { startSessionCleanup } from './auth/cleanup.ts';
 import { buildSearchTraceConfigSnapshot, loadConfig } from './config.ts';
 import { PgCatalog } from './db/catalog.ts';
 import { createConcurrencyGate } from './db/limiter.ts';
-import { createEvalsPool, createPool, createServicePool } from './db/pool.ts';
-import { createRedisClient, validateRedisConnection } from './db/redis.ts';
+import {
+  createEvalsPool,
+  createPool,
+  createServicePool,
+  queryPool,
+  readDatabaseErrorMeta,
+} from './db/pool.ts';
+import {
+  createRedisClient,
+  type RedisInstance,
+  validateRedisConnection,
+} from './db/redis.ts';
+import type { SqlPool } from './db/rows.ts';
 import { PgServiceStore } from './db/service/store.ts';
 import type { MeteringDeps } from './http/metering-middleware.ts';
 import { createLoggerFactory } from './logger/factory.ts';
 import { createConsoleTransport } from './logger/transports/console.ts';
+import type { Logger } from './logger/types.ts';
 import { PgRefreshStore } from './refresh/store.ts';
 import { createHybridSearch } from './search/hybrid-search.ts';
 import { createGeminiQueryEmbedder } from './search/query-embedder.ts';
@@ -79,7 +91,7 @@ export async function start(
   );
 
   if (evalsPool) {
-    const evalsOk = await checkDatabase(logger, evalsPool);
+    const evalsOk = await checkDatabase(logger, evalsPool, 'evals');
     if (evalsOk) {
       logger.info('Evals database connection verified');
     } else {
@@ -140,10 +152,14 @@ export async function start(
     config,
     logger,
     readyCheck: async () => {
-      const catalogOk = await checkDatabase(logger, catalogPool);
+      const catalogOk = await checkDatabase(logger, catalogPool, 'catalog');
       if (!catalogOk) return false;
 
-      const serviceOk = await checkDatabase(logger, activeServicePool);
+      const serviceOk = await checkDatabase(
+        logger,
+        activeServicePool,
+        sandboxPool ? 'sandbox-service' : 'service',
+      );
       if (!serviceOk) return false;
 
       const redisOk = await validateRedisConnection(redisClient);
@@ -203,10 +219,6 @@ export async function start(
   logger.info('listening', { port: config.port });
 }
 
-import type { Pool, PoolClient } from 'pg';
-import type { RedisInstance } from './db/redis.ts';
-import type { Logger } from './logger/types.ts';
-
 async function validateStartupDependencies(
   logger: Logger,
   catalogPool: Pool,
@@ -214,13 +226,15 @@ async function validateStartupDependencies(
   redisClient: RedisInstance,
   sandboxPool?: Pool,
 ): Promise<void> {
-  const catalogOk = await checkDatabase(logger, catalogPool);
+  const catalogOk = await checkDatabase(logger, catalogPool, 'catalog');
   if (!catalogOk) {
     throw new Error('Catalog database unavailable at startup');
   }
   logger.info('Catalog database connection verified');
 
-  const serviceOk = await checkDatabase(logger, servicePool);
+  const serviceOk = await checkDatabase(logger, servicePool, 'service', {
+    retryConnectTimeout: true,
+  });
   if (!serviceOk) {
     throw new Error('Service database unavailable at startup');
   }
@@ -233,7 +247,14 @@ async function validateStartupDependencies(
   logger.info('Redis connection verified');
 
   if (sandboxPool) {
-    const sandboxOk = await checkDatabase(logger, sandboxPool);
+    const sandboxOk = await checkDatabase(
+      logger,
+      sandboxPool,
+      'sandbox-service',
+      {
+        retryConnectTimeout: true,
+      },
+    );
     if (!sandboxOk) {
       throw new Error('Sandbox service database unavailable at startup');
     }
@@ -241,30 +262,33 @@ async function validateStartupDependencies(
   }
 }
 
-const DbErrorSchema = z.looseObject({
-  code: z.string().optional(),
-  name: z.string().optional(),
-  message: z.string().optional(),
-});
-
-async function checkDatabase(logger: Logger, pool: Pool): Promise<boolean> {
-  let client: PoolClient | undefined;
-  try {
-    client = await pool.connect();
-    await client.query('SELECT 1');
-    return true;
-  } catch (error) {
-    const parsed = DbErrorSchema.safeParse(error);
-    const details = parsed.success ? parsed.data : {};
-    logger.warn('Database check failed', {
-      code: details.code,
-      name: details.name,
-      message: details.message ?? String(error),
-    });
-    return false;
-  } finally {
-    client?.release();
+export async function checkDatabase(
+  logger: Logger,
+  pool: Pick<SqlPool, 'connect'>,
+  database: 'catalog' | 'service' | 'sandbox-service' | 'evals',
+  { retryConnectTimeout = false } = {},
+): Promise<boolean> {
+  const maxAttempts = retryConnectTimeout ? 2 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await queryPool(pool, 'SELECT 1');
+      return true;
+    } catch (error) {
+      const details = readDatabaseErrorMeta(error);
+      const willRetry =
+        attempt < maxAttempts &&
+        details?.phase === 'connect' &&
+        details.errorKind === 'connect_timeout';
+      logger.warn('Database check failed', {
+        database,
+        attempt,
+        willRetry,
+        ...details,
+      });
+      if (!willRetry) return false;
+    }
   }
+  return false;
 }
 
 function invokedDirectly(): boolean {

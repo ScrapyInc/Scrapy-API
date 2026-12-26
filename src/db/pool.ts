@@ -86,7 +86,8 @@ export function classifyDatabaseError(error: unknown): DatabaseErrorKind {
     typeof error === 'object' &&
     error !== null &&
     'message' in error &&
-    error.message === 'timeout exceeded when trying to connect'
+    (error.message === 'timeout exceeded when trying to connect' ||
+      error.message === 'Connection terminated due to connection timeout')
   ) {
     return 'connect_timeout';
   }
