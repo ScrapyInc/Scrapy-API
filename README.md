@@ -45,6 +45,8 @@ For Render, upload the CA as a secret file (for example `supabase-ca.crt`) and s
 
 Connection and query failures log `phase` and `databaseCode` without driver messages, credentials, or query text. `SELF_SIGNED_CERT_IN_CHAIN` means the database CA needs configuring. `/health/ready` checks connectivity; `/health/live` only checks that the process is running.
 
+`DB_CONNECTION_TIMEOUT_MS` defaults to 15000 in development and 5000 in other environments. An explicit value overrides the default. A startup log with `errorKind: connect_timeout` and `phase: connect` means PostgreSQL did not finish connecting within that window. The startup `SELECT 1` runs after the connection succeeds.
+
 `POST /v1/refreshes` is implemented. It admits a run only when all four GitHub settings below are present, then asks GitHub to dispatch a workflow. The scraper does not yet have a manual-run path, so a successful dispatch does not finish ingestion. Without those settings the route returns `503 DISPATCH_UNAVAILABLE` and does not create a run.
 
 These four are required together only for dispatch:

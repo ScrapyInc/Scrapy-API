@@ -297,7 +297,7 @@ export function loadConfig(
     dbConnectionTimeoutMs: readInt(
       env,
       'DB_CONNECTION_TIMEOUT_MS',
-      5_000,
+      logEnv === 'development' ? 15_000 : 5_000,
       500,
       30_000,
       invalid,

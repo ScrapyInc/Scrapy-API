@@ -566,7 +566,7 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
   assert.equal(config.refreshRateLimitPerMinute, 5);
   assert.equal(config.dbPoolMax, 5);
   assert.equal(config.serviceDbPoolMax, 4);
-  assert.equal(config.dbConnectionTimeoutMs, 5_000);
+  assert.equal(config.dbConnectionTimeoutMs, 15_000);
   assert.equal(config.dbConcurrency, 4);
   assert.equal(config.dbQueueMax, 8);
   assert.equal(config.dbQueueTimeoutMs, 2_000);
@@ -676,6 +676,11 @@ test('production cannot keep a debug log level', () => {
     LOG_LEVEL: 'debug',
   });
   assert.equal(config.logLevel, 'info');
+});
+
+test('production defaults to a five-second database connection timeout', () => {
+  const config = loadConfig({ ...baseEnv(), LOG_ENV: 'production' });
+  assert.equal(config.dbConnectionTimeoutMs, 5_000);
 });
 
 test('a remote database URL cannot disable TLS', () => {
