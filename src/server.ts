@@ -15,6 +15,7 @@ import {
 } from './db/pool.ts';
 import {
   createRedisClient,
+  createSearchCacheRedisClient,
   type RedisInstance,
   validateRedisConnection,
 } from './db/redis.ts';
@@ -81,6 +82,10 @@ export async function start(
       )
     : undefined;
   const redisClient = createRedisClient(config.redisUrl);
+  const cacheRedisClient = createOptionalCacheRedisClient(
+    config.cacheSearch,
+    config.redisUrl,
+  );
   const evalsPool = config.evalsDatabaseUrl
     ? createEvalsPool(config.evalsDatabaseUrl, config.evalsTraceTimeoutMs)
     : undefined;
@@ -96,16 +101,7 @@ export async function start(
     sandboxPool,
   );
 
-  if (evalsPool) {
-    const evalsOk = await checkDatabase(logger, evalsPool, 'evals');
-    if (evalsOk) {
-      logger.info('Evals database connection verified');
-    } else {
-      logger.warn(
-        'Evals database unavailable at startup; search tracing will continue asynchronously',
-      );
-    }
-  }
+  await logEvalsStartup(logger, evalsPool);
 
   const activeServicePool = sandboxPool ?? servicePool;
   const meteringDeps: MeteringDeps = {
@@ -189,6 +185,7 @@ export async function start(
     servicePool: activeServicePool,
     ...(sandboxPool ? { sandboxServicePool: sandboxPool } : {}),
     redis: redisClient,
+    ...(cacheRedisClient ? { cacheRedis: cacheRedisClient } : {}),
     refresh: { store: new PgRefreshStore(catalogPool) },
     metering: meteringDeps,
   });
@@ -208,6 +205,7 @@ export async function start(
     await servicePool.end();
     if (sandboxPool) await sandboxPool.end();
     if (evalsPool) await evalsPool.end();
+    cacheRedisClient?.disconnect();
     await redisClient.quit();
     await factory.shutdown();
   };
@@ -223,6 +221,29 @@ export async function start(
   process.once('SIGINT', handleSignal);
   await app.listen({ port: config.port, host: config.host });
   logger.info('listening', { port: config.port });
+}
+
+async function logEvalsStartup(
+  logger: Logger,
+  evalsPool: Pool | undefined,
+): Promise<void> {
+  if (!evalsPool) return;
+  const evalsOk = await checkDatabase(logger, evalsPool, 'evals');
+  if (evalsOk) {
+    logger.info('Evals database connection verified');
+    return;
+  }
+  logger.warn(
+    'Evals database unavailable at startup; search tracing will continue asynchronously',
+  );
+}
+
+function createOptionalCacheRedisClient(
+  cacheSearch: boolean,
+  redisUrl: string,
+): RedisInstance | undefined {
+  if (!cacheSearch) return undefined;
+  return createSearchCacheRedisClient(redisUrl);
 }
 
 async function validateStartupDependencies(

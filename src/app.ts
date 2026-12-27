@@ -70,6 +70,7 @@ interface CommonAppOptions {
   servicePool?: SqlPool;
   sandboxServicePool?: SqlPool;
   redis?: AppRedis;
+  cacheRedis?: SearchCacheRedis;
   refresh?: Omit<RefreshDeps, 'config' | 'logger' | 'rateLimit' | 'now'> & {
     rateLimit?: RateLimiter;
     now?: () => Date;
@@ -374,13 +375,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const resolvedSearchConfig = resolveSearchConfig(options);
   registerReady(app, options.readyCheck ?? (() => Promise.resolve(false)));
   if (options.catalog && resolvedSearchConfig) {
+    const searchCacheRedis = options.cacheRedis ?? options.redis;
     registerSearch(app, options.catalog, logger, {
       rateLimit,
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: meteringDeps,
       searchConfig: resolvedSearchConfig,
       cacheSearch: options.config.cacheSearch,
-      ...(options.redis ? { redis: options.redis } : {}),
+      ...(searchCacheRedis ? { redis: searchCacheRedis } : {}),
     });
   }
   registerPlayground(

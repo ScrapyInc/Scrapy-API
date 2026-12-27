@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 
 import {
-  createRedisClient,
+  createSearchCacheRedisClient,
   validateRedisConnection,
 } from '../../src/db/redis.ts';
 import { createSearchResultCache } from '../../src/search/result-cache.ts';
 
-const redis = createRedisClient(
+const redis = createSearchCacheRedisClient(
   process.env.REDIS_URL ?? 'redis://localhost:6379',
 );
 const keys: string[] = [];

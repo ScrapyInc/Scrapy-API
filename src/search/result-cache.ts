@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { decodeWithSchema, parseJsonUnknown } from '../contracts/decode.ts';
 import type { SearchResult } from './row-result.ts';
 
-export const SEARCH_CACHE_TTL_SECONDS = 3600;
-export const SEARCH_CACHE_TIMEOUT_MS = 25;
+const SEARCH_CACHE_TTL_SECONDS = 3600;
+const SEARCH_CACHE_TIMEOUT_MS = 25;
 
 export interface SearchCacheRedis {
   get(key: string): Promise<string | null>;
@@ -17,7 +17,7 @@ export interface SearchCacheRedis {
   ): Promise<'OK' | null>;
 }
 
-export type SearchCacheRead =
+type SearchCacheRead =
   | { kind: 'hit'; items: SearchResult[] }
   | { kind: 'miss' }
   | { kind: 'bypass' };
