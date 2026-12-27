@@ -2,9 +2,14 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { parseApiKey, validateApiKey } from '../auth/api-keys.ts';
 import type { SqlPool } from '../db/rows.ts';
 import { createServiceStore } from '../db/service/index.ts';
-import type { ServiceStore } from '../db/service/types.ts';
+import type { ServiceStore, Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
+
+export interface PreloadedMeteringData {
+  tier: Tier | null;
+  creditBalance: number;
+}
 
 interface ApiKeyUser {
   id: string;
@@ -12,6 +17,7 @@ interface ApiKeyUser {
   tier: string;
   apiKeyId: string;
   keyType: 'live' | 'test';
+  meteringData?: PreloadedMeteringData;
 }
 
 declare module 'fastify' {
@@ -21,6 +27,8 @@ declare module 'fastify' {
 }
 
 export type ApiKeyMiddleware = ReturnType<typeof createApiKeyMiddleware>;
+
+const MAX_TRACKED_TOUCH_KEYS = 10_000;
 
 export function createApiKeyMiddleware(
   servicePool: SqlPool,
@@ -42,6 +50,43 @@ export function createApiKeyMiddleware(
   const touchApiKeyLastUsed =
     options?.touchApiKeyLastUsed ??
     ((id, n, spacer) => store.touchApiKeyLastUsed(id, n, spacer));
+  const lastTouchStartedAt = new Map<string, number>();
+
+  function scheduleTouch(
+    request: FastifyRequest,
+    apiKeyId: string,
+    lastUsedAt: Date | null,
+    currentNow: Date,
+  ): void {
+    const currentMs = currentNow.getTime();
+    const dbStale =
+      lastUsedAt === null ||
+      currentMs - lastUsedAt.getTime() >= lastUsedSpacerMs;
+    if (!dbStale) return;
+
+    const lastDispatched = lastTouchStartedAt.get(apiKeyId);
+    const localStale =
+      lastUsedSpacerMs === 0 ||
+      lastDispatched === undefined ||
+      currentMs - lastDispatched >= lastUsedSpacerMs;
+    if (!localStale) return;
+
+    if (lastUsedSpacerMs > 0) {
+      if (lastTouchStartedAt.size >= MAX_TRACKED_TOUCH_KEYS) {
+        lastTouchStartedAt.clear();
+      }
+      lastTouchStartedAt.set(apiKeyId, currentMs);
+    }
+
+    void touchApiKeyLastUsed(apiKeyId, currentNow, lastUsedSpacerMs).catch(
+      (err: unknown) => {
+        if (lastTouchStartedAt.get(apiKeyId) === currentMs) {
+          lastTouchStartedAt.delete(apiKeyId);
+        }
+        request.log.error({ err, apiKeyId }, 'api_key_last_used_update_failed');
+      },
+    );
+  }
 
   return async (
     request: FastifyRequest,
@@ -64,13 +109,12 @@ export function createApiKeyMiddleware(
     }
 
     const { keyId, secret } = parsed;
-
-    const apiKey = await store.withSnapshot(async (reader) =>
-      reader.findApiKeyByKeyId(keyId),
-    );
-    if (!apiKey) {
+    const resolved = await store.resolveApiKeyContext(keyId);
+    if (!resolved) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
+
+    const { apiKey, user, tier, creditBalance } = resolved;
 
     if (!apiKey.isActive) {
       throw new HttpError(401, 'API_KEY_REVOKED', 'API key has been revoked');
@@ -80,7 +124,8 @@ export function createApiKeyMiddleware(
       throw new HttpError(401, 'API_KEY_REVOKED', 'API key has been revoked');
     }
 
-    if (apiKey.expiresAt && apiKey.expiresAt < new Date()) {
+    const currentNow = now();
+    if (apiKey.expiresAt && apiKey.expiresAt < currentNow) {
       throw new HttpError(401, 'API_KEY_EXPIRED', 'API key has expired');
     }
 
@@ -89,28 +134,11 @@ export function createApiKeyMiddleware(
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    const user = await store.withSnapshot(async (reader) =>
-      reader.findUserById(apiKey.userId),
-    );
     if (!user) {
       throw new HttpError(401, 'INVALID_API_KEY', 'Invalid API key');
     }
 
-    const currentNow = now();
-    const shouldUpdate =
-      apiKey.lastUsedAt === null ||
-      currentNow.getTime() - apiKey.lastUsedAt.getTime() >= lastUsedSpacerMs;
-
-    if (shouldUpdate) {
-      try {
-        await touchApiKeyLastUsed(apiKey.id, currentNow, lastUsedSpacerMs);
-      } catch (err) {
-        request.log.error(
-          { err, apiKeyId: apiKey.id },
-          'api_key_last_used_update_failed',
-        );
-      }
-    }
+    scheduleTouch(request, apiKey.id, apiKey.lastUsedAt, currentNow);
 
     request.apiKeyUser = {
       id: user.id,
@@ -118,6 +146,10 @@ export function createApiKeyMiddleware(
       tier: user.tierId,
       apiKeyId: apiKey.id,
       keyType: apiKey.keyType,
+      meteringData: {
+        tier,
+        creditBalance,
+      },
     };
   };
 }
