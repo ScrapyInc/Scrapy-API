@@ -1107,6 +1107,7 @@ for (const [maxQueue, errorKind] of [
       maxConcurrency: 1,
       maxQueue,
       queueTimeoutMs: 20,
+      retryAfterMs: 3_000,
     });
     const release = Promise.withResolvers<undefined>();
     const active = gate.run(() => release.promise);
@@ -1139,7 +1140,7 @@ for (const [maxQueue, errorKind] of [
         (error: unknown) => {
           assert.ok(error instanceof HttpError);
           assert.equal(error.message, 'Database busy');
-          assert.equal(error.retryAfterSeconds, 2);
+          assert.equal(error.retryAfterSeconds, 3);
           assert.equal(readDatabaseErrorMeta(error)?.errorKind, errorKind);
           const trace = must(readSearchErrorTrace(error));
           assert.equal(trace.errorStage, 'local_db');

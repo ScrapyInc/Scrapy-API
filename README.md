@@ -64,6 +64,8 @@ These four are required together only for dispatch:
 
 Optional values default to a 48-hour stale window, 60 search requests per minute, 5 refresh triggers per minute, a 15-second database statement timeout, a 30-second request budget, and database concurrency of 2. `LOG_ENV=production` forces the log level to at least `info`.
 
+`SERATCH_RETRY_AFTER` defaults to 3,000 ms. When the catalog queue is full or admission times out, the API rounds this delay up to whole seconds for the `Retry-After` header.
+
 ## Console authentication
 
 The console uses an opaque session cookie. There is no JWT and no `/v1/auth/login` or `/v1/auth/refresh` route. Search, refresh, and billing top-up still require a bearer API key. A session cookie cannot call those routes, and an API key cannot call console routes.

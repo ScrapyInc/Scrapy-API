@@ -74,6 +74,7 @@ export function createTestConfig(
     dbConcurrency: 4,
     dbQueueMax: 8,
     dbQueueTimeoutMs: 2_000,
+    searchRetryAfterMs: 3_000,
     requestTimeoutMs: 30_000,
     searchRateLimitPerMinute: 60,
     refreshRateLimitPerMinute: 5,

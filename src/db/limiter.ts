@@ -5,6 +5,7 @@ interface GateOptions {
   maxConcurrency: number;
   maxQueue: number;
   queueTimeoutMs: number;
+  retryAfterMs: number;
 }
 
 interface Waiter {
@@ -14,13 +15,14 @@ interface Waiter {
 function busyError(
   errorKind: 'concurrency_limit' | 'queue_timeout',
   admissionWaitMs: number,
+  retryAfterSeconds: number,
 ): HttpError {
   const error = new HttpError(
     503,
     'UNAVAILABLE',
     'Database busy',
     undefined,
-    2,
+    retryAfterSeconds,
   );
   attachDatabaseErrorMeta(error, {
     phase: 'admission',
@@ -37,7 +39,9 @@ export function createConcurrencyGate({
   maxConcurrency,
   maxQueue,
   queueTimeoutMs,
+  retryAfterMs,
 }: GateOptions) {
+  const retryAfterSeconds = Math.ceil(retryAfterMs / 1_000);
   let inFlight = 0;
   const admissions: Waiter[] = [];
   const continuations: Waiter[] = [];
@@ -50,7 +54,7 @@ export function createConcurrencyGate({
       return 0;
     }
     if (priority === 'normal' && admissions.length >= maxQueue) {
-      throw busyError('concurrency_limit', 0);
+      throw busyError('concurrency_limit', 0, retryAfterSeconds);
     }
 
     const queue = priority === 'continuation' ? continuations : admissions;
@@ -64,7 +68,13 @@ export function createConcurrencyGate({
       };
       const timeout = setTimeout(() => {
         queue.splice(queue.indexOf(waiter), 1);
-        reject(busyError('queue_timeout', performance.now() - started));
+        reject(
+          busyError(
+            'queue_timeout',
+            performance.now() - started,
+            retryAfterSeconds,
+          ),
+        );
       }, queueTimeoutMs);
       queue.push(waiter);
     });

@@ -134,6 +134,7 @@ test('catalog gives queued vector hydration priority over new snapshots', async 
     maxConcurrency: 1,
     maxQueue: 1,
     queueTimeoutMs: 200,
+    retryAfterMs: 3_000,
   });
   const release = Promise.withResolvers<undefined>();
   const active = gate.run(() => release.promise);

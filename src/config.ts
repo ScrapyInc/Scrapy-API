@@ -77,6 +77,7 @@ export interface AppConfig {
   dbConcurrency: number;
   dbQueueMax: number;
   dbQueueTimeoutMs: number;
+  searchRetryAfterMs: number;
   requestTimeoutMs: number;
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
@@ -319,6 +320,14 @@ export function loadConfig(
       2_000,
       100,
       30_000,
+      invalid,
+    ),
+    searchRetryAfterMs: readInt(
+      env,
+      'SERATCH_RETRY_AFTER',
+      3_000,
+      1,
+      Number.MAX_SAFE_INTEGER,
       invalid,
     ),
     requestTimeoutMs,

@@ -9,7 +9,7 @@ function isBusy(error: unknown, kind: 'concurrency_limit' | 'queue_timeout') {
   assert.equal(error.statusCode, 503);
   assert.equal(error.code, 'UNAVAILABLE');
   assert.equal(error.message, 'Database busy');
-  assert.equal(error.retryAfterSeconds, 2);
+  assert.equal(error.retryAfterSeconds, 4);
   assert.equal(readDatabaseErrorMeta(error)?.errorKind, kind);
   return true;
 }
@@ -19,6 +19,7 @@ test('a 15-call burst caps parallel work at four and sheds the last seven immedi
     maxConcurrency: 4,
     maxQueue: 4,
     queueTimeoutMs: 200,
+    retryAfterMs: 3_500,
   });
   const release = Promise.withResolvers<undefined>();
   const order: number[] = [];
@@ -68,6 +69,7 @@ test('continuations bypass a full queue and run ahead of FIFO normal waiters', a
     maxConcurrency: 1,
     maxQueue: 2,
     queueTimeoutMs: 200,
+    retryAfterMs: 3_000,
   });
   const release = Promise.withResolvers<undefined>();
   const active = gate.run(() => release.promise);
@@ -97,6 +99,7 @@ test('timed-out waiters in both queues are removed without consuming capacity', 
     maxConcurrency: 1,
     maxQueue: 1,
     queueTimeoutMs: 15,
+    retryAfterMs: 3_500,
   });
   const release = Promise.withResolvers<undefined>();
   const active = gate.run(() => release.promise);

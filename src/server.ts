@@ -113,6 +113,7 @@ export async function start(
     maxConcurrency: config.dbConcurrency,
     maxQueue: config.dbQueueMax,
     queueTimeoutMs: config.dbQueueTimeoutMs,
+    retryAfterMs: config.searchRetryAfterMs,
   });
   const catalog = new PgCatalog(catalogPool, logger, catalogGate);
   const semanticSearch = config.semanticSearch;

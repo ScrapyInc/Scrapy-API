@@ -570,6 +570,7 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
   assert.equal(config.dbConcurrency, 4);
   assert.equal(config.dbQueueMax, 8);
   assert.equal(config.dbQueueTimeoutMs, 2_000);
+  assert.equal(config.searchRetryAfterMs, 3_000);
   assert.equal(config.githubRepository, '');
   assert.equal(config.githubToken, '');
   assert.equal(config.cacheSearch, true);
@@ -616,6 +617,7 @@ const databaseIntegerSettings = [
   ['DB_CONCURRENCY', 'dbConcurrency', 1, 50],
   ['DB_QUEUE_MAX', 'dbQueueMax', 0, 200],
   ['DB_QUEUE_TIMEOUT_MS', 'dbQueueTimeoutMs', 100, 30_000],
+  ['SERATCH_RETRY_AFTER', 'searchRetryAfterMs', 1, Number.MAX_SAFE_INTEGER],
 ] as const;
 
 for (const [variable, field, min, max] of databaseIntegerSettings) {
