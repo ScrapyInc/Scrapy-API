@@ -125,6 +125,7 @@ export function createStubServiceStore(
     completeGoogleLink: unexpected('completeGoogleLink'),
     unlinkGoogle: unexpected('unlinkGoogle'),
     deleteGoogleAttempt: unexpected('deleteGoogleAttempt'),
+    resolveApiKeyContext: unexpected('resolveApiKeyContext'),
     touchApiKeyLastUsed: unexpected('touchApiKeyLastUsed'),
     ...overrides,
   };

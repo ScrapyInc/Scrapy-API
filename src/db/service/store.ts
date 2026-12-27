@@ -18,6 +18,10 @@ import {
   type SqlClient,
   type SqlPool,
 } from '../rows.ts';
+import {
+  API_KEY_CONTEXT_COLUMNS,
+  asResolvedApiKeyContext,
+} from './api-key-context-row.ts';
 import { PgReader } from './reader.ts';
 import {
   asApiKey,
@@ -67,6 +71,7 @@ import type {
   PreAuthContext,
   PublishGoogleCompletionInput,
   PublishGoogleCompletionOutcome,
+  ResolvedApiKeyContext,
   ResolvedSession,
   RotateOwnedApiKeyOptions,
   RotateOwnedApiKeyResult,
@@ -2192,6 +2197,29 @@ export class PgServiceStore implements ServiceStore {
       return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
+    }
+  }
+
+  async resolveApiKeyContext(
+    keyId: string,
+  ): Promise<ResolvedApiKeyContext | null> {
+    const started = performance.now();
+    try {
+      const result = await queryPool(
+        this.pool,
+        `SELECT ${API_KEY_CONTEXT_COLUMNS}
+         FROM api_keys k
+         LEFT JOIN users u ON u.id = k.user_id
+         LEFT JOIN tiers t ON t.id = u.tier_id
+         LEFT JOIN credit_balances cb ON cb.user_id = u.id
+         WHERE k.key_id = $1
+         LIMIT 1`,
+        [keyId],
+      );
+      if (!result.rows[0]) return null;
+      return asResolvedApiKeyContext(result.rows[0]);
+    } catch (error) {
+      return this.fail(started, error, undefined);
     }
   }
 

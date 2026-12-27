@@ -153,6 +153,13 @@ export interface ResolvedSession {
   user: User;
 }
 
+export interface ResolvedApiKeyContext {
+  apiKey: ApiKey;
+  user: User | null;
+  tier: Tier | null;
+  creditBalance: number;
+}
+
 export interface NewSession {
   userId: string;
   secretDigest: string;
@@ -553,6 +560,7 @@ export interface ServiceStore {
   ): Promise<CompleteGoogleLinkOutcome>;
   unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome>;
   deleteGoogleAttempt(stateDigest: string): Promise<void>;
+  resolveApiKeyContext(keyId: string): Promise<ResolvedApiKeyContext | null>;
   touchApiKeyLastUsed(id: string, now: Date, spacerMs: number): Promise<void>;
 }
 
