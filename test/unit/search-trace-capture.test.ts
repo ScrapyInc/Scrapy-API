@@ -813,9 +813,22 @@ test('GET /v1/search and GET /v1/playground/search emit traces without changing 
       chainIds: ['shufersal'],
     },
   ]);
-  const redis: MeteringRedis & CredentialWriteRedis & SignInRedis = {
+  const redis: MeteringRedis &
+    CredentialWriteRedis &
+    SignInRedis & {
+      get(key: string): Promise<string | null>;
+      set(
+        key: string,
+        value: string,
+        expiryMode: 'EX',
+        ttlSeconds: number,
+        setMode: 'NX',
+      ): Promise<'OK' | null>;
+    } = {
     eval: () => Promise.resolve([0, 1]),
     zrem: () => Promise.resolve(1),
+    get: () => Promise.resolve(null),
+    set: () => Promise.resolve('OK'),
     pipeline: () => {
       assert.fail('Unexpected pipeline call');
     },

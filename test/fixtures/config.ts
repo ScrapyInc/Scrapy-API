@@ -78,6 +78,7 @@ export function createTestConfig(
     searchRateLimitPerMinute: 60,
     refreshRateLimitPerMinute: 5,
     lastUsedSpacerMs: 60_000,
+    cacheSearch: true,
     auth: createTestAuthConfig(),
     billing: { mockTopUpEnabled: false },
     paddle: defaultPaddleConfig,

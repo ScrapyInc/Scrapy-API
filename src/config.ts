@@ -81,6 +81,7 @@ export interface AppConfig {
   searchRateLimitPerMinute: number;
   refreshRateLimitPerMinute: number;
   lastUsedSpacerMs: number;
+  cacheSearch: boolean;
   sandboxPayments?: SandboxPaymentConfig;
   auth: AuthConfig;
   billing: BillingConfig;
@@ -338,6 +339,7 @@ export function loadConfig(
       invalid,
     ),
     lastUsedSpacerMs: readLastUsedSpacerMs(env, invalid),
+    cacheSearch: readCacheSearch(env.CACHE_SEARCH, invalid),
     auth,
     billing,
     paddle,
@@ -1105,6 +1107,17 @@ function readPlaygroundConfig(
 function readPlaygroundSecret(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed === undefined || trimmed === '' ? undefined : trimmed;
+}
+
+function readCacheSearch(
+  value: string | undefined,
+  invalid: string[],
+): boolean {
+  if (value === undefined) return true;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  invalid.push('CACHE_SEARCH');
+  return true;
 }
 
 function readPlaygroundEnabled(

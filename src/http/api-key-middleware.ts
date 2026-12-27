@@ -6,7 +6,7 @@ import type { ServiceStore, Tier } from '../db/service/types.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 
-export interface PreloadedMeteringData {
+interface PreloadedMeteringData {
   tier: Tier | null;
   creditBalance: number;
 }

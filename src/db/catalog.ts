@@ -4,6 +4,7 @@ import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
+  KEYWORD_PRODUCTS_BATCH_SQL,
   NAME_CANDIDATE_SQL,
   nameCandidatesBatchSql,
   READY_VECTOR_PRODUCTS_BATCH_SQL,
@@ -109,6 +110,10 @@ export interface CatalogReader {
     phrases: readonly string[],
     scope: CatalogScope,
   ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
+  findRankedNameCandidates?(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<RankedKeywordList[]>;
   readSnapshotIdentity?(): Promise<string | null>;
 }
 
@@ -310,9 +315,10 @@ class PgReader implements VectorCatalogReader {
   async findNameCandidatesBatch(
     phrases: readonly string[],
     scope: CatalogScope,
+    projection: 'full' | 'ranking' = 'full',
   ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
     if (phrases.length === 0) return [];
-    const sql = nameCandidatesBatchSql(phrases.length);
+    const sql = nameCandidatesBatchSql(phrases.length, projection);
     const values: unknown[] = [scope.country, scope.chainIds];
     for (const phrase of phrases) {
       const trimmed = phrase.trim();
@@ -335,6 +341,41 @@ class PgReader implements VectorCatalogReader {
       );
     }
     return groups;
+  }
+
+  async findRankedNameCandidates(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<RankedKeywordList[]> {
+    const lists = rankKeywordLists(
+      await this.findNameCandidatesBatch(phrases, scope, 'ranking'),
+    );
+    const matched = new Map<string, StoredProduct>();
+    for (const { hits } of lists) {
+      for (const { product } of hits) matched.set(productKey(product), product);
+    }
+    if (matched.size === 0) return lists;
+
+    const products = [...matched.values()];
+    const result = await this.client.query(KEYWORD_PRODUCTS_BATCH_SQL, [
+      products.map(({ chainId }) => chainId),
+      products.map(({ itemCode }) => itemCode),
+      scope.country,
+    ]);
+    const hydrated = new Map(
+      result.rows.map((row) => {
+        const product = decodeStoredProduct(row, this.logger);
+        return [productKey(product), product] as const;
+      }),
+    );
+    return lists.map(({ phrase, hits }) => ({
+      phrase,
+      hits: hits.map(({ product, score }) => ({
+        score,
+        product:
+          hydrated.get(productKey(product)) ?? invalidCatalogRow(this.logger),
+      })),
+    }));
   }
 
   async findByDocumentIds(
@@ -549,6 +590,9 @@ async function readRankedKeywordListsForPhrases(
   phrases: readonly string[],
   scope: CatalogScope,
 ): Promise<RankedKeywordList[]> {
+  if (reader.findRankedNameCandidates) {
+    return reader.findRankedNameCandidates(phrases, scope);
+  }
   return rankKeywordLists(
     await readKeywordListsForPhrases(reader, phrases, scope),
   );

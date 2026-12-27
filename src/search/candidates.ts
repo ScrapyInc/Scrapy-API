@@ -32,11 +32,18 @@ WHERE country_code = $4 AND chain_id = ANY($5::text[])
   AND (${NAME_MATCH})
 `;
 
-export function nameCandidatesBatchSql(phraseCount: number): string {
+export function nameCandidatesBatchSql(
+  phraseCount: number,
+  projection: 'full' | 'ranking' = 'full',
+): string {
   if (phraseCount < 1) {
     throw new Error('nameCandidatesBatchSql requires at least one phrase');
   }
   const branches: string[] = [];
+  const columns =
+    projection === 'ranking'
+      ? 'chain_id, item_code, item_name, manufacture_name, ARRAY[]::text[] AS name_tokens'
+      : '*';
   let param = 3;
   for (let index = 0; index < phraseCount; index += 1) {
     const code = param++;
@@ -44,7 +51,7 @@ export function nameCandidatesBatchSql(phraseCount: number): string {
     const tokens = param++;
     branches.push(
       [
-        `SELECT *, ${index} AS phrase_idx`,
+        `SELECT ${columns}, ${index} AS phrase_idx`,
         'FROM public.products',
         'WHERE country_code = $1 AND chain_id = ANY($2::text[])',
         `AND (item_code = $${code}`,
@@ -55,6 +62,13 @@ export function nameCandidatesBatchSql(phraseCount: number): string {
   }
   return branches.join('\nUNION ALL\n');
 }
+
+export const KEYWORD_PRODUCTS_BATCH_SQL = `
+SELECT product.*
+FROM unnest($1::text[], $2::text[]) AS hit(chain_id, item_code)
+JOIN public.products AS product USING (chain_id, item_code)
+WHERE product.country_code = $3
+`;
 
 export const SKU_SQL = `
 SELECT *

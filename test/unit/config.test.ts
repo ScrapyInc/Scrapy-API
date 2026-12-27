@@ -572,6 +572,41 @@ test('loadConfig applies the spec defaults from DATABASE_URL alone', () => {
   assert.equal(config.dbQueueTimeoutMs, 2_000);
   assert.equal(config.githubRepository, '');
   assert.equal(config.githubToken, '');
+  assert.equal(config.cacheSearch, true);
+});
+
+test('CACHE_SEARCH defaults to true and accepts explicit boolean values', () => {
+  assert.equal(loadConfig(baseEnv()).cacheSearch, true);
+  assert.equal(
+    loadConfig({ ...baseEnv(), CACHE_SEARCH: undefined }).cacheSearch,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), CACHE_SEARCH: 'true' }).cacheSearch,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), CACHE_SEARCH: '1' }).cacheSearch,
+    true,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), CACHE_SEARCH: 'false' }).cacheSearch,
+    false,
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv(), CACHE_SEARCH: '0' }).cacheSearch,
+    false,
+  );
+});
+
+test('CACHE_SEARCH rejects any other value with ConfigError', () => {
+  for (const value of ['yes', 'on', '']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv(), CACHE_SEARCH: value }),
+      (error: unknown) =>
+        error instanceof ConfigError && error.invalid.includes('CACHE_SEARCH'),
+    );
+  }
 });
 
 const databaseIntegerSettings = [

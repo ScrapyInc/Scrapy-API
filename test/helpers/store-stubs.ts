@@ -162,6 +162,8 @@ export function createStubRedis(
   return {
     eval: () => Promise.resolve(1),
     zrem: () => Promise.resolve(1),
+    get: () => Promise.resolve(null),
+    set: () => Promise.resolve('OK'),
     pipeline: createNoopPipeline,
     ...overrides,
   };

@@ -43,6 +43,7 @@ import { registerPlayground } from './routes/playground.ts';
 import type { RefreshDeps } from './routes/refreshes.ts';
 import { registerRefresh } from './routes/refreshes.ts';
 import { registerSearch, type SearchConfig } from './routes/search.ts';
+import type { SearchCacheRedis } from './search/result-cache.ts';
 import {
   readSearchErrorTrace,
   type SearchTraceConfigSnapshot,
@@ -56,7 +57,10 @@ interface PaddleAppDeps {
   projector?: SubscriptionPaddleProjector;
 }
 
-type AppRedis = MeteringRedis & CredentialWriteRedis & SignInRedis;
+type AppRedis = MeteringRedis &
+  CredentialWriteRedis &
+  SignInRedis &
+  SearchCacheRedis;
 
 interface CommonAppOptions {
   config: AppConfig;
@@ -93,6 +97,7 @@ declare module 'fastify' {
     observation: {
       queryType: string | null;
       resultCount: number | null;
+      cacheOutcome: 'hit' | 'miss' | 'bypass' | null;
     };
   }
 }
@@ -102,7 +107,11 @@ function configureAppPlugins(
   logger: Logger,
   observations: WeakMap<
     object,
-    { queryType: string | null; resultCount: number | null }
+    {
+      queryType: string | null;
+      resultCount: number | null;
+      cacheOutcome: 'hit' | 'miss' | 'bypass' | null;
+    }
   >,
 ): void {
   app.register(cookie);
@@ -128,13 +137,21 @@ function configureAppPlugins(
     getter(this: object) {
       const current = observations.get(this);
       if (current) return current;
-      const created = { queryType: null, resultCount: null };
+      const created = {
+        queryType: null,
+        resultCount: null,
+        cacheOutcome: null,
+      };
       observations.set(this, created);
       return created;
     },
     setter(
       this: object,
-      value: { queryType: string | null; resultCount: number | null },
+      value: {
+        queryType: string | null;
+        resultCount: number | null;
+        cacheOutcome: 'hit' | 'miss' | 'bypass' | null;
+      },
     ) {
       observations.set(this, value);
     },
@@ -157,6 +174,9 @@ function configureAppPlugins(
       status: reply.statusCode,
       queryType: request.observation.queryType,
       resultCount: request.observation.resultCount,
+      ...(request.observation.cacheOutcome
+        ? { cacheOutcome: request.observation.cacheOutcome }
+        : {}),
     });
     done();
   });
@@ -318,7 +338,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     });
   const observations = new WeakMap<
     object,
-    { queryType: string | null; resultCount: number | null }
+    {
+      queryType: string | null;
+      resultCount: number | null;
+      cacheOutcome: 'hit' | 'miss' | 'bypass' | null;
+    }
   >();
   const requireApiKey = options.servicePool
     ? createApiKeyMiddleware(options.servicePool, logger, {
@@ -355,6 +379,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       ...(requireApiKey ? { auth: requireApiKey } : {}),
       metering: meteringDeps,
       searchConfig: resolvedSearchConfig,
+      cacheSearch: options.config.cacheSearch,
+      ...(options.redis ? { redis: options.redis } : {}),
     });
   }
   registerPlayground(
