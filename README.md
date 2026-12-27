@@ -33,6 +33,8 @@ Copy `.env.example` only as a name checklist. Boot requires `DATABASE_URL`, `SER
 
 If the database uses a CA outside Node's default trust store, provision its CA certificate and set `DATABASE_SSLROOTCERT=certs/supabase-ca.crt` in `.env`. Use the same certificate as the scraper. Relative paths resolve from the process working directory; absolute paths also work. The API enforces certificate and hostname verification for remote databases, including when the URL contains `sslmode=require`. It also supports a URL `sslrootcert` when the environment setting is absent. Certificate files under `certs/` are ignored by Git.
 
+Authenticated `GET /v1/search` caches complete successful results in Redis for one hour from insertion when `CACHE_SEARCH` is enabled. Repeat requests with the same normalized inputs skip retrieval. Set `CACHE_SEARCH=false` to keep every authenticated search live. The playground never uses this cache.
+
 Search requires `country` on every request. Set `CATALOG_IDENTITY_MANIFEST_PATH` to the pinned Scrapy-Scraper identity manifest for local bindings. Set `SEARCH_MARKET_BINDINGS` to a JSON array such as `[{"country":"IL","kind":"local","adapterId":"catalog","enabled":true,"chainIds":["carrefour"]}]`. Each local binding lists the chain IDs it serves for that country. An empty binding list supports zero markets. `CHAIN_SHORTLIST_CAP` defaults to 6. Local market activation depends on a reconciled, country-tagged catalog. See [the search contract](ENDPOINTS.md#search).
 
 To enable Cohere reranking for product-name search, set `RERANK_MODEL=rerank-v5.0-fast` and set `RERANK_API_KEY` to your Cohere API key. When upgrading from NVIDIA reranking, update both values before restarting the API. Reranked results expose Cohere relevance scores in `score`.
@@ -44,6 +46,10 @@ For keyword-only search, leave `RERANK_MODEL` and all three `ZILLIZ_*` values un
 For Render, upload the CA as a secret file (for example `supabase-ca.crt`) and set `DATABASE_SSLROOTCERT=/etc/secrets/supabase-ca.crt`, then redeploy with the updated API. Keep the existing `DATABASE_URL`. A local certificate file is not automatically available on Render.
 
 Connection and query failures log `phase` and `databaseCode` without driver messages, credentials, or query text. `SELF_SIGNED_CERT_IN_CHAIN` means the database CA needs configuring. `/health/ready` checks connectivity; `/health/live` only checks that the process is running.
+
+`DB_CONNECTION_TIMEOUT_MS` defaults to 15000 in development and 5000 in other environments. An explicit value overrides the default. A startup log with `errorKind: connect_timeout` and `phase: connect` means PostgreSQL did not finish connecting within that window. The startup `SELECT 1` runs after the connection succeeds.
+
+Development keeps one established connection in each catalog and service pool after idle eviction. The `Catalog snapshot complete` debug log reports the admission wait, pool checkout, and snapshot duration separately.
 
 `POST /v1/refreshes` is implemented. It admits a run only when all four GitHub settings below are present, then asks GitHub to dispatch a workflow. The scraper does not yet have a manual-run path, so a successful dispatch does not finish ingestion. Without those settings the route returns `503 DISPATCH_UNAVAILABLE` and does not create a run.
 
@@ -65,6 +71,7 @@ The console uses an opaque session cookie. There is no JWT and no `/v1/auth/logi
 | Name                         | Purpose                                                                                                                                               |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `REDIS_URL`                  | Sign-in and credential-write limits. The process refuses to start when Redis is unreachable.                                                          |
+| `CACHE_SEARCH`               | Authenticated `/v1/search` Redis result cache. Defaults to `true`. Set `false` or `0` to disable cache lookups and writes.                            |
 | `APP_ORIGIN`                 | Exact console origin, with no path or trailing slash. Local development uses `http://localhost:5173`. Production uses `https://scrapy-dev.pages.dev`. |
 | `TRUST_PROXY`                | Set to `1` on Render so the first `X-Forwarded-For` hop is the client. Leave it unset or `false` locally.                                             |
 | `AUTH_RATE_LIMIT_KEY_SECRET` | At least 32 characters. HMAC key for the per-account limiter. The raw email is never stored in Redis.                                                 |

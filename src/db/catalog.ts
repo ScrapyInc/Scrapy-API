@@ -4,6 +4,7 @@ import type { CountryCode } from '../contracts/chains.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Logger } from '../logger/types.ts';
 import {
+  KEYWORD_PRODUCTS_BATCH_SQL,
   NAME_CANDIDATE_SQL,
   nameCandidatesBatchSql,
   READY_VECTOR_PRODUCTS_BATCH_SQL,
@@ -20,6 +21,13 @@ import {
 } from '../search/rank.ts';
 import type { SearchResult } from '../search/row-result.ts';
 import { normalizeQuery, tokenize } from '../search/score.ts';
+import type { createConcurrencyGate } from './limiter.ts';
+import {
+  attachDatabaseErrorMeta,
+  databasePoolCounts,
+  describeDatabaseError,
+  readDatabaseErrorMeta,
+} from './pool.ts';
 import {
   PgIntSchema,
   type SqlClient,
@@ -102,6 +110,10 @@ export interface CatalogReader {
     phrases: readonly string[],
     scope: CatalogScope,
   ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
+  findRankedNameCandidates?(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<RankedKeywordList[]>;
   readSnapshotIdentity?(): Promise<string | null>;
 }
 
@@ -121,8 +133,16 @@ export interface VectorCatalogReader extends CatalogReader {
   ): Promise<{ phrase: string; products: StoredProduct[] }[]>;
 }
 
+interface SnapshotOptions {
+  priority?: 'normal' | 'continuation';
+  onAdmitted?: () => void;
+}
+
 export interface CatalogSnapshotStore {
-  withSnapshot<T>(fn: (reader: VectorCatalogReader) => Promise<T>): Promise<T>;
+  withSnapshot<T>(
+    fn: (reader: VectorCatalogReader) => Promise<T>,
+    options?: SnapshotOptions,
+  ): Promise<T>;
 }
 
 export interface CatalogScope {
@@ -160,47 +180,99 @@ export interface LocalVectorResolution {
 export class PgCatalog implements CatalogStore, CatalogSnapshotStore {
   private readonly pool: SqlPool;
   private readonly logger: Logger;
+  private readonly gate: ReturnType<typeof createConcurrencyGate> | undefined;
 
-  constructor(pool: SqlPool, logger: Logger) {
+  constructor(
+    pool: SqlPool,
+    logger: Logger,
+    gate?: ReturnType<typeof createConcurrencyGate>,
+  ) {
     this.pool = pool;
     this.logger = logger;
+    this.gate = gate;
   }
 
   async withSnapshot<T>(
     fn: (reader: VectorCatalogReader) => Promise<T>,
+    options: SnapshotOptions = {},
   ): Promise<T> {
-    let client: SqlClient | undefined;
-    const started = Date.now();
+    const started = performance.now();
+    let admissionWaitMs = 0;
+    let connectStarted = started;
+    let connectedAt: number | undefined;
+    const read = async (waitMs: number) => {
+      admissionWaitMs = waitMs;
+      options.onAdmitted?.();
+      connectStarted = performance.now();
+      let checkoutEnded = connectStarted;
+      const result = await this.readSnapshot(fn, () => {
+        checkoutEnded = performance.now();
+        connectedAt = checkoutEnded;
+      });
+      this.logger.debug('Catalog snapshot complete', {
+        admissionWaitMs,
+        connectMs: checkoutEnded - connectStarted,
+        snapshotMs: performance.now() - checkoutEnded,
+      });
+      return result;
+    };
     try {
-      client = await this.pool.connect();
+      if (this.gate) return await this.gate.run(read, options);
+      return await read(0);
+    } catch (error) {
+      const ended = performance.now();
+      const queryStarted = connectedAt ?? ended;
+      const admissionError = readDatabaseErrorMeta(error);
+      const meta =
+        admissionError?.phase === 'admission'
+          ? admissionError
+          : describeDatabaseError(error, {
+              phase: connectedAt === undefined ? 'connect' : 'query',
+              admissionWaitMs,
+              connectMs: queryStarted - connectStarted,
+              queryMs: ended - queryStarted,
+            });
+      this.logger.error('Database operation failed', {
+        ...meta,
+        databaseMs: ended - started,
+        ...databasePoolCounts(this.pool),
+      });
+      const failure =
+        error instanceof HttpError
+          ? error
+          : new HttpError(
+              503,
+              'UNAVAILABLE',
+              'Database unavailable',
+              undefined,
+              5,
+            );
+      attachDatabaseErrorMeta(failure, meta);
+      throw failure;
+    }
+  }
+
+  private async readSnapshot<T>(
+    fn: (reader: VectorCatalogReader) => Promise<T>,
+    onConnected: () => void,
+  ): Promise<T> {
+    const client = await this.pool.connect();
+    onConnected();
+    let discardClient = false;
+    try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       const result = await fn(new PgReader(client, this.logger));
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      await client?.query('ROLLBACK').catch(() => undefined);
-      const code =
-        error !== null && typeof error === 'object' && 'code' in error
-          ? error.code
-          : undefined;
-      this.logger.error('Database operation failed', {
-        phase: client ? 'query' : 'connect',
-        databaseCode:
-          typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)
-            ? code
-            : 'UNKNOWN',
-        databaseMs: Date.now() - started,
-      });
-      if (error instanceof HttpError) throw error;
-      throw new HttpError(
-        503,
-        'UNAVAILABLE',
-        'Database unavailable',
-        undefined,
-        5,
-      );
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        discardClient = true;
+      }
+      throw error;
     } finally {
-      client?.release();
+      client.release(discardClient);
     }
   }
 }
@@ -243,9 +315,10 @@ class PgReader implements VectorCatalogReader {
   async findNameCandidatesBatch(
     phrases: readonly string[],
     scope: CatalogScope,
+    projection: 'full' | 'ranking' = 'full',
   ): Promise<{ phrase: string; products: StoredProduct[] }[]> {
     if (phrases.length === 0) return [];
-    const sql = nameCandidatesBatchSql(phrases.length);
+    const sql = nameCandidatesBatchSql(phrases.length, projection);
     const values: unknown[] = [scope.country, scope.chainIds];
     for (const phrase of phrases) {
       const trimmed = phrase.trim();
@@ -268,6 +341,41 @@ class PgReader implements VectorCatalogReader {
       );
     }
     return groups;
+  }
+
+  async findRankedNameCandidates(
+    phrases: readonly string[],
+    scope: CatalogScope,
+  ): Promise<RankedKeywordList[]> {
+    const lists = rankKeywordLists(
+      await this.findNameCandidatesBatch(phrases, scope, 'ranking'),
+    );
+    const matched = new Map<string, StoredProduct>();
+    for (const { hits } of lists) {
+      for (const { product } of hits) matched.set(productKey(product), product);
+    }
+    if (matched.size === 0) return lists;
+
+    const products = [...matched.values()];
+    const result = await this.client.query(KEYWORD_PRODUCTS_BATCH_SQL, [
+      products.map(({ chainId }) => chainId),
+      products.map(({ itemCode }) => itemCode),
+      scope.country,
+    ]);
+    const hydrated = new Map(
+      result.rows.map((row) => {
+        const product = decodeStoredProduct(row, this.logger);
+        return [productKey(product), product] as const;
+      }),
+    );
+    return lists.map(({ phrase, hits }) => ({
+      phrase,
+      hits: hits.map(({ product, score }) => ({
+        score,
+        product:
+          hydrated.get(productKey(product)) ?? invalidCatalogRow(this.logger),
+      })),
+    }));
   }
 
   async findByDocumentIds(
@@ -360,20 +468,31 @@ export async function readLocalKeywordPhase(
     | readonly string[],
   scope: CatalogScope,
   captureSnapshot = true,
+  onAdmitted?: () => void,
 ): Promise<LocalKeywordPhase> {
   const phrases =
     'q' in queryOrPhrases ? searchPhrases(queryOrPhrases) : queryOrPhrases;
-  return catalog.withSnapshot(async (reader) => {
-    const snapshot = captureSnapshot
-      ? await readSnapshotIdentity(reader)
-      : null;
-    const lists = await readRankedKeywordListsForPhrases(
-      reader,
-      phrases,
-      scope,
-    );
-    return { lists, snapshot };
-  });
+  let admitted = false;
+  const admit = () => {
+    if (admitted) return;
+    admitted = true;
+    onAdmitted?.();
+  };
+  return catalog.withSnapshot(
+    async (reader) => {
+      admit();
+      const snapshot = captureSnapshot
+        ? await readSnapshotIdentity(reader)
+        : null;
+      const lists = await readRankedKeywordListsForPhrases(
+        reader,
+        phrases,
+        scope,
+      );
+      return { lists, snapshot };
+    },
+    { onAdmitted: admit },
+  );
 }
 
 export async function resolveLocalVectorPhase(
@@ -397,24 +516,27 @@ export async function resolveLocalVectorPhase(
     };
   }
 
-  return catalog.withSnapshot(async (reader) => {
-    const snapshot = await readSnapshotIdentity(reader);
-    const vectorLists = await resolveVectorLists(reader, requests, scope);
-    const reusable =
-      keywordPhase.snapshot !== null &&
-      snapshot !== null &&
-      snapshot === keywordPhase.snapshot;
-    const keywordLists = reusable
-      ? keywordPhase.lists
-      : await readRankedKeywordListsForPhrases(reader, phrases, scope);
-    return {
-      keywordLists,
-      vectorLists,
-      reread: !reusable,
-      hydrated: true,
-      snapshot,
-    };
-  });
+  return catalog.withSnapshot(
+    async (reader) => {
+      const snapshot = await readSnapshotIdentity(reader);
+      const vectorLists = await resolveVectorLists(reader, requests, scope);
+      const reusable =
+        keywordPhase.snapshot !== null &&
+        snapshot !== null &&
+        snapshot === keywordPhase.snapshot;
+      const keywordLists = reusable
+        ? keywordPhase.lists
+        : await readRankedKeywordListsForPhrases(reader, phrases, scope);
+      return {
+        keywordLists,
+        vectorLists,
+        reread: !reusable,
+        hydrated: true,
+        snapshot,
+      };
+    },
+    { priority: 'continuation' },
+  );
 }
 
 export async function runSearch(
@@ -468,6 +590,9 @@ async function readRankedKeywordListsForPhrases(
   phrases: readonly string[],
   scope: CatalogScope,
 ): Promise<RankedKeywordList[]> {
+  if (reader.findRankedNameCandidates) {
+    return reader.findRankedNameCandidates(phrases, scope);
+  }
   return rankKeywordLists(
     await readKeywordListsForPhrases(reader, phrases, scope),
   );

@@ -13,11 +13,14 @@ import {
   type VectorCatalogReader,
   type VectorDocumentRequest,
 } from '../../src/db/catalog.ts';
+import { createConcurrencyGate } from '../../src/db/limiter.ts';
+import { readDatabaseErrorMeta } from '../../src/db/pool.ts';
 import type { SqlPool } from '../../src/db/rows.ts';
 import { HttpError } from '../../src/http/errors.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../src/logger/transports/memory.ts';
 import {
+  KEYWORD_PRODUCTS_BATCH_SQL,
   nameCandidatesBatchSql,
   READY_VECTOR_PRODUCTS_BATCH_SQL,
 } from '../../src/search/candidates.ts';
@@ -100,16 +103,24 @@ for (const phase of ['connect', 'query'] as const) {
     const catalog = new PgCatalog(pool, logger);
     await assert.rejects(
       catalog.withSnapshot(() => Promise.resolve([])),
-      (error: unknown) =>
-        error instanceof HttpError &&
-        error.statusCode === 503 &&
-        error.message === 'Database unavailable',
+      (error: unknown) => {
+        assert.ok(error instanceof HttpError);
+        assert.equal(error.statusCode, 503);
+        assert.equal(error.message, 'Database unavailable');
+        assert.equal(error.retryAfterSeconds, 5);
+        assert.equal(readDatabaseErrorMeta(error)?.phase, phase);
+        return true;
+      },
     );
     const record = transport.records.find(
       (entry) => entry.meta.databaseCode === failure.code,
     );
     assert.ok(record);
     assert.equal(record.meta.phase, phase);
+    assert.equal(record.meta.errorKind, 'query_error');
+    assert.equal(record.meta.admissionWaitMs, 0);
+    assert.equal(typeof record.meta.connectMs, 'number');
+    assert.equal(typeof record.meta.queryMs, 'number');
     assert.equal(
       JSON.stringify(transport.records).includes('private query'),
       false,
@@ -117,6 +128,55 @@ for (const phase of ['connect', 'query'] as const) {
     assert.equal(releaseState.released, phase === 'query');
   });
 }
+
+test('catalog gives queued vector hydration priority over new snapshots', async () => {
+  const gate = createConcurrencyGate({
+    maxConcurrency: 1,
+    maxQueue: 1,
+    queueTimeoutMs: 200,
+  });
+  const release = Promise.withResolvers<undefined>();
+  const active = gate.run(() => release.promise);
+  const executed: string[] = [];
+  const pool: SqlPool = {
+    query: () => assert.fail('Catalog queries require a client'),
+    connect: () =>
+      Promise.resolve({
+        query(sql) {
+          if (sql === READY_VECTOR_PRODUCTS_BATCH_SQL)
+            executed.push('hydration');
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        },
+        release: () => undefined,
+      }),
+  };
+  const catalog = new PgCatalog(
+    pool,
+    createLoggerFactory({
+      level: 'info',
+      environment: 'test',
+      version: 'test',
+      transports: [],
+    }).create(),
+    gate,
+  );
+  const normal = catalog.withSnapshot(() => {
+    executed.push('new snapshot');
+    return Promise.resolve();
+  });
+  const continuation = resolveLocalVectorPhase(
+    catalog,
+    {
+      lists: [{ phrase: 'milk', hits: [] }],
+      snapshot: null,
+    },
+    new Map([['milk', ['1']]]),
+    scope,
+  );
+  release.resolve(undefined);
+  await Promise.all([active, normal, continuation]);
+  assert.deepEqual(executed, ['hydration', 'new snapshot']);
+});
 
 test('batch candidate SQL is one parameterized UNION ALL statement without early cutoff', () => {
   const two = nameCandidatesBatchSql(2);
@@ -351,6 +411,39 @@ function fakePgPool(handler: FakeQueryHandler): {
   return { pool, clients };
 }
 
+const RANKED_KEYWORD_SQL = nameCandidatesBatchSql(2, 'ranking');
+
+function fakeRankedKeywordPool(handler: FakeQueryHandler) {
+  let candidates: Awaited<ReturnType<FakeQueryHandler>> = [];
+  return fakePgPool(async (sql, params) => {
+    if (sql === RANKED_KEYWORD_SQL) {
+      candidates = await handler(sql, params);
+      return candidates.map((row) => ({
+        chain_id: row.chain_id,
+        item_code: row.item_code,
+        item_name: row.item_name,
+        manufacture_name: row.manufacture_name,
+        name_tokens: [],
+        phrase_idx: row.phrase_idx,
+      }));
+    }
+    if (sql === KEYWORD_PRODUCTS_BATCH_SQL) {
+      const [chains, codes, country] = params ?? [];
+      assert.ok(Array.isArray(chains) && Array.isArray(codes));
+      assert.equal(country, scope.country);
+      return codes.map((code, index) =>
+        must(
+          candidates.find(
+            (row) => row.item_code === code && row.chain_id === chains[index],
+          ),
+          'expected a ranked candidate for the requested product',
+        ),
+      );
+    }
+    return handler(sql, params);
+  });
+}
+
 function testLogger() {
   const transport = createMemoryTransport();
   const logger = createLoggerFactory({
@@ -583,10 +676,10 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
   let snapshotCalls = 0;
   let keywordCalls = 0;
   let vectorCalls = 0;
-  const { pool, clients } = fakePgPool((sql, params) => {
+  const { pool, clients } = fakeRankedKeywordPool((sql, params) => {
     if (sql === SNAPSHOT_QUERY)
       return [{ snapshot: snapshots[snapshotCalls++] ?? null }];
-    if (sql === nameCandidatesBatchSql(2)) {
+    if (sql === RANKED_KEYWORD_SQL) {
       keywordCalls += 1;
       return [
         { ...productRow('P1', 'oat milk'), phrase_idx: 0 },
@@ -598,7 +691,9 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
           phrase_idx: 0,
         },
         { ...productRow('P2', 'barista oat drink'), phrase_idx: 1 },
-        { ...productRow('P3', 'oat milk barista'), phrase_idx: 1 },
+        { ...productRow('P3', 'barista oat milk'), phrase_idx: 0 },
+        { ...productRow('P3', 'barista oat milk'), phrase_idx: 1 },
+        { ...productRow('REJECTED', 'apple juice'), phrase_idx: 0 },
       ];
     }
     if (sql === READY_VECTOR_PRODUCTS_BATCH_SQL) {
@@ -643,11 +738,29 @@ test('local phases reuse keyword lists when snapshot proof matches and hydrate i
     [
       BEGIN_REPEATABLE_READ,
       SNAPSHOT_QUERY,
-      nameCandidatesBatchSql(2),
+      RANKED_KEYWORD_SQL,
+      KEYWORD_PRODUCTS_BATCH_SQL,
       'COMMIT',
     ],
   );
   assert.equal(client0.released, 1);
+  const keywordHydration = must(
+    client0.queries.find(({ sql }) => sql === KEYWORD_PRODUCTS_BATCH_SQL),
+    'expected keyword hydration',
+  );
+  const hydratedCodes = keywordHydration.params?.[1];
+  assert.ok(Array.isArray(hydratedCodes));
+  assert.deepEqual(Array.from<unknown>(hydratedCodes).sort(), [
+    'C1',
+    'P1',
+    'P2',
+    'P3',
+  ]);
+  assert.equal(
+    keywordPhase.lists[0]?.hits.find(({ product }) => product.itemCode === 'C1')
+      ?.product.itemPrice,
+    '9.00',
+  );
 
   const vectorIds = new Map<string, readonly string[]>([
     ['oat milk', ['9007199254740993', '500']],
@@ -715,10 +828,10 @@ test('changed snapshot proof rereads authoritative keyword lists once in the hyd
   const snapshots = ['10:20:', '11:21:'];
   let snapshotCalls = 0;
   let keywordCalls = 0;
-  const { pool, clients } = fakePgPool((sql) => {
+  const { pool, clients } = fakeRankedKeywordPool((sql) => {
     if (sql === SNAPSHOT_QUERY)
       return [{ snapshot: snapshots[snapshotCalls++] ?? null }];
-    if (sql === nameCandidatesBatchSql(2)) {
+    if (sql === RANKED_KEYWORD_SQL) {
       keywordCalls += 1;
       const price = keywordCalls === 1 ? '10.00' : '20.00';
       return [
@@ -796,7 +909,8 @@ test('changed snapshot proof rereads authoritative keyword lists once in the hyd
       BEGIN_REPEATABLE_READ,
       SNAPSHOT_QUERY,
       READY_VECTOR_PRODUCTS_BATCH_SQL,
-      nameCandidatesBatchSql(2),
+      RANKED_KEYWORD_SQL,
+      KEYWORD_PRODUCTS_BATCH_SQL,
       'COMMIT',
     ],
   );
@@ -824,9 +938,9 @@ test('changed snapshot proof rereads authoritative keyword lists once in the hyd
 
 test('unavailable snapshot proof forces conservative same-transaction keyword reread', async () => {
   let keywordCalls = 0;
-  const { pool, clients } = fakePgPool((sql) => {
+  const { pool, clients } = fakeRankedKeywordPool((sql) => {
     if (sql === SNAPSHOT_QUERY) return [{ snapshot: null }];
-    if (sql === nameCandidatesBatchSql(2)) {
+    if (sql === RANKED_KEYWORD_SQL) {
       keywordCalls += 1;
       return [
         { ...productRow('P1', 'oat milk'), phrase_idx: 0 },
@@ -867,7 +981,8 @@ test('unavailable snapshot proof forces conservative same-transaction keyword re
       BEGIN_REPEATABLE_READ,
       SNAPSHOT_QUERY,
       READY_VECTOR_PRODUCTS_BATCH_SQL,
-      nameCandidatesBatchSql(2),
+      RANKED_KEYWORD_SQL,
+      KEYWORD_PRODUCTS_BATCH_SQL,
       'COMMIT',
     ],
   );
@@ -875,9 +990,9 @@ test('unavailable snapshot proof forces conservative same-transaction keyword re
 });
 
 test('zero-hit resolution skips the second transaction and keeps vector lists aligned', async () => {
-  const { pool, clients } = fakePgPool((sql) => {
+  const { pool, clients } = fakeRankedKeywordPool((sql) => {
     if (sql === SNAPSHOT_QUERY) return [{ snapshot: '10:20:' }];
-    if (sql === nameCandidatesBatchSql(2)) {
+    if (sql === RANKED_KEYWORD_SQL) {
       return [
         { ...productRow('P1', 'oat milk'), phrase_idx: 0 },
         { ...productRow('P2', 'barista oat drink'), phrase_idx: 1 },

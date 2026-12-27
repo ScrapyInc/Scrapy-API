@@ -62,7 +62,7 @@ export function parseSearchRequest(input: unknown, markets: MarketRegistry) {
   return { country, parsed };
 }
 
-export function createSearchRunner(
+export function createSearchExecutor(
   store: CatalogStore,
   {
     markets,
@@ -81,7 +81,7 @@ export function createSearchRunner(
   return async (
     request: FastifyRequest,
     { country, parsed }: ReturnType<typeof parseSearchRequest>,
-  ) => {
+  ): Promise<SearchOutcome> => {
     request.observation.queryType = parsed.queryType;
     const started = Date.now();
     const startedPerf = performance.now();
@@ -127,7 +127,7 @@ export function createSearchRunner(
         recordTraceSafely(traceSink, record, logger);
       }
 
-      return result.items;
+      return result;
     } catch (error) {
       if (traceSink && shouldTraceError(error)) {
         const record = buildErrorTrace({
@@ -145,6 +145,22 @@ export function createSearchRunner(
       }
       throw error;
     }
+  };
+}
+
+export function createSearchRunner(
+  store: CatalogStore,
+  config: SearchConfig,
+  logger: Logger,
+  event: SearchTraceSource,
+) {
+  const execute = createSearchExecutor(store, config, logger, event);
+  return async (
+    request: FastifyRequest,
+    input: ReturnType<typeof parseSearchRequest>,
+  ) => {
+    const outcome = await execute(request, input);
+    return outcome.items;
   };
 }
 

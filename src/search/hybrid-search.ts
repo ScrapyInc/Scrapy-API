@@ -160,6 +160,7 @@ export function createHybridSearch(options: HybridOptions) {
       return [rows.map(localRow)];
     }
     const searchVectors = options.searchVectors;
+    const admitted = Promise.withResolvers<undefined>();
     const keywordStarted = performance.now();
     const keywords = retrieve(
       'local_db',
@@ -169,6 +170,9 @@ export function createHybridSearch(options: HybridOptions) {
           [...phrases],
           scope,
           Boolean(searchVectors),
+          () => {
+            admitted.resolve(undefined);
+          },
         ),
       ({ lists: ranked }) => {
         setCompletedKeywords(ranked);
@@ -179,13 +183,15 @@ export function createHybridSearch(options: HybridOptions) {
         });
       },
     );
-    const semanticBranch = runSemanticBranch(
-      searchVectors,
-      phrases,
-      country,
-      scope,
-      retrieve,
-      vectorLists,
+    const semanticBranch = Promise.race([admitted.promise, keywords]).then(() =>
+      runSemanticBranch(
+        searchVectors,
+        phrases,
+        country,
+        scope,
+        retrieve,
+        vectorLists,
+      ),
     );
     const [keywordPhase] = await Promise.all([keywords, semanticBranch]);
     stageOutputs.vectorRawHits = toVectorRawHits(phrases, vectorLists);

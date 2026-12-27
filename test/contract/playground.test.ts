@@ -112,12 +112,21 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
   const verify = t.mock.fn<TurnstileVerifier['verify']>(
     options.verify ?? (() => Promise.resolve({ status: 'verified' })),
   );
+  let cacheCalls = 0;
   const redis = createStubRedis({
     eval(_script, keys, ...args) {
       events.push(keys === 4 ? 'reserve' : 'refund');
       return Promise.resolve(
         options.evalRedis ? options.evalRedis(keys, [...args]) : [0, 1],
       );
+    },
+    get() {
+      cacheCalls++;
+      return Promise.resolve(null);
+    },
+    set() {
+      cacheCalls++;
+      return Promise.resolve('OK');
     },
     ...(options.meteringPipeline ? { pipeline: options.meteringPipeline } : {}),
   });
@@ -163,7 +172,14 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
       : {}),
   });
   t.after(() => app.close());
-  return { app, config, events, records: transport.records, verify };
+  return {
+    app,
+    config,
+    events,
+    records: transport.records,
+    verify,
+    cacheCalls: () => cacheCalls,
+  };
 }
 
 function playground(
@@ -634,7 +650,32 @@ test('anonymous, session-cookie, and API-key requests share IP quota independent
   const ledger: unknown[][] = [];
   const query = t.mock.fn((sql: string, params: readonly unknown[] = []) => {
     if (sql.includes('FROM api_keys')) {
-      return Promise.resolve({ rows: [key], rowCount: 1 });
+      return Promise.resolve({
+        rows: [
+          {
+            ...key,
+            user_row_id: userId,
+            user_email: 'customer@example.com',
+            user_tier_id: 'free',
+            user_password_hash: null,
+            user_security_version: 0,
+            user_google_link_revision: 0,
+            user_full_name: null,
+            user_avatar_url: null,
+            user_created_at: NOW,
+            user_updated_at: NOW,
+            tier_row_id: 'free',
+            tier_name: 'Free',
+            tier_daily_search_cap: 5,
+            tier_monthly_search_cap: null,
+            tier_credit_per_search: 3,
+            tier_monthly_price_cents: 0,
+            tier_created_at: NOW,
+            credit_balance: balance,
+          },
+        ],
+        rowCount: 1,
+      });
     }
     if (sql.includes('FROM users')) {
       return Promise.resolve({
@@ -778,4 +819,14 @@ test('anonymous, session-cookie, and API-key requests share IP quota independent
   assert.equal(key.last_used_at, NOW);
   assert.deepEqual([...dailyByIp.values()], [3]);
   assert.equal(events.filter((event) => event === 'search').length, 4);
+});
+
+test('playground search never reads or writes the authenticated result cache', async (t) => {
+  const { app, cacheCalls } = harness(t);
+  const response = await playground(
+    app,
+    'country=IL&queryType=name&q=oat%20milk',
+  );
+  assertResponse(response, 200);
+  assert.equal(cacheCalls(), 0);
 });

@@ -338,11 +338,12 @@ test('commits both tiers atomically through the real projector before settling t
       }
       return Promise.resolve({ rows: [], rowCount: 1 });
     };
+  let checkouts = 0;
   const mockPool: SqlPool = {
-    query: query('pool'),
+    query: () => assert.fail('Expected a checked-out client'),
     connect: () =>
       Promise.resolve({
-        query: query('transaction'),
+        query: query(String(++checkouts)),
         release() {
           return undefined;
         },
@@ -397,8 +398,9 @@ test('commits both tiers atomically through the real projector before settling t
   };
 
   await runBillingWorkerTick(deps);
+  const begin = must(queries.find(({ sql }) => sql === 'BEGIN'));
   const transaction = queries.filter(
-    ({ connection }) => connection === 'transaction',
+    ({ connection }) => connection === begin.connection,
   );
   assert.equal(transaction[0]?.sql, 'BEGIN');
   const updateSub = must(

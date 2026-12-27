@@ -70,20 +70,30 @@ export function createMeteringMiddleware(deps: MeteringDeps) {
       );
     }
 
-    const store = createServiceStore(deps.servicePool, deps.logger);
-    const tier = await store.withSnapshot((reader) =>
-      reader.findTierById(apiKeyUser.tier),
-    );
+    let tier: Tier | null;
+    let currentBalance: number;
+    if (apiKeyUser.meteringData !== undefined) {
+      tier = apiKeyUser.meteringData.tier;
+      currentBalance = apiKeyUser.meteringData.creditBalance;
+    } else {
+      const store = createServiceStore(deps.servicePool, deps.logger);
+      tier = await store.withSnapshot((reader) =>
+        reader.findTierById(apiKeyUser.tier),
+      );
+      if (!tier) {
+        throw new HttpError(500, 'INTERNAL_ERROR', 'Tier not found');
+      }
+
+      const balance = await store.withSnapshot((reader) =>
+        reader.getCreditBalance(apiKeyUser.id),
+      );
+      const rawBalance: unknown = balance?.balance;
+      currentBalance = decodeWithSchema(BalanceValueSchema, rawBalance) ?? 0;
+    }
+
     if (!tier) {
       throw new HttpError(500, 'INTERNAL_ERROR', 'Tier not found');
     }
-
-    const balance = await store.withSnapshot((reader) =>
-      reader.getCreditBalance(apiKeyUser.id),
-    );
-    const rawBalance: unknown = balance?.balance;
-    const currentBalance =
-      decodeWithSchema(BalanceValueSchema, rawBalance) ?? 0;
     const cost = calculateCost(routeUrl, tier);
 
     const now = deps.now?.() ?? new Date();

@@ -5,12 +5,23 @@ import { tryParseEmail } from '../../auth/validation.ts';
 import { HttpError } from '../../http/errors.ts';
 import type { Logger } from '../../logger/types.ts';
 import {
+  attachDatabaseErrorMeta,
+  databasePoolCounts,
+  describeDatabaseError,
+  queryPool,
+  readDatabaseErrorMeta,
+} from '../pool.ts';
+import {
   PgIntSchema,
   PgNullableIntSchema,
   PgTimestampSchema,
   type SqlClient,
   type SqlPool,
 } from '../rows.ts';
+import {
+  API_KEY_CONTEXT_COLUMNS,
+  asResolvedApiKeyContext,
+} from './api-key-context-row.ts';
 import { PgReader } from './reader.ts';
 import {
   asApiKey,
@@ -60,6 +71,7 @@ import type {
   PreAuthContext,
   PublishGoogleCompletionInput,
   PublishGoogleCompletionOutcome,
+  ResolvedApiKeyContext,
   ResolvedSession,
   RotateOwnedApiKeyOptions,
   RotateOwnedApiKeyResult,
@@ -216,23 +228,26 @@ export class PgServiceStore implements ServiceStore {
 
   async withSnapshot<T>(fn: (reader: ServiceReader) => Promise<T>): Promise<T> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       const result = await fn(new PgReader(client));
       await client.query('COMMIT');
       return result;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
   }
 
   async createUser(email: string, passwordHash: string | null): Promise<User> {
-    const result = await this.pool.query(
+    const result = await queryPool(
+      this.pool,
       `INSERT INTO users (email, password_hash) VALUES ($1, $2)
        RETURNING ${USER_COLUMNS}`,
       [email, passwordHash],
@@ -242,9 +257,11 @@ export class PgServiceStore implements ServiceStore {
 
   async signupWithPassword(input: SignupPasswordInput): Promise<SignupOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       if (input.contextDigest !== null) {
@@ -310,30 +327,33 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
   }
 
   async findUserByEmail(email: string): Promise<User | null> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT ${USER_COLUMNS} FROM users WHERE email = $1`,
         [email],
       );
       return result.rowCount ? asUser(result.rows[0]) : null;
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
   async signinWithPassword(input: SignInPasswordInput): Promise<SignInOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       if (input.contextDigest !== null) {
@@ -403,7 +423,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -411,9 +431,11 @@ export class PgServiceStore implements ServiceStore {
 
   async addPassword(input: AddPasswordInput): Promise<AddPasswordOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const locked = await client.query(
@@ -455,7 +477,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'added' };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -465,9 +487,11 @@ export class PgServiceStore implements ServiceStore {
     input: ChangePasswordInput,
   ): Promise<ChangePasswordOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const locked = await client.query(
@@ -539,7 +563,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -554,7 +578,7 @@ export class PgServiceStore implements ServiceStore {
     expiresAt: Date | null,
     metadata: ApiKeyMetadata = { label: null, description: null },
   ): Promise<ApiKey> {
-    const result = await this.pool.query(INSERT_API_KEY, [
+    const result = await queryPool(this.pool, INSERT_API_KEY, [
       userId,
       keyId,
       keyType,
@@ -568,7 +592,8 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async revokeApiKey(keyId: string): Promise<void> {
-    await this.pool.query(
+    await queryPool(
+      this.pool,
       `UPDATE api_keys SET is_active = false, revoked_at = now() WHERE key_id = $1`,
       [keyId],
     );
@@ -579,7 +604,8 @@ export class PgServiceStore implements ServiceStore {
     id: string,
   ): Promise<'revoked' | 'not_found'> {
     if (!isUuid(id)) return 'not_found';
-    const result = await this.pool.query(
+    const result = await queryPool(
+      this.pool,
       `UPDATE api_keys
        SET is_active = false, revoked_at = now()
        WHERE id = $1 AND user_id = $2
@@ -621,9 +647,10 @@ export class PgServiceStore implements ServiceStore {
       );
     }
 
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `UPDATE api_keys
          SET ${assignments.join(', ')}
          WHERE id = $1 AND user_id = $2
@@ -636,7 +663,7 @@ export class PgServiceStore implements ServiceStore {
       }
       return { outcome: 'updated', key: asApiKey(row) };
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -649,9 +676,11 @@ export class PgServiceStore implements ServiceStore {
     if (!isUuid(id)) return { outcome: 'not_found' };
 
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const locked = await client.query(
@@ -698,7 +727,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'rotated', key: asApiKey(inserted.rows[0]) };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -712,7 +741,8 @@ export class PgServiceStore implements ServiceStore {
     amountCents: number | null = null,
   ): Promise<CreditTransaction> {
     assertValidAmountCents(amountCents);
-    const result = await this.pool.query(
+    const result = await queryPool(
+      this.pool,
       `INSERT INTO credit_transactions (user_id, amount, reason, reference_id, amount_cents)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, amount, amount_cents, reason, reference_id, api_key_id, created_at`,
@@ -725,7 +755,8 @@ export class PgServiceStore implements ServiceStore {
     userId: string,
     amount: number,
   ): Promise<CreditBalance> {
-    const result = await this.pool.query(
+    const result = await queryPool(
+      this.pool,
       `INSERT INTO credit_balances (user_id, balance, updated_at)
        VALUES ($1, $2, now())
        ON CONFLICT (user_id) DO UPDATE SET
@@ -746,9 +777,11 @@ export class PgServiceStore implements ServiceStore {
   ): Promise<CreditMutationResult> {
     assertValidAmountCents(amountCents);
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       await client.query(
@@ -816,7 +849,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -833,9 +866,11 @@ export class PgServiceStore implements ServiceStore {
     }
 
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       await client.query(
@@ -889,7 +924,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -899,9 +934,11 @@ export class PgServiceStore implements ServiceStore {
     request: MockPaymentRequest,
   ): Promise<MockPaymentResult> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       await client.query(
@@ -1010,16 +1047,17 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
   }
 
   async createSession(input: NewSession): Promise<UserSession> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `INSERT INTO user_sessions
            (user_id, secret_digest, security_version, sign_in_method, created_at,
             last_activity_at, idle_expires_at, absolute_expires_at, device_label)
@@ -1039,7 +1077,7 @@ export class PgServiceStore implements ServiceStore {
       );
       return asUserSession(result.rows[0]);
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1047,9 +1085,10 @@ export class PgServiceStore implements ServiceStore {
     secretDigest: string,
     now: Date,
   ): Promise<ResolvedSession | null> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT ${SESSION_COLUMNS_QUALIFIED}, ${RESOLVED_SESSION_USER_COLUMNS}
          FROM user_sessions s
          JOIN users u ON u.id = s.user_id
@@ -1063,7 +1102,7 @@ export class PgServiceStore implements ServiceStore {
       );
       return result.rows[0] ? asResolvedSession(result.rows[0]) : null;
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1072,9 +1111,10 @@ export class PgServiceStore implements ServiceStore {
     now: Date,
     idleExpiresAt: Date,
   ): Promise<UserSession | null> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `UPDATE user_sessions s
          SET last_activity_at = $2, idle_expires_at = $3
          WHERE s.id = $1
@@ -1087,7 +1127,7 @@ export class PgServiceStore implements ServiceStore {
       );
       return result.rows[0] ? asUserSession(result.rows[0]) : null;
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1097,9 +1137,10 @@ export class PgServiceStore implements ServiceStore {
     reason: SessionRevocationReason,
     now: Date,
   ): Promise<SessionRevokeResult> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const updated = await this.pool.query(
+      const updated = await queryPool(
+        this.pool,
         `UPDATE user_sessions
          SET revoked_at = $3, revocation_reason = $4
          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
@@ -1108,13 +1149,14 @@ export class PgServiceStore implements ServiceStore {
       );
       if (updated.rowCount) return 'revoked';
 
-      const existing = await this.pool.query(
+      const existing = await queryPool(
+        this.pool,
         `SELECT 1 FROM user_sessions WHERE id = $1 AND user_id = $2`,
         [id, userId],
       );
       return existing.rowCount ? 'already_revoked' : 'not_found';
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1124,9 +1166,11 @@ export class PgServiceStore implements ServiceStore {
     now: Date,
   ): Promise<void> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
       await client.query(
         `UPDATE users SET security_version = security_version + 1, updated_at = $2 WHERE id = $1`,
@@ -1141,16 +1185,17 @@ export class PgServiceStore implements ServiceStore {
       await client.query('COMMIT');
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
   }
 
   async listLiveSessions(userId: string, now: Date): Promise<UserSession[]> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT ${SESSION_COLUMNS_QUALIFIED}
          FROM user_sessions s
          JOIN users u ON u.id = s.user_id
@@ -1164,7 +1209,7 @@ export class PgServiceStore implements ServiceStore {
       );
       return result.rows.map(asUserSession);
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1172,15 +1217,16 @@ export class PgServiceStore implements ServiceStore {
     secretDigest: string,
     expiresAt: Date,
   ): Promise<void> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      await this.pool.query(
+      await queryPool(
+        this.pool,
         `INSERT INTO pre_auth_contexts (secret_digest, expires_at)
          VALUES ($1, $2)`,
         [secretDigest, expiresAt],
       );
     } catch (error) {
-      this.fail(started, true, error);
+      this.fail(started, error, started);
     }
   }
 
@@ -1188,9 +1234,10 @@ export class PgServiceStore implements ServiceStore {
     secretDigest: string,
     now: Date,
   ): Promise<PreAuthContext | null> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2`,
@@ -1205,7 +1252,7 @@ export class PgServiceStore implements ServiceStore {
         expiresAt: row.expires_at,
       };
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1213,9 +1260,10 @@ export class PgServiceStore implements ServiceStore {
     secretDigest: string,
     now: Date,
   ): Promise<boolean> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `DELETE FROM pre_auth_contexts
          WHERE secret_digest = $1 AND expires_at > $2
          RETURNING secret_digest`,
@@ -1223,16 +1271,17 @@ export class PgServiceStore implements ServiceStore {
       );
       return (result.rowCount ?? 0) > 0;
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
   async findPreAuthContextRecord(
     secretDigest: string,
   ): Promise<PreAuthContext | null> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT secret_digest, expires_at
          FROM pre_auth_contexts
          WHERE secret_digest = $1`,
@@ -1247,20 +1296,21 @@ export class PgServiceStore implements ServiceStore {
         expiresAt: row.expires_at,
       };
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
   async hasGoogleIdentity(userId: string): Promise<boolean> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      const result = await this.pool.query(
+      const result = await queryPool(
+        this.pool,
         `SELECT 1 FROM google_identities WHERE user_id = $1 LIMIT 1`,
         [userId],
       );
       return (result.rowCount ?? 0) > 0;
     } catch (error) {
-      return this.fail(started, true, error);
+      return this.fail(started, error, started);
     }
   }
 
@@ -1268,9 +1318,11 @@ export class PgServiceStore implements ServiceStore {
     input: CreateGoogleAttemptInput,
   ): Promise<CreateGoogleAttemptOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const outcome =
@@ -1285,7 +1337,7 @@ export class PgServiceStore implements ServiceStore {
       return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -1418,9 +1470,11 @@ export class PgServiceStore implements ServiceStore {
     input: ClaimGoogleAttemptInput,
   ): Promise<ClaimGoogleAttemptOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const outcome =
@@ -1435,7 +1489,7 @@ export class PgServiceStore implements ServiceStore {
       return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -1556,9 +1610,11 @@ export class PgServiceStore implements ServiceStore {
     input: PublishGoogleCompletionInput,
   ): Promise<PublishGoogleCompletionOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const locked = await client.query(
@@ -1621,7 +1677,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -1631,9 +1687,11 @@ export class PgServiceStore implements ServiceStore {
     input: ConsumeGoogleCompletionInput,
   ): Promise<ConsumeGoogleCompletionOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const outcome =
@@ -1656,7 +1714,7 @@ export class PgServiceStore implements ServiceStore {
       return outcome;
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -1753,14 +1811,15 @@ export class PgServiceStore implements ServiceStore {
   }
 
   async deleteGoogleAttempt(stateDigest: string): Promise<void> {
-    const started = Date.now();
+    const started = performance.now();
     try {
-      await this.pool.query(
+      await queryPool(
+        this.pool,
         `DELETE FROM google_attempts WHERE state_digest = $1`,
         [stateDigest],
       );
     } catch (error) {
-      this.fail(started, true, error);
+      this.fail(started, error, started);
     }
   }
 
@@ -1768,9 +1827,11 @@ export class PgServiceStore implements ServiceStore {
     input: CompleteGoogleSignInInput,
   ): Promise<CompleteGoogleSignInOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const context = await client.query(
@@ -1857,7 +1918,7 @@ export class PgServiceStore implements ServiceStore {
       };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -1960,9 +2021,11 @@ export class PgServiceStore implements ServiceStore {
     input: CompleteGoogleLinkInput,
   ): Promise<CompleteGoogleLinkOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const userRes = await client.query(
@@ -2056,7 +2119,7 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'linked' };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
     }
@@ -2064,9 +2127,11 @@ export class PgServiceStore implements ServiceStore {
 
   async unlinkGoogle(input: UnlinkGoogleInput): Promise<UnlinkGoogleOutcome> {
     let client: SqlClient | undefined;
-    const started = Date.now();
+    let connectedAt: number | undefined;
+    const started = performance.now();
     try {
       client = await this.pool.connect();
+      connectedAt = performance.now();
       await client.query('BEGIN');
 
       const userRes = await client.query(
@@ -2129,9 +2194,32 @@ export class PgServiceStore implements ServiceStore {
       return { outcome: 'unlinked' };
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => undefined);
-      return this.fail(started, client !== undefined, error);
+      return this.fail(started, error, connectedAt);
     } finally {
       client?.release();
+    }
+  }
+
+  async resolveApiKeyContext(
+    keyId: string,
+  ): Promise<ResolvedApiKeyContext | null> {
+    const started = performance.now();
+    try {
+      const result = await queryPool(
+        this.pool,
+        `SELECT ${API_KEY_CONTEXT_COLUMNS}
+         FROM api_keys k
+         LEFT JOIN users u ON u.id = k.user_id
+         LEFT JOIN tiers t ON t.id = u.tier_id
+         LEFT JOIN credit_balances cb ON cb.user_id = u.id
+         WHERE k.key_id = $1
+         LIMIT 1`,
+        [keyId],
+      );
+      if (!result.rows[0]) return null;
+      return asResolvedApiKeyContext(result.rows[0]);
+    } catch (error) {
+      return this.fail(started, error, undefined);
     }
   }
 
@@ -2140,7 +2228,8 @@ export class PgServiceStore implements ServiceStore {
     now: Date,
     spacerMs: number,
   ): Promise<void> {
-    await this.pool.query(
+    await queryPool(
+      this.pool,
       `UPDATE api_keys
        SET last_used_at = $2
        WHERE id = $1
@@ -2149,26 +2238,37 @@ export class PgServiceStore implements ServiceStore {
     );
   }
 
-  private fail(started: number, connected: boolean, error: unknown): never {
-    const code =
-      error !== null && typeof error === 'object' && 'code' in error
-        ? error.code
-        : undefined;
+  private fail(
+    started: number,
+    error: unknown,
+    connectedAt: number | undefined,
+  ): never {
+    const ended = performance.now();
+    const queryStarted = connectedAt ?? ended;
+    const meta =
+      readDatabaseErrorMeta(error) ??
+      describeDatabaseError(error, {
+        phase: connectedAt === undefined ? 'connect' : 'query',
+        admissionWaitMs: 0,
+        connectMs: queryStarted - started,
+        queryMs: ended - queryStarted,
+      });
     this.logger.error('Service database operation failed', {
-      phase: connected ? 'query' : 'connect',
-      databaseCode:
-        typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)
-          ? code
-          : 'UNKNOWN',
-      databaseMs: Date.now() - started,
+      ...meta,
+      databaseMs: ended - started,
+      ...databasePoolCounts(this.pool),
     });
-    if (error instanceof HttpError) throw error;
-    throw new HttpError(
-      503,
-      'UNAVAILABLE',
-      'Database unavailable',
-      undefined,
-      5,
-    );
+    const failure =
+      error instanceof HttpError
+        ? error
+        : new HttpError(
+            503,
+            'UNAVAILABLE',
+            'Database unavailable',
+            undefined,
+            5,
+          );
+    attachDatabaseErrorMeta(failure, meta);
+    throw failure;
   }
 }

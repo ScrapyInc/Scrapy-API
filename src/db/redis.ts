@@ -21,6 +21,23 @@ export function createRedisClient(redisUrl: string): RedisInstance {
   return client;
 }
 
+export function createSearchCacheRedisClient(redisUrl: string): RedisInstance {
+  const client = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    retryStrategy(times: number) {
+      return Math.min(times * 100, 3000);
+    },
+    enableOfflineQueue: false,
+    lazyConnect: true,
+  });
+
+  client.on('error', (error: Error) => {
+    console.error('Redis search cache connection error:', error);
+  });
+
+  return client;
+}
+
 export async function validateRedisConnection(client: {
   ping(): Promise<string>;
 }): Promise<boolean> {

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   createRedisClient,
+  createSearchCacheRedisClient,
   validateRedisConnection,
 } from '../../src/db/redis.ts';
 
@@ -25,6 +26,15 @@ test('createRedisClient configures lazyConnect', async () => {
   const client = createRedisClient('redis://localhost:6379');
   assert.equal(client.options.lazyConnect, true);
   await client.quit();
+});
+
+test('createSearchCacheRedisClient limits retries independently of metering', () => {
+  const client = createSearchCacheRedisClient('redis://localhost:6379');
+  assert.equal(client.options.maxRetriesPerRequest, 1);
+  assert.equal(client.options.lazyConnect, true);
+  assert.equal(client.options.enableOfflineQueue, false);
+  assert.equal(client.options.retryStrategy?.(100), 3000);
+  client.disconnect();
 });
 
 test('validateRedisConnection returns true for successful ping', async () => {

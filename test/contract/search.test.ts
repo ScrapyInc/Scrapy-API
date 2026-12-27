@@ -5,10 +5,11 @@ import { z } from 'zod';
 import { buildApp } from '../../src/app.ts';
 import type { AppConfig } from '../../src/config.ts';
 import { createMarketRegistry } from '../../src/contracts/markets.ts';
-import type {
-  CatalogScope,
-  CatalogStore,
-  VectorCatalogReader,
+import {
+  type CatalogScope,
+  type CatalogStore,
+  PgCatalog,
+  type VectorCatalogReader,
 } from '../../src/db/catalog.ts';
 import { createRateLimiter } from '../../src/http/rate-limit.ts';
 import { createLoggerFactory } from '../../src/logger/factory.ts';
@@ -1168,18 +1169,53 @@ test('scoped OpenAPI publishes required country and the supported-market error',
   );
 });
 
-test('a scoped catalog failure returns 503 and leaves the supported market list intact', async (t) => {
-  const app = scopedApp(memory([], true));
+test('a scoped catalog failure correlates safe database telemetry and preserves the HTTP contract', async (t) => {
+  const transport = createMemoryTransport();
+  const logger = createLoggerFactory({
+    level: 'error',
+    environment: 'test',
+    version: 'test',
+    transports: [transport],
+  }).create();
+  const catalog = new PgCatalog(
+    {
+      connect: () =>
+        Promise.reject(
+          Object.assign(new Error('Internal database message'), {
+            code: 'ECONNREFUSED',
+          }),
+        ),
+      query: () => assert.fail('catalog should use a checked-out client'),
+    },
+    logger,
+  );
+  const app = buildApp({ config: config(), logger, catalog, searchConfig });
   t.after(() => app.close());
   const failure = await app.inject({
     method: 'GET',
     url: '/v1/search?country=ES&queryType=sku&q=00123',
   });
   assert.equal(failure.statusCode, 503);
-  assert.deepEqual(readError(failure).error, {
-    code: 'UNAVAILABLE',
-    message: 'Database unavailable',
+  assert.equal(failure.headers['retry-after'], '5');
+  const requestId = must(failure.headers['x-request-id'], 'missing request ID');
+  assert.deepEqual(readJson(failure, SearchErrorSchema), {
+    error: { code: 'UNAVAILABLE', message: 'Database unavailable' },
+    requestId,
   });
+  assert.ok(!failure.body.includes('Internal database message'));
+  assert.ok(!failure.body.includes('ECONNREFUSED'));
+  const requestError = must(
+    transport.records.find(
+      ({ level, meta }) => level === 'error' && meta.requestId === requestId,
+    ),
+    'missing request error log',
+  );
+  assert.equal(requestError.meta.phase, 'connect');
+  assert.equal(requestError.meta.errorKind, 'connection_error');
+  assert.equal(requestError.meta.databaseCode, 'ECONNREFUSED');
+  assert.equal(typeof requestError.meta.connectMs, 'number');
+  assert.equal(requestError.meta.admissionWaitMs, 0);
+  assert.equal(requestError.meta.queryMs, 0);
   const unsupported = await app.inject(
     '/v1/search?country=US&queryType=sku&q=00123',
   );

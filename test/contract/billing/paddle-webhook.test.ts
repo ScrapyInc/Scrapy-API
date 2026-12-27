@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 
 import { buildApp } from '../../../src/app.ts';
+import type { SqlClient } from '../../../src/db/rows.ts';
 import { createLoggerFactory } from '../../../src/logger/factory.ts';
 import { createMemoryTransport } from '../../../src/logger/transports/memory.ts';
 import { createTestConfig } from '../../fixtures/config.ts';
@@ -38,20 +39,21 @@ function setup() {
     transports: [transport],
   }).create();
   const inbox = new Map<string, readonly unknown[]>();
+  const query: SqlClient['query'] = (sql, params = []) => {
+    assert.match(sql, /INSERT INTO paddle_event_inbox/);
+    assert.match(sql, /ON CONFLICT \(environment, event_id\) DO NOTHING/);
+    const env = params[0];
+    const eventId = params[1];
+    if (typeof env !== 'string' || typeof eventId !== 'string') {
+      assert.fail('Expected string environment and event_id params');
+    }
+    const key = `${env}:${eventId}`;
+    if (inbox.has(key)) return Promise.resolve({ rows: [], rowCount: 0 });
+    inbox.set(key, params);
+    return Promise.resolve({ rows: [], rowCount: 1 });
+  };
   const servicePool = createStubSqlPool({
-    query(sql, params = []) {
-      assert.match(sql, /INSERT INTO paddle_event_inbox/);
-      assert.match(sql, /ON CONFLICT \(environment, event_id\) DO NOTHING/);
-      const env = params[0];
-      const eventId = params[1];
-      if (typeof env !== 'string' || typeof eventId !== 'string') {
-        assert.fail('Expected string environment and event_id params');
-      }
-      const key = `${env}:${eventId}`;
-      if (inbox.has(key)) return Promise.resolve({ rows: [], rowCount: 0 });
-      inbox.set(key, params);
-      return Promise.resolve({ rows: [], rowCount: 1 });
-    },
+    connect: () => Promise.resolve({ query, release: () => undefined }),
   });
   const app = buildApp({
     config: createTestConfig({

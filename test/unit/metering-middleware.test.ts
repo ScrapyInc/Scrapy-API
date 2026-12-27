@@ -322,3 +322,104 @@ test('metering skips billing routes entirely', async () => {
   assert.equal(outcome.response.headers['x-credits-remaining'], undefined);
   assert.equal(outcome.response.headers['x-payment-mode'], undefined);
 });
+
+test('metering uses preloaded auth context with zero service database queries', async () => {
+  const { deps, redis } = createDeps({ counterValue: 0 });
+  const unusedPool: SqlPool = {
+    query: () =>
+      Promise.reject(
+        new Error(
+          'metering should not query service DB when context is preloaded',
+        ),
+      ),
+    connect: () =>
+      Promise.reject(
+        new Error(
+          'metering should not connect to service DB when context is preloaded',
+        ),
+      ),
+  };
+
+  const outcome = await runWithFastify(
+    { url: '/v1/search' },
+    async (request, reply) => {
+      request.apiKeyUser = {
+        id: 'user-1',
+        email: 'sandbox@example.com',
+        tier: 'free',
+        apiKeyId: 'key-1',
+        keyType: 'test',
+        meteringData: {
+          tier: {
+            id: 'free',
+            name: 'Free',
+            dailySearchCap: 100,
+            monthlySearchCap: null,
+            creditPerSearch: 5,
+            monthlyPriceCents: 0,
+            createdAt: new Date('2026-12-27T07:00:00.000Z'),
+          },
+          creditBalance: 250,
+        },
+      };
+      await createMeteringMiddleware({
+        ...deps,
+        servicePool: unusedPool,
+      })(request, reply);
+      return request.metering;
+    },
+    '/v1/search',
+  );
+
+  assert.equal(outcome.error, undefined);
+  assert.equal(redis.value, 1);
+  assert.equal(outcome.response.headers['x-tier-cap-remaining'], '99');
+  assert.equal(outcome.response.headers['x-credits-remaining'], '250');
+  const ctx = must(outcome.result, 'expected metering');
+  assert.equal(ctx.quotaCovered, true);
+  assert.equal(ctx.creditsRemaining, 250);
+});
+
+test('metering throws 500 when preloaded auth context has no tier', async () => {
+  const { deps } = createDeps({ counterValue: 0 });
+  const unusedPool: SqlPool = {
+    query: () =>
+      Promise.reject(
+        new Error(
+          'metering should not query service DB when tier is already known missing',
+        ),
+      ),
+    connect: () =>
+      Promise.reject(
+        new Error(
+          'metering should not connect to service DB when tier is already known missing',
+        ),
+      ),
+  };
+
+  const outcome = await runWithFastify(
+    { url: '/v1/search' },
+    async (request, reply) => {
+      request.apiKeyUser = {
+        id: 'user-1',
+        email: 'sandbox@example.com',
+        tier: 'missing',
+        apiKeyId: 'key-1',
+        keyType: 'test',
+        meteringData: {
+          tier: null,
+          creditBalance: 0,
+        },
+      };
+      await createMeteringMiddleware({
+        ...deps,
+        servicePool: unusedPool,
+      })(request, reply);
+    },
+    '/v1/search',
+  );
+
+  assert.ok(outcome.error instanceof HttpError);
+  assert.equal(outcome.error.statusCode, 500);
+  assert.equal(outcome.error.code, 'INTERNAL_ERROR');
+});

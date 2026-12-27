@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readDatabaseErrorMeta } from '../../../../src/db/pool.ts';
 import type { SqlClient, SqlPool } from '../../../../src/db/rows.ts';
 import { PgServiceStore } from '../../../../src/db/service/store.ts';
 import { HttpError } from '../../../../src/http/errors.ts';
@@ -56,6 +57,49 @@ function createMockLogger(): Logger {
     child: () => createMockLogger(),
   };
 }
+
+test('service acquisition failures log and attach sanitized pool timings', async () => {
+  const failure = Object.assign(
+    new Error('timeout exceeded when trying to connect'),
+    { code: 'ETIMEDOUT' },
+  );
+  const pool: SqlPool = {
+    connect: () => Promise.reject(failure),
+    query: () => assert.fail('Use a checked-out client for pool queries'),
+    totalCount: 4,
+    idleCount: 0,
+    waitingCount: 2,
+  };
+  const log = test.mock.fn<Logger['error']>();
+  const store = new PgServiceStore(pool, { ...createMockLogger(), error: log });
+  await assert.rejects(
+    store.withSnapshot(() => Promise.resolve()),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.message, 'Database unavailable');
+      assert.equal(error.retryAfterSeconds, 5);
+      const meta = must(readDatabaseErrorMeta(error));
+      assert.equal(meta.phase, 'connect');
+      assert.equal(meta.errorKind, 'connect_timeout');
+      assert.equal(meta.databaseCode, 'ETIMEDOUT');
+      assert.equal(meta.admissionWaitMs, 0);
+      assert.equal(meta.queryMs, 0);
+      const [, fields] = must(log.mock.calls[0]).arguments;
+      assert.deepEqual(fields, {
+        ...meta,
+        databaseMs: meta.connectMs,
+        poolTotal: 4,
+        poolIdle: 0,
+        poolWaiting: 2,
+      });
+      return true;
+    },
+  );
+  await assert.rejects(
+    store.createUser('user@example.test', null),
+    (error: unknown) => error === failure,
+  );
+});
 
 interface MockUser {
   id: string;
